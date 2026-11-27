@@ -23,6 +23,35 @@ Gate-based: every experiment has a pre-written pass/fail threshold and a stated 
 V0 DONE: REAL IMPROVEMENT, PASS. B2 scored 0.366 vs alpha_beta, 0.406 vs bc_policy, 0.384 vs B313 and 0.400 vs value_function. All numbers are on fresh seeds and are in `docs/baselines.md`.
 Next: Spec V1 is DONE, CLEAR (0% turn-limit, VP sources diverse; see baselines.md). Next is Spec B3.
 
+## Spec P1: Phi retrain on full dataset (roadmap 1) [code now, run later on Yash's go]
+Goal: a Phi v2 trained on 12,000 games, with a learning curve and a 1,000-state truth set, gated on calibration and MAE.
+Why now: roadmap 1. R3 was NULL. Pilot Phi's truth MAE was 0.0695, barely passing (CI [0.058, 0.082] on 300 states), and its ECE gate was too loose.
+Scope (dev): `catan_rl/winprob/{train,eval,phi,label_study}.py` plus a pipeline script.
+- Remove hardcoded pilot paths. `phi.py` currently hardcodes `runs/winprob/pilot`, `runs/winprob/models`, `runs/winprob/eval/metrics.json`, `runs/winprob/label_study/truth_set.npz` and the `phi_v1_pilot` version prefix.
+  - Add CLI flags: `--data`, `--models`, `--eval`, `--truth` and `--tag`, so the version becomes `phi_<tag>:<model>:<hash>`.
+  - All defaults must stay byte-identical to today, so pilot Phi and B-run shaping are unchanged.
+- Learning curve. Add a `--train-frac` option, or a `learning_curve` command, that trains the selected model family on the first f of the TRAIN games, game-level and deterministic in seed order. f = 0.25, 0.5, 1.0. It reports test CE, ECE and truth MAE per f with game-clustered CIs. Val and test stay fixed.
+- Paired comparison: Phi v2 minus pilot Phi on the SAME truth states (MAE and CE), resampled by game.
+- `scripts/phi_full.sh`: one script that chains build_dataset, label_study truth, train, eval, learning curve, phi build and the comparison, in that order. It stops on the first error. It is launched later via `notify_run.sh`.
+- Out of scope: new features, model families, belief blocks, any RL change, changing which Phi the RL runs use.
+Data and seeds: a NEW range, 400000-411999 (12,000 fresh games, weighted_random, N=16). The pilot used seeds 0-2999, which overlap the eval seeds 0-124. That is flagged but harmless, since the lineup and purpose are different. The truth set is 1,000 states from the NEW test split, N=200 weighted_random.
+Tests:
+- The defaults reproduce the pilot Phi version string and predictions exactly.
+- The learning-curve subset is deterministic and game-level, with no game in two splits.
+- The truth set draws only from test-split games.
+- A tiny end-to-end smoke run of the pipeline script (few games, small N, tmp dir).
+- The full suite stays green.
+Gates (written before the run; game-clustered 95% CIs on the 1,000-state truth set and the test split):
+- PASS: calibrated ECE <= 0.015, AND truth MAE CI upper < 0.07, AND paired MAE(v2) − MAE(pilot) CI upper < 0.
+  - Action: freeze Phi v2, then a shaping A/B: B4 + 600 updates with v2 vs with pilot, paired.
+- PARTIAL: the ECE and MAE thresholds pass, but the paired diff CI contains 0.
+  - Action: data did not help. Keep the pilot. Next is relabeling with value_function rollouts on fewer games (per roadmap).
+- FAIL: ECE > 0.015, or MAE CI upper >= 0.07.
+  - Action: Phi stays a weak ranker. Relabel with value_function rollouts.
+- The learning curve is diagnostic only. If test CE is still falling from 0.5 to 1.0 with a CI excluding 0, note that more data would help.
+Runtime: build about 75 min (the pilot took 1127 s for 3,000 games), truth labels about 10 min, train and eval about 20-40 min. About 2h total, unattended.
+Risks / leak surface: none new. Phi uses public features only (`public_features`). Any feature change is out of scope.
+
 ## Spec R3: DONE, NULL (see baselines.md)
 Paired belief minus control vs value_function, seeds 9000+: +0.011 [−0.026, +0.047].
 - The features are used but don't help measurably. Their weight-column L2 norms are 0.2-1.1 (rob_value 1.13, rob_p_SHEEP 0.89), against a median of 1.6 for the other inputs.

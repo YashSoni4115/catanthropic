@@ -139,6 +139,7 @@ KL to BC: B2's argmax differs from BC's on 23.6% of its 5,335 decisions.
 - **B3 fresh validation:** seeds 8000-8249. Never used before.
 - **R3 training (belief features and control):** both runs use `--seed 4`, giving game seeds 5,000,000-5,999,999. The two runs share identical game and league seeds, so the only difference between them is the features.
 - **R3 fresh validation:** seeds 9000-9249. Never used before.
+- **Phi v2 full dataset (Spec P1):** seeds 400000-411999, 12,000 weighted_random games. Never used before. The truth set is drawn from this range's test split.
 
 ### B3 (continuation from B2, 600 updates, seed 2) fresh validation, seeds 8000+
 
