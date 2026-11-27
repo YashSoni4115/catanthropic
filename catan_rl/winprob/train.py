@@ -226,6 +226,7 @@ def main(argv=None):
     p.add_argument("--out", default="runs/winprob/models")
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--only", default="", help="comma list of model names to (re)train")
+    p.add_argument("--max-iter", type=int, default=1000, help="HGB max boosting iterations (smoke tests only)")
     a = p.parse_args(argv)
     d = load_data(a.data)
     os.makedirs(os.path.join(a.out, "preds"), exist_ok=True)
@@ -264,7 +265,8 @@ def main(argv=None):
             if not want(name):
                 continue
             t = time.perf_counter()
-            m = cls(cols).fit(matrix(D["train"], cols), D["train"]["Q"], matrix(D["val"], cols), D["val"]["Q"])
+            kw = {"max_iter": a.max_iter} if cls is HGB else {}
+            m = cls(cols).fit(matrix(D["train"], cols), D["train"]["Q"], matrix(D["val"], cols), D["val"]["Q"], **kw)
             save(name, m, m.predict(D["val"]), m.predict(D["test"]),
                  {"seconds": time.perf_counter() - t, "n_features": len(cols),
                   "best": getattr(m, "best_iter", getattr(m, "best_epoch", None))})

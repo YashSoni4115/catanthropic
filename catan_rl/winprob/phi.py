@@ -5,9 +5,12 @@ Model: HGB on block A without opponent-belief features (``public_features``), te
 Inputs come only from ``observed_state(viewer)`` + the static public board map: no tracker, no
 true opponent hands, so Φ can be applied to the real game or any determinized copy.
 
-Build:  python -m catan_rl.winprob.phi build   [--model hgb_A_nobelief]
+Build:  python -m catan_rl.winprob.phi build   [--model hgb_A_nobelief] [--data D --models M --eval E --tag T --out P]
 Bench:  python -m catan_rl.winprob.phi bench
-Recheck (non-overlapping truth rollouts):  python -m catan_rl.winprob.phi recheck
+Recheck (non-overlapping truth rollouts):  python -m catan_rl.winprob.phi recheck [--data D --truth T --phi P]
+Compare (paired, same truth states):  python -m catan_rl.winprob.phi compare --phi NEW --base OLD --data D --truth T --out DIR
+
+All defaults reproduce the pilot Φ (runs/winprob/phi/phi_v1_pilot.pkl): same version string and predictions.
 """
 from __future__ import annotations
 
@@ -27,6 +30,10 @@ from catan_rl.winprob.calibrate import apply_temperature
 FORMAT = "phi/1"
 DEFAULT_PATH = "runs/winprob/phi/phi_v1_pilot.pkl"
 MODELS = "runs/winprob/models"
+DATA = "runs/winprob/pilot"
+EVAL = "runs/winprob/eval"
+TRUTH = "runs/winprob/label_study"
+TAG = "v1_pilot"
 
 
 class FlatForest:
@@ -132,16 +139,18 @@ def load_default(path: str = DEFAULT_PATH) -> PhiModel:
 
 
 # ---------------------------------------------------------------------------- build
-def build(model: str = "hgb_A_nobelief", out: str = DEFAULT_PATH) -> PhiModel:
+def build(model: str = "hgb_A_nobelief", out: str = DEFAULT_PATH, models: str = MODELS, eval_dir: str = EVAL,
+          data: str = DATA, tag: str = TAG) -> PhiModel:
     import sklearn
-    src = os.path.join(MODELS, f"{model}.pkl")
+    src = os.path.join(models, f"{model}.pkl")
     with open(src, "rb") as f:
         raw = f.read()
     m = pickle.loads(raw)
-    T = json.load(open("runs/winprob/eval/metrics.json"))["results"][model]["calibrated"]["T"]
-    meta = {"version": f"phi_v1_pilot:{model}:{hashlib.sha256(raw).hexdigest()[:12]}",
+    T = json.load(open(os.path.join(eval_dir, "metrics.json")))["results"][model]["calibrated"]["T"]
+    pol = str(np.load(os.path.join(data, "dataset.npz"))["policy"])
+    meta = {"version": f"phi_{tag}:{model}:{hashlib.sha256(raw).hexdigest()[:12]}",
             "source_model": model, "source_sha256": hashlib.sha256(raw).hexdigest(),
-            "dataset": "runs/winprob/pilot", "label_policy": "weighted_random", "best_iter": getattr(m, "best_iter", None),
+            "dataset": data, "label_policy": pol, "best_iter": getattr(m, "best_iter", None),
             "sklearn": sklearn.__version__}
     phi = PhiModel(m.clf, m.cols, T, meta)
     phi.save(out)
@@ -174,14 +183,14 @@ def bench(n_states: int = 200, seed: int = 0) -> dict:
 
 
 # ---------------------------------------------------------------------------- same-label recheck
-def recheck(n_overlap: int = 16) -> dict:
+def recheck(n_overlap: int = 16, data: str = DATA, truth: str = TRUTH, phi_path: str = DEFAULT_PATH) -> dict:
     """MAE vs truth rollouts that do NOT share seeds with the dataset labels.
     Truth rollouts r = 0..n-1 use determinize seeds f"{id}:{r}" with the same policy as the dataset's
     N=16 labels, so rollouts 0..15 are identical; rollouts 16..199 = truth_wins - dataset_wins."""
     from catan_rl.winprob.eval import cluster_mean_ci
     from catan_rl.winprob.train import load_data, matrix
-    t = dict(np.load("runs/winprob/label_study/truth_set.npz", allow_pickle=True))
-    d = dict(np.load("runs/winprob/pilot/dataset.npz", allow_pickle=True))
+    t = dict(np.load(os.path.join(truth, "truth_set.npz"), allow_pickle=True))
+    d = dict(np.load(os.path.join(data, "dataset.npz"), allow_pickle=True))
     assert int(d["n_rollouts"]) == n_overlap
     row = {s: i for i, s in enumerate(d["state_id"])}
     idx = np.array([row[s] for s in t["state_id"]])
@@ -196,7 +205,7 @@ def recheck(n_overlap: int = 16) -> dict:
     lab = d["wins"][idx][keep]
     labk = lab.sum(1) > 0
     Q16 = lab / np.maximum(lab.sum(1, keepdims=True), 1)
-    phi = PhiModel.load()
+    phi = PhiModel.load(phi_path)
     X = np.asarray(d["xa"][idx][keep])[:, [F.names_a().index(c) for c in phi.cols]]
     P = phi.predict_x(X)
     games = np.array([int(str(s).split(":")[0]) for s in t["state_id"][keep]])
@@ -213,13 +222,78 @@ def recheck(n_overlap: int = 16) -> dict:
     return {k: (list(map(float, v)) if isinstance(v, tuple) else v) for k, v in out.items()}
 
 
+# ---------------------------------------------------------------------------- paired comparison
+def truth_rows(data: str, truth: str):
+    """Truth states joined to the dataset: (xa rows, 4-way truth distribution, game seed, phase, n_dropped).
+    Asserts every truth state is a test-split state. States with no winner in any truth rollout are dropped."""
+    d = np.load(os.path.join(data, "dataset.npz"))
+    t = np.load(os.path.join(truth, "truth_set.npz"))
+    row = {str(s): i for i, s in enumerate(d["state_id"])}
+    idx = np.array([row[str(s)] for s in t["state_id"]], dtype=np.int64)
+    assert (d["split"][idx] == "test").all(), "truth state outside the test split"
+    keep = t["wins"].sum(1) > 0
+    idx, w = idx[keep], t["wins"][keep]
+    return d["xa"][idx], w / w.sum(1, keepdims=True), d["seed"][idx], d["phase"][idx], int((~keep).sum())
+
+
+def compare(new_path: str, base_path: str = DEFAULT_PATH, data: str = DATA, truth: str = TRUTH,
+            out: str | None = None) -> dict:
+    """Φ(new) - Φ(base) on the SAME truth states (viewer MAE and 4-way CE vs truth), paired and
+    game-clustered; plus test-split CE vs the dataset's N-rollout soft labels."""
+    from catan_rl.winprob.eval import cluster_mean_ci
+    from catan_rl.winprob.train import load_data, soft_ce
+    new, base = PhiModel.load(new_path), PhiModel.load(base_path)
+    ia = F.names_a().index
+    cols = [ia(c) for c in F.names_public()]
+    xa, pt, g, ph, dropped = truth_rows(data, truth)
+    X = np.asarray(xa)[:, cols]
+    Pn, Pb = new.predict_x(X), base.predict_x(X)
+    mae_n, mae_b = np.abs(Pn[:, 0] - pt[:, 0]), np.abs(Pb[:, 0] - pt[:, 0])
+    ce_n, ce_b = soft_ce(Pn, pt), soft_ce(Pb, pt)
+    res = {"new": new.version, "base": base.version, "truth_states": int(len(pt)),
+           "truth_games": int(len(set(g.tolist()))), "truth_dropped_no_winner": dropped,
+           "truth_mae": {"new": cluster_mean_ci(mae_n, g), "base": cluster_mean_ci(mae_b, g),
+                         "new_minus_base": cluster_mean_ci(mae_n - mae_b, g)},
+           "truth_ce": {"new": cluster_mean_ci(ce_n, g), "base": cluster_mean_ci(ce_b, g),
+                        "new_minus_base": cluster_mean_ci(ce_n - ce_b, g)},
+           "truth_mae_by_phase_new_minus_base": {p: cluster_mean_ci((mae_n - mae_b)[ph == p], g[ph == p])
+                                                 for p in ("early", "mid", "late") if (ph == p).any()}}
+    dd = load_data(data)
+    te = dd["split"] == "test"
+    Xt = np.asarray(dd["xa"][te])[:, cols]
+    cn, cb = soft_ce(new.predict_x(Xt), dd["Q"][te]), soft_ce(base.predict_x(Xt), dd["Q"][te])
+    res["test_ce_vs_labels"] = {"states": int(te.sum()), "new": cluster_mean_ci(cn, dd["seed"][te]),
+                                "base": cluster_mean_ci(cb, dd["seed"][te]),
+                                "new_minus_base": cluster_mean_ci(cn - cb, dd["seed"][te])}
+    if out:
+        os.makedirs(out, exist_ok=True)
+        json.dump(res, open(os.path.join(out, "compare.json"), "w"), indent=2)
+    return res
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["build", "bench", "recheck"])
+    ap.add_argument("cmd", choices=["build", "bench", "recheck", "compare"])
     ap.add_argument("--model", default="hgb_A_nobelief")
+    ap.add_argument("--data", default=DATA)
+    ap.add_argument("--models", default=MODELS)
+    ap.add_argument("--eval", default=EVAL)
+    ap.add_argument("--truth", default=TRUTH)
+    ap.add_argument("--tag", default=TAG)
+    ap.add_argument("--out", default=None, help="build: Φ pickle path (default: pilot path); compare: output dir")
+    ap.add_argument("--phi", default=DEFAULT_PATH, help="recheck/compare: Φ to evaluate")
+    ap.add_argument("--base", default=DEFAULT_PATH, help="compare: baseline Φ")
     a = ap.parse_args(argv)
-    r = build(a.model).meta if a.cmd == "build" else bench() if a.cmd == "bench" else recheck()
+    if a.cmd == "build":
+        r = build(a.model, a.out or DEFAULT_PATH, a.models, a.eval, a.data, a.tag).meta
+    elif a.cmd == "bench":
+        r = bench()
+    elif a.cmd == "recheck":
+        r = recheck(data=a.data, truth=a.truth, phi_path=a.phi)
+    else:
+        r = compare(a.phi, a.base, a.data, a.truth, a.out)
     print(json.dumps(r, indent=1, default=str))
+    return r
 
 
 if __name__ == "__main__":

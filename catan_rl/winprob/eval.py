@@ -73,8 +73,9 @@ def evaluate(P, d, rows, vp_ce=None, truth=None):
 def load_truth(path, d, rows):
     t = np.load(os.path.join(path, "truth_set.npz"))
     pos = {s: i for i, s in enumerate(d["state_id"][rows])}
-    r = np.array([pos[s] for s in t["state_id"]])
-    pt = t["wins"][:, 0] / t["wins"].sum(1)
+    ok = np.array([s in pos for s in t["state_id"]]) & (t["wins"].sum(1) > 0)
+    r = np.array([pos[s] for s in t["state_id"][ok]], dtype=np.int64)
+    pt = t["wins"][ok][:, 0] / t["wins"][ok].sum(1)
     return r, pt, d["seed"][rows][r], d["phase"][rows][r]
 
 
