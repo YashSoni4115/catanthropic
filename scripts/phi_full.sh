@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spec P1: Phi v2 full retrain pipeline. Stops on first error.
 # Full run (about 2h):  scripts/notify_run.sh P1_phi -- scripts/phi_full.sh
-# Env overrides (smoke tests): GAMES SEED_BASE N WORKERS TRUTH TRUTH_N OUT_ROOT TRAIN_ONLY MAX_ITER FRACS BASE_PHI PY
+# Env overrides (smoke tests): GAMES SEED_BASE N WORKERS TRUTH TRUTH_N OUT_ROOT TRAIN_ONLY MAX_ITER FRACS BASE_PHI PY POLICY TRUTH_POLICY TAG
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,6 +19,8 @@ FRACS=${FRACS:-0.25,0.5,1.0}
 MODEL=${MODEL:-hgb_A_nobelief}
 BASE_PHI=${BASE_PHI:-runs/winprob/phi/phi_v1_pilot.pkl}
 TAG=${TAG:-v2_full}
+POLICY=${POLICY:-weighted_random}
+TRUTH_POLICY=${TRUTH_POLICY:-weighted_random}
 
 DATA=$OUT_ROOT/full
 MODELS=$OUT_ROOT/full_models
@@ -38,11 +40,11 @@ step() { echo "=== [$(date '+%F %T')] $*"; }
 
 step "1/7 build_dataset games=$GAMES seed_base=$SEED_BASE n=$N"
 $PY -m catan_rl.winprob.build_dataset --games "$GAMES" --seed-base "$SEED_BASE" --n "$N" \
-    --policy weighted_random --workers "$WORKERS" --out "$DATA"
+    --policy "$POLICY" --workers "$WORKERS" --out "$DATA"
 
 step "2/7 label_study truth=$TRUTH truth_n=$TRUTH_N (test split only)"
 $PY -m catan_rl.winprob.label_study --data "$DATA" --truth "$TRUTH" --truth-n "$TRUTH_N" \
-    --policy weighted_random --workers "$WORKERS" --out "$TRUTHD"
+    --policy "$TRUTH_POLICY" --workers "$WORKERS" --out "$TRUTHD"
 
 step "3/7 train"
 $PY -m catan_rl.winprob.train --data "$DATA" --out "$MODELS" --workers "$WORKERS" \

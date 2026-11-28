@@ -140,7 +140,7 @@ KL to BC: B2's argmax differs from BC's on 23.6% of its 5,335 decisions.
 - **R3 training (belief features and control):** both runs use `--seed 4`, giving game seeds 5,000,000-5,999,999. The two runs share identical game and league seeds, so the only difference between them is the features.
 - **R3 fresh validation:** seeds 9000-9249. Never used before.
 - **Phi v2 full dataset (Spec P1):** seeds 400000-411999, 12,000 weighted_random games. Never used before. The truth set is drawn from this range's test split.
-- **Test-only seeds (not for experiments):** 300000-300023 for the P1 pipeline smoke test, and 310000-310199 for the P1 unit tests.
+- **Test-only seeds (not for experiments):** 300000-300023 for the P1 pipeline smoke test, and 310000-310199 for the P1 unit tests. S1/P2: 300100-300111 for the phi_full.sh value_function smoke test (range 300100-300199 reserved for it), and 300200-300215 for the P2 timing run (in /tmp, discarded).
 - **S1 shaping A/B:** training `--seed 5`, giving games 6,000,000-6,999,999. Validation 10000-10249. Never used before.
 - **P2 value_function-labelled Phi:** dataset seeds 420000-422999. The truth set comes from this range's test split. Never used before.
 

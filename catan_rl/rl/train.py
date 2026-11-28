@@ -63,6 +63,7 @@ def parse(argv=None):
     ap.add_argument("--bc", default=BC_PATH)
     ap.add_argument("--init-from", default=None, help="start from a PPO checkpoint (fresh optimizer; KL anchor stays --bc; "
                                                        "update counter and schedules restart)")
+    ap.add_argument("--phi", default=None, help="Φ pickle for shaping (default: pilot via load_default)")
     return ap.parse_args(argv)
 
 
@@ -93,9 +94,12 @@ def main(argv=None) -> dict:
     opt = torch.optim.Adam([{"params": net.pi.parameters(), "lr": a.lr},
                             {"params": net.v.parameters(), "lr": a.value_lr}])
     from catan_rl.winprob.phi import load_default
-    phi_version = load_default().version
+    phi_path = a.phi
+    phi_version = (load_default(phi_path) if phi_path else load_default()).version
+    phi_meta = {"phi_path": phi_path} if phi_path else {}  # default: config/job/meta byte-identical to before
     cfg = PPOConfig(epochs=a.epochs, minibatch=a.minibatch)
-    config = {**vars(a), "phi_version": phi_version, "git": _git("."),
+    args = {k: v for k, v in vars(a).items() if not (k == "phi" and v is None)}
+    config = {**args, "phi_version": phi_version, **phi_meta, "git": _git("."),
               "fork_git": _git(os.path.expanduser("~/Desktop/catanatron-fork")), "train_seed_base": TRAIN_SEED_BASE}
     json.dump(config, open(f"{a.out}/config.json", "w"), indent=1)
     dims = (net.ds, net.da, net.norm, net.db) if net.db else (net.ds, net.da, net.norm)
@@ -107,7 +111,7 @@ def main(argv=None) -> dict:
 
     def do_eval(u):
         path = f"{a.out}/ckpt_{u:04d}.pt"
-        net.save(path, {"update": u, "phi_version": phi_version, "shaping": a.shaping})
+        net.save(path, {"update": u, "phi_version": phi_version, **phi_meta, "shaping": a.shaping})
         if a.eval_every:
             e = evaluate(path, a.eval_seeds, a.eval_workers, base.get("res"))
             base.setdefault("res", e["results"])
@@ -132,7 +136,7 @@ def main(argv=None) -> dict:
                 pj = {int(s.split(":")[1]): past[int(s.split(":")[1])] for s in seats if s.startswith("past:")}
                 jobs.append({"seed": seed, "seats": seats, "category": cat, "params": params, "past": pj, "dims": dims,
                              "shaping": a.shaping == "on", "coef": a.shaping_coef, "gamma": a.gamma,
-                             "phi_version": phi_version})
+                             "phi_version": phi_version, **phi_meta})
             t = time.perf_counter()
             games = pool.map(R.play_game, jobs, chunksize=1)
             t_roll = time.perf_counter() - t
@@ -165,7 +169,7 @@ def main(argv=None) -> dict:
             if a.eval_every and u % a.eval_every == 0:
                 do_eval(u)
     final = f"{a.out}/final.pt"
-    net.save(final, {"update": a.updates, "phi_version": phi_version, "shaping": a.shaping})
+    net.save(final, {"update": a.updates, "phi_version": phi_version, **phi_meta, "shaping": a.shaping})
     digest = __import__("hashlib").sha256(b"".join(v.tobytes() for _, v in sorted(net.params().items()))).hexdigest()
     print(f"final params sha256 {digest}", flush=True)
     return {"digest": digest}

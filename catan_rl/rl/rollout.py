@@ -69,7 +69,7 @@ def play_game(job: dict) -> dict:
     phi = None
     if job["shaping"]:
         from catan_rl.winprob.phi import load_default
-        phi = load_default()
+        phi = load_default(job["phi_path"]) if job.get("phi_path") else load_default()
         assert phi.version == job["phi_version"], f"Φ changed mid-run: {phi.version} != {job['phi_version']}"
     learner = _net("learner", job["params"], ds, da, norm, db)
     recs, agents, track = {}, {}, []

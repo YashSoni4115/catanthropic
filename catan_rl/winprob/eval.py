@@ -101,6 +101,8 @@ def main(argv=None):
     va, te = (np.where(d["split"] == s)[0] for s in ("val", "test"))
     assert not set(d["seed"][va]) & set(d["seed"][te])
     truth = load_truth(a.truth, d, te)
+    tz = np.load(os.path.join(a.truth, "truth_set.npz"))
+    truth_n = int(tz["n"]) if "n" in tz.files else 200  # pilot truth set predates the n field (N=200)
     names = sorted(f[:-4] for f in os.listdir(os.path.join(a.models, "preds")))
     preds = {n: dict(np.load(os.path.join(a.models, "preds", f"{n}.npz"))) for n in names}
     vp_ce = soft_ce(preds["vp_only"]["test"], d["Q"][te])
@@ -136,7 +138,7 @@ def main(argv=None):
         "reliability_best_raw": reliability(preds[best]["test"][:, 0], d["Q"][te][:, 0]),
         "reliability_best_calibrated": reliability(cal[best][1][:, 0], d["Q"][te][:, 0]),
         "truth_reference": {"n_states": len(r), "mae_of_N16_labels_vs_truth": cluster_mean_ci(label16, tg),
-                            "truth_label_se_rms": float(np.sqrt((pt * (1 - pt) / 200).mean()))},
+                            "truth_label_se_rms": float(np.sqrt((pt * (1 - pt) / truth_n).mean()))},
         "data": {"test_states": len(te), "test_games": int(len(set(d["seed"][te]))), "val_states": len(va),
                  "no_winner_fraction": d["no_winner_fraction"], "dropped_no_winner_states": d["dropped_no_winner_states"]},
     }
