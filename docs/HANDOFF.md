@@ -23,7 +23,35 @@ Gate-based: every experiment has a pre-written pass/fail threshold and a stated 
 V0 DONE: REAL IMPROVEMENT, PASS. B2 scored 0.366 vs alpha_beta, 0.406 vs bc_policy, 0.384 vs B313 and 0.400 vs value_function. All numbers are on fresh seeds and are in `docs/baselines.md`.
 Next: Spec V1 is DONE, CLEAR (0% turn-limit, VP sources diverse; see baselines.md). Next is Spec B3.
 
+## Spec S1: shaping A/B, Phi v2 vs pilot Phi (Yash chose "both" after P1 narrow FAIL; logged as a deviation, not a P1 pass)
+Goal: test whether Phi v2 shaping trains a better agent than pilot Phi shaping.
+Code (dev): `train.py --phi PATH`. The default is unchanged (pilot via `load_default`). Rollout workers load the same path and assert the version. The config and checkpoints record it.
+Runs: two continuations from `checkpoints/ppo_B4_600.pt`, 600 updates each, B3/B4 hyperparameters, both `--seed 5`, so the game and league seeds are identical. The only difference is `--phi`.
+Seeds: training seed 5, giving games 6,000,000-6,999,999. Validation 10000-10249 (vs_vf, paired) and 10000-10124 (vs_ab, vs_wr).
+Gates (seed-clustered, paired v2-shaped minus pilot-shaped vs 3 value_function):
+- PASS: CI lower bound > 0, AND vs_wr >= 0.95.
+  - Action: adopt Phi v2 for shaping. The v2-shaped run becomes B5.
+- NULL: CI contains 0.
+  - Action: keep pilot Phi for shaping, since a better-calibrated Phi did not change learning. The better-scoring run is still a usable continuation, but this is not a headline result.
+- FAIL: CI upper bound < 0.
+  - Action: keep pilot and investigate the shaping scale.
+Runtime: about 7h + about 1h eval.
+
+## Spec P2: value_function-labelled Phi (P1's pre-written FAIL action)
+Goal: a Phi trained on value_function rollout labels, which should fix the early-game mismatch.
+Code (dev): add env overrides `POLICY` and `TRUTH_POLICY` to `scripts/phi_full.sh`. Defaults are unchanged.
+Data: 3,000 games, seeds 420000-422999, N=16 value_function rollouts. Truth: 500 test-split states, N=64 value_function. (value_function is about 10x slower than weighted_random, so N=200 would cost too much.)
+Gates (game-clustered, on the value_function truth set):
+- PASS: ECE <= 0.015, AND paired MAE(P2) − MAE(v2) CI upper bound < 0, AND early-phase paired MAE CI upper bound < 0.
+  - Action: run a shaping A/B, P2 vs the winner of S1.
+- FAIL: otherwise.
+  - Action: keep the S1 winner. Phi work stops and we move to roadmap 2.
+Runtime: measure it with a tiny timing run before launch.
+
 ## Spec P1: Phi retrain on full dataset (roadmap 1) [code now, run later on Yash's go]
+STATUS: RUN DONE. Gate FAIL, by a narrow margin: truth MAE 0.0648 [0.0592, 0.0705], so the CI upper bound misses < 0.07 by 0.0005. ECE 0.0076 passes. Paired v2 − pilot MAE −0.0064 [−0.0098, −0.0030]: v2 is better. See baselines.md.
+Pre-written action: relabel with value_function rollouts. That needs a decision from Yash (see the decision log). Phi v2 is NOT used in RL.
+Launch: `scripts/notify_run.sh P1_phi -- scripts/phi_full.sh`. Takes about 2-2.5h and needs AC power.
 Goal: a Phi v2 trained on 12,000 games, with a learning curve and a 1,000-state truth set, gated on calibration and MAE.
 Why now: roadmap 1. R3 was NULL. Pilot Phi's truth MAE was 0.0695, barely passing (CI [0.058, 0.082] on 300 states), and its ECE gate was too loose.
 Scope (dev): `catan_rl/winprob/{train,eval,phi,label_study}.py` plus a pipeline script.

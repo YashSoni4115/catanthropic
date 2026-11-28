@@ -140,6 +140,9 @@ KL to BC: B2's argmax differs from BC's on 23.6% of its 5,335 decisions.
 - **R3 training (belief features and control):** both runs use `--seed 4`, giving game seeds 5,000,000-5,999,999. The two runs share identical game and league seeds, so the only difference between them is the features.
 - **R3 fresh validation:** seeds 9000-9249. Never used before.
 - **Phi v2 full dataset (Spec P1):** seeds 400000-411999, 12,000 weighted_random games. Never used before. The truth set is drawn from this range's test split.
+- **Test-only seeds (not for experiments):** 300000-300023 for the P1 pipeline smoke test, and 310000-310199 for the P1 unit tests.
+- **S1 shaping A/B:** training `--seed 5`, giving games 6,000,000-6,999,999. Validation 10000-10249. Never used before.
+- **P2 value_function-labelled Phi:** dataset seeds 420000-422999. The truth set comes from this range's test split. Never used before.
 
 ### B3 (continuation from B2, 600 updates, seed 2) fresh validation, seeds 8000+
 
@@ -188,6 +191,26 @@ Paired R3_belief minus R3_control vs 3 value_function: **+0.011 [−0.026, +0.04
 **R3 gate: NULL.** The CI contains 0, so belief features add no detectable gain at this scale. vs alpha_beta is not worse (unpaired 0.472 vs 0.466), and vs weighted_random is >= 0.95 for both.
 - Training eval on seeds 0-62 (not fresh, noisy): belief 0.567 at update 600, control 0.484. That gap does not hold on fresh seeds. It is the kind of selection-bias overestimate the fresh-seed rule exists to catch.
 - Side result: the control run, which is simply B3 trained 600 more updates (= "B4"), scores 0.517 vs value_function and 0.466 vs alpha_beta. Continued training still helps. But this is not a paired B4-vs-B3 comparison, because B3 was not evaluated on seeds 9000+.
+
+### P1: Phi v2 (full dataset) vs pilot Phi
+
+Dataset `runs/winprob/full`: 12,000 games, seeds 400000-411999, N=16 weighted_random. 9,598 train games; 12,170 test states. Truth set: 1,000 test-split states (689 games), N=200 weighted_random, `runs/winprob/full_truth`. All CIs are game-clustered 95%. Log: `runs/P1_phi/stdout.log`.
+- Phi v2: `runs/winprob/phi/phi_v2_full.pkl`, version `phi_v2_full:hgb_A_nobelief:5203370db270`, file sha256 `1cefb45dd80d2871058e789d4dd3b44bd418dc322c79b5e0424a1301d4ef5d38`, T=1.019.
+
+| Metric | Phi v2 | Pilot Phi (same states) | v2 − pilot (paired) |
+|---|---|---|---|
+| Calibrated ECE (viewer, test) | 0.0076 [0.0062, 0.0101] | — | — |
+| Truth MAE (1,000 states) | 0.0648 [0.0592, **0.0705**] | 0.0712 [0.0650, 0.0774] | **−0.0064 [−0.0098, −0.0030]** |
+| Truth CE | 0.635 | 0.650 | −0.015 [−0.020, −0.010] |
+| Test CE vs N=16 labels | 0.626 | 0.641 | −0.015 [−0.017, −0.013] |
+
+Paired truth MAE by phase (v2 − pilot): early −0.001 [−0.006, +0.004], mid −0.007 [−0.012, −0.001], late −0.011 [−0.018, −0.005]. The gain is mid/late only; early game is unchanged, which matches the early-game label-policy mismatch noted in `docs/winprob_v2.md`.
+
+Learning curve (hgb_A_nobelief, test CE): 0.640 at 25% → 0.632 at 50% → 0.626 at 100%. The paired 50→100% diff is −0.0065 [−0.0077, −0.0054], so more data still helps. Truth MAE: 0.0717 → 0.0662 → 0.0648.
+
+Other models on the full data (test CE): hgb_A_joint+B 0.6209, hgb_A_indep 0.6219, hgb_A_nobelief 0.6261, MLPs 0.634-0.685, vp_only 0.922.
+
+**P1 gate: FAIL, by a narrow margin.** ECE 0.0076 ≤ 0.015 passes, and the paired MAE diff upper bound −0.003 < 0 passes. But the truth MAE CI upper bound is 0.0705, which is not < 0.07 (it misses by 0.0005). The threshold was fixed before the run, so it is not moved after the fact. The pre-written action is to relabel with value_function rollouts. Phi v2 is not swapped into RL shaping.
 
 ## Reading the design effect
 
