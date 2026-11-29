@@ -23,7 +23,51 @@ Gate-based: every experiment has a pre-written pass/fail threshold and a stated 
 V0 DONE: REAL IMPROVEMENT, PASS. B2 scored 0.366 vs alpha_beta, 0.406 vs bc_policy, 0.384 vs B313 and 0.400 vs value_function. All numbers are on fresh seeds and are in `docs/baselines.md`.
 Next: Spec V1 is DONE, CLEAR (0% turn-limit, VP sources diverse; see baselines.md). Next is Spec B3.
 
+## Spec K0: restart-dip A/B (launched 2026-11-29)
+Hypothesis: each `--init-from` restart resets the KL-to-BC coefficient to 0.02 against KL of about 3-5. That penalty is about 20x the policy loss and causes the dip of about 0.15 plus about 400 updates of recovery.
+Run: B6's exact command with `--kl-bc-coef 0` only: `--init-from checkpoints/ppo_B5_600.pt --seed 6`, same hyperparameters, out `runs/rl/K0_nokl`. B6 is the paired control (same seeds). No code change.
+Validation on seeds 12000+: K0, B6 and B5 each vs 3 value_function (250 seeds), paired compares K0 vs B5 and K0 vs B6. K0 and B5 vs_ab and vs_wr on 12000-12124.
+Gates:
+- PASS: paired K0 − B5 CI lower bound > 0, AND K0 vs_ab >= B5 vs_ab − 0.03 (point estimates), AND vs_wr >= 0.95.
+  - Action: freeze K0 as B7 and use kl-bc 0 for continuations.
+- NULL: the K0 − B5 CI contains 0.
+  - Action: the plateau is real. The next lever is stronger opponents (league mix or colonist.io, tabled).
+- FAIL: the K0 − B5 CI upper bound < 0, OR vs_ab drops > 0.03, OR vs_wr < 0.95.
+  - Action: no-KL overfits. Try a fixed small coefficient of 0.002, or optimizer-state carryover.
+Diagnostic (not a gate): the training-eval minimum over updates 50-150. If the hypothesis holds, it should be >= 0.45, versus about 0.33 for B3-B6.
+
+## Spec B6: DONE, PLATEAU (see baselines.md)
+Paired B6 − B5 vs value_function, seeds 11000+: −0.005 [−0.038, +0.027]. B5 stays best (0.556 vs value_function, 0.468 vs alpha_beta).
+Red flag: every continuation dips about 0.15 and spends about 400 of 600 updates recovering (KL-to-BC and schedule restart). Next is a decision for Yash: fix the restart (one change, A/B vs B5), change the league mix, or roadmap 2 (still needs a definition).
+
+## Spec B6: continue PPO from B5 (decision 2026-11-29) [awaiting Yash's launch go]
+Goal: check whether continuation gains persist past B5.
+Prereq (Yash): `cp runs/rl/S1_pilot/final.pt checkpoints/ppo_B5_600.pt`, sha256 must be f2c07d8c...c255.
+Run: same hyperparameters as B3-B5, pilot Phi (default), `--init-from checkpoints/ppo_B5_600.pt --seed 6 --out runs/rl/B6_shape`, 600 updates, about 3.5h. Then on seeds 11000+: paired B6 vs B5 vs 3 value_function (eval.run x2 + --compare), plus final_eval vs_ab and vs_wr for B6.
+Gates (seed-clustered, seeds 11000+):
+- PASS: paired B6 − B5 CI lower bound > 0, AND vs_wr >= 0.95.
+  - Action: freeze B6. Keep continuing while gains hold.
+- PLATEAU: CI contains 0.
+  - Action: stop plain continuation. The next lever is roadmap 2 or a league-mix change.
+- REGRESSION: CI upper bound < 0.
+  - Action: keep B5 and diagnose with a profile/KL check.
+
+## Roadmap 2: turn-start state sampling ("the monitor"), spec blocked on definition
+There is no code or doc reference beyond the roadmap line. Need Yash to define what the monitor should output and what decision it drives before a spec can be written.
+
+## Spec S1: DONE, NULL (see baselines.md)
+Paired v2-shaped minus pilot-shaped vs value_function, seeds 10000+: −0.008 [−0.041, +0.024]. Pilot Phi stays the shaping Phi.
+S1_pilot (= B4 + 600 updates, "B5") scores 0.561 vs value_function and 0.468 vs alpha_beta. Pending (Yash): freeze as `checkpoints/ppo_B5_600.pt` (sha256 f2c07d8c...).
+Open decision: is P2 still worth about 9h? S1 shows Phi quality is not the bottleneck for PPO shaping.
+
 ## Spec S1: shaping A/B, Phi v2 vs pilot Phi (Yash chose "both" after P1 narrow FAIL; logged as a deviation, not a P1 pass)
+STATUS: code `1c54523`, reviewer PASS-WITH-NITS, 112 tests passing. NOT launched (waiting for Yash's go, AC power).
+Launch as ONE chained job, about 8h, run sequentially:
+`scripts/notify_run.sh S1_overnight -- bash -c 'set -e; PY=.venv-rl/bin/python; C="--init-from checkpoints/ppo_B4_600.pt --seed 5 --updates 600 --games-per-update 64 --workers 8 --shaping on --value-warmup 0 --ent-coef 0.0025 --kl-bc-coef 0.02 --ckpt-every 25 --eval-every 50"; $PY -m catan_rl.rl.train --out runs/rl/S1_v2 --phi runs/winprob/phi/phi_v2_full.pkl $C; $PY -m catan_rl.rl.train --out runs/rl/S1_pilot $C; $PY -m catan_rl.eval.run --agents ppo:$PWD/runs/rl/S1_v2/final.pt,value_function,value_function,value_function --seeds 250 --seed-base 10000 --workers 8 --out runs/rl/S1_paired/v2_vf; $PY -m catan_rl.eval.run --agents ppo:$PWD/runs/rl/S1_pilot/final.pt,value_function,value_function,value_function --seeds 250 --seed-base 10000 --workers 8 --out runs/rl/S1_paired/pilot_vf; $PY -m catan_rl.eval.run --compare runs/rl/S1_paired/v2_vf runs/rl/S1_paired/pilot_vf --slot 0; $PY -m catan_rl.rl.final_eval --ckpts runs/rl/S1_v2/final.pt,runs/rl/S1_pilot/final.pt --seed-base 10000 --only vs_wr,vs_ab --out runs/rl/S1_val'`
+P2 launch (ALL overrides are required; the script defaults are P1's seeds and sizes). About 8-10.5h:
+`OUT_ROOT=runs/winprob/p2 TAG=p2_vf BASE_PHI=runs/winprob/phi/phi_v2_full.pkl GAMES=3000 SEED_BASE=420000 N=16 POLICY=value_function TRUTH=500 TRUTH_N=64 TRUTH_POLICY=value_function scripts/notify_run.sh P2_phi -- scripts/phi_full.sh`
+P2 ECE gate number comes from `runs/winprob/p2/full_eval/metrics.json` (calibrated). The paired and early-phase MAE come from `runs/winprob/p2/full_compare`.
+Known inefficiency: truth labelling runs at about 1 core (13 s/state), so 500 states take about 1.9h. A small spec could parallelize it later; it is not blocking.
 Goal: test whether Phi v2 shaping trains a better agent than pilot Phi shaping.
 Code (dev): `train.py --phi PATH`. The default is unchanged (pilot via `load_default`). Rollout workers load the same path and assert the version. The config and checkpoints record it.
 Runs: two continuations from `checkpoints/ppo_B4_600.pt`, 600 updates each, B3/B4 hyperparameters, both `--seed 5`, so the game and league seeds are identical. The only difference is `--phi`.

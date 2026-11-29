@@ -1,7 +1,7 @@
 ---
 name: pm
 description: Project manager for Catanthropic. Reads repo state and docs, decides the next step, writes implementation specs with explicit pass/fail gates. Never edits code.
-tools: ['codebase', 'search', 'usages', 'changes', 'fetch', 'editFiles', 'runSubagent', 'runCommands', 'terminalLastCommand']
+tools: ['edit/editFiles', 'search', 'runCommands', 'usages', 'changes', 'fetch', 'runSubagent']
 model: Claude Opus 5.5 (copilot)
 handoffs:
   - label: Hand spec to dev

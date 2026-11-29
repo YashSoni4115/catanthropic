@@ -142,7 +142,9 @@ KL to BC: B2's argmax differs from BC's on 23.6% of its 5,335 decisions.
 - **Phi v2 full dataset (Spec P1):** seeds 400000-411999, 12,000 weighted_random games. Never used before. The truth set is drawn from this range's test split.
 - **Test-only seeds (not for experiments):** 300000-300023 for the P1 pipeline smoke test, and 310000-310199 for the P1 unit tests. S1/P2: 300100-300111 for the phi_full.sh value_function smoke test (range 300100-300199 reserved for it), and 300200-300215 for the P2 timing run (in /tmp, discarded).
 - **S1 shaping A/B:** training `--seed 5`, giving games 6,000,000-6,999,999. Validation 10000-10249. Never used before.
-- **P2 value_function-labelled Phi:** dataset seeds 420000-422999. The truth set comes from this range's test split. Never used before.
+- **P2 value_function-labelled Phi:** dataset seeds 420000-422999. The truth set comes from this range's test split. Never used. P2 was dropped on 2026-11-29 (see decisions.md); the range stays reserved and must not be reused.
+- **B6 continuation:** training `--seed 6`, giving games 7,000,000-7,999,999. Validation 11000-11249 (vs_vf, paired B6 vs B5) and 11000-11124 (vs_ab, vs_wr). Never used before.
+- **K0 restart-dip A/B (kl-bc-coef 0 from B5):** training `--seed 6`, deliberately reusing B6's game and league seeds so that B6 is the paired control. Validation 12000-12249 (vs_vf) and 12000-12124 (vs_ab, vs_wr). Never used before.
 
 ### B3 (continuation from B2, 600 updates, seed 2) fresh validation, seeds 8000+
 
@@ -211,6 +213,55 @@ Learning curve (hgb_A_nobelief, test CE): 0.640 at 25% → 0.632 at 50% → 0.62
 Other models on the full data (test CE): hgb_A_joint+B 0.6209, hgb_A_indep 0.6219, hgb_A_nobelief 0.6261, MLPs 0.634-0.685, vp_only 0.922.
 
 **P1 gate: FAIL, by a narrow margin.** ECE 0.0076 ≤ 0.015 passes, and the paired MAE diff upper bound −0.003 < 0 passes. But the truth MAE CI upper bound is 0.0705, which is not < 0.07 (it misses by 0.0005). The threshold was fixed before the run, so it is not moved after the fact. The pre-written action is to relabel with value_function rollouts. Phi v2 is not swapped into RL shaping.
+
+### S1: shaping A/B, Phi v2 vs pilot Phi (both from B4, seed 5, 600 updates), fresh seeds 10000+
+
+Run as a logged deviation after P1's narrow FAIL. Code at `1c54523`. Both runs are identical except `--phi`.
+- S1_v2 `final.pt` sha256 `e2ed58ad4a460300e7b82f74c56c920fd0786e72622e6727e7f340558557130d` (shaped with `phi_v2_full:hgb_A_nobelief:5203370db270`).
+- S1_pilot `final.pt` sha256 `f2c07d8ce91ecb0d3faec8be4096a3a895a759c46234129f46308d6086c4c255` (shaped with pilot Phi).
+
+| Ckpt | Opponents | Win | 95% CI |
+|---|---|---|---|
+| S1_v2 | 3 value_function (10000-10249) | 0.553 | [0.520, 0.585] |
+| S1_pilot | 3 value_function (10000-10249) | 0.561 | [0.530, 0.591] |
+| S1_v2 | 3 alpha_beta (10000-10124) | 0.482 | [0.438, 0.526] |
+| S1_pilot | 3 alpha_beta (10000-10124) | 0.468 | [0.426, 0.510] |
+| S1_v2 | 3 weighted_random | 1.000 | [1.000, 1.000] |
+| S1_pilot | 3 weighted_random | 0.994 | [0.986, 1.000] |
+| bc | 3 alpha_beta / 3 weighted_random | 0.172 / 0.984 | — |
+
+Paired S1_v2 minus S1_pilot vs 3 value_function: **−0.008 [−0.041, +0.024]** (250 seeds).
+
+**S1 gate: NULL.** The CI contains 0. The better-calibrated Phi v2 does not change what PPO learns at this scale, so pilot Phi stays the shaping Phi.
+- Training evals (seeds 0-62, not fresh) both dipped mid-run and recovered: v2 0.484 → 0.448 at update 300 → 0.504; pilot 0.484 → 0.405 → 0.492.
+- Side result: S1_pilot is B4 + 600 more updates (= "B5"). It scores 0.561 vs value_function and 0.468 vs alpha_beta on fresh seeds. This is not paired with B4, because B4 was not evaluated on seeds 10000+. Unpaired, it is above B4's 0.517 on seeds 9000+, but those are different seeds.
+
+### B6 (continuation from B5, seed 6, 600 updates), fresh seeds 11000+
+
+`runs/rl/B6_shape/final.pt` sha256 `f8b3bcf8fcf783b9320edc4ad7a39b6363c6b8e64625cc00cb645c4c81a19b58`. Not frozen.
+
+| Ckpt | Opponents | Win | 95% CI |
+|---|---|---|---|
+| B6 | 3 value_function (11000-11249) | 0.551 | [0.517, 0.584] |
+| B5 | 3 value_function (11000-11249) | 0.556 | [0.524, 0.587] |
+| B6 | 3 alpha_beta (11000-11124) | 0.466 | [0.418, 0.516] |
+| B6 | 3 weighted_random | 1.000 | [1.000, 1.000] |
+| bc | 3 alpha_beta / 3 weighted_random | 0.170 / 0.988 | — |
+
+Paired B6 minus B5 vs 3 value_function: **−0.005 [−0.038, +0.027]** (250 seeds).
+
+**B6 gate: PLATEAU.** Plain continuation from B5 stops. B5 stays the best checkpoint: 0.556 vs value_function on seeds 11000+, which reproduces its 0.561 from seeds 10000+.
+
+**Red flag: restart dip.** Every `--init-from` continuation loses about 0.15 on the training eval and needs about 400 of its 600 updates to recover. Training eval (seeds 0-62):
+
+| Run | upd 0 | upd 100 | upd 300 | upd 400 | upd 600 |
+|---|---|---|---|---|---|
+| B3 | 0.437 | 0.333 | 0.405 | 0.440 | 0.460 |
+| B4 (R3_control) | 0.460 | 0.333 | 0.405 | 0.405 | 0.484 |
+| B5 (S1_pilot) | 0.484 | 0.345 | 0.405 | 0.480 | 0.492 |
+| B6 | 0.492 | 0.333 | 0.381 | 0.492 | 0.556 |
+
+Likely cause: `--init-from` restarts the KL-to-BC coefficient (0.02, decaying 0.99 per update), the entropy schedule, and Adam state. kl_bc drops from about 5 to about 3 in the first few updates, pulling the policy back toward BC. Each continuation therefore gets only about 200 useful updates. This is untested; it is a hypothesis.
 
 ## Reading the design effect
 
