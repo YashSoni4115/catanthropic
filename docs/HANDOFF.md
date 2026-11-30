@@ -23,7 +23,10 @@ Gate-based: every experiment has a pre-written pass/fail threshold and a stated 
 V0 DONE: REAL IMPROVEMENT, PASS. B2 scored 0.366 vs alpha_beta, 0.406 vs bc_policy, 0.384 vs B313 and 0.400 vs value_function. All numbers are on fresh seeds and are in `docs/baselines.md`.
 Next: Spec V1 is DONE, CLEAR (0% turn-limit, VP sources diverse; see baselines.md). Next is Spec B3.
 
-## Spec K0: restart-dip A/B (launched 2026-11-29)
+## Spec K0: DONE, PASS (narrow), 2026-11-30 (see baselines.md)
+Paired K0 − B5: +0.038 [+0.003, +0.074]. K0 − B6: +0.029 [−0.005, +0.063]. vs_ab 0.478, vs_wr 0.994. No restart dip. Next: freeze K0 as `checkpoints/ppo_B7_600.pt`. Use kl-bc 0 for future continuations (new seed ranges first).
+
+### Original spec
 Hypothesis: each `--init-from` restart resets the KL-to-BC coefficient to 0.02 against KL of about 3-5. That penalty is about 20x the policy loss and causes the dip of about 0.15 plus about 400 updates of recovery.
 Run: B6's exact command with `--kl-bc-coef 0` only: `--init-from checkpoints/ppo_B5_600.pt --seed 6`, same hyperparameters, out `runs/rl/K0_nokl`. B6 is the paired control (same seeds). No code change.
 Validation on seeds 12000+: K0, B6 and B5 each vs 3 value_function (250 seeds), paired compares K0 vs B5 and K0 vs B6. K0 and B5 vs_ab and vs_wr on 12000-12124.

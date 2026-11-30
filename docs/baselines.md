@@ -261,7 +261,28 @@ Paired B6 minus B5 vs 3 value_function: **−0.005 [−0.038, +0.027]** (250 see
 | B5 (S1_pilot) | 0.484 | 0.345 | 0.405 | 0.480 | 0.492 |
 | B6 | 0.492 | 0.333 | 0.381 | 0.492 | 0.556 |
 
-Likely cause: `--init-from` restarts the KL-to-BC coefficient (0.02, decaying 0.99 per update), the entropy schedule, and Adam state. kl_bc drops from about 5 to about 3 in the first few updates, pulling the policy back toward BC. Each continuation therefore gets only about 200 useful updates. This is untested; it is a hypothesis.
+Likely cause: `--init-from` restarts the KL-to-BC coefficient (0.02, decaying 0.99 per update), the entropy schedule, and Adam state. kl_bc drops from about 5 to about 3 in the first few updates, pulling the policy back toward BC. Each continuation therefore gets only about 200 useful updates. This is untested; it is a hypothesis. (Confirmed by K0 below.)
+
+### K0: restart-dip A/B, kl-bc-coef 0 (from B5, seed 6, 600 updates), fresh seeds 12000+
+
+Same command as B6 except `--kl-bc-coef 0`; B6 is the matched control. Code at `6af3b22`. Log `runs/K0_overnight/stdout.log`. The job was paused (SIGSTOP) near update 590 and resumed; this has no effect on results.
+- `runs/rl/K0_nokl/final.pt` file sha256 `e2cc8605ae6e47fb927d9aaf3e3b62ff0cd8e36af5cf903ffbada4fcd3117f66`.
+- Training eval (seeds 0-62): 0.492 at update 0, 0.508 at 50, 0.540 at 100, 0.504-0.567 through 550. No dip (diagnostic min over 50-150 = 0.508 >= 0.45).
+
+| Ckpt | Opponents | Win | 95% CI (clustered) |
+|---|---|---|---|
+| K0 | 3 value_function (12000-12249) | **0.558** | [0.524, 0.592] |
+| B6 | 3 value_function (12000-12249) | 0.529 | [0.494, 0.563] |
+| B5 | 3 value_function (12000-12249) | 0.520 | [0.489, 0.552] |
+| K0 | 3 alpha_beta (12000-12124) | 0.478 | [0.430, 0.526] |
+| B5 | 3 alpha_beta (12000-12124) | 0.454 | [0.406, 0.504] |
+| K0 | 3 weighted_random | 0.994 | [0.986, 1.000] |
+| B5 | 3 weighted_random | 0.996 | [0.990, 1.000] |
+| bc | 3 alpha_beta / 3 weighted_random | 0.162 / 0.986 | — |
+
+Paired vs 3 value_function, 250 seeds: K0 − B5 **+0.038 [+0.003, +0.074]**; K0 − B6 +0.029 [−0.005, +0.063].
+
+**K0 gate: PASS (narrow).** The CI lower bound +0.003 is > 0, vs_ab 0.478 is >= 0.454 − 0.03, and vs_wr 0.994 is >= 0.95. Caveats: the lower bound is barely above 0, and K0 vs the matched control B6 is not significant. B5 scored 0.520 here, compared with 0.556-0.561 on earlier seed ranges, so part of the gap is seed noise. Action per spec: freeze K0 as B7, and use `--kl-bc-coef 0` for continuations.
 
 ## Reading the design effect
 
