@@ -59,6 +59,8 @@ def parse(argv=None):
     ap.add_argument("--eval-every", type=int, default=25, help="0 = no eval")
     ap.add_argument("--eval-seeds", type=int, default=63, help="x4 rotations (63 -> 252 games)")
     ap.add_argument("--eval-workers", type=int, default=8)
+    ap.add_argument("--league-ab", type=float, default=0.0,
+                    help="fraction of games learner x k + alpha_beta x (4-k); 0 = original league")
     ap.add_argument("--belief-features", action="store_true")
     ap.add_argument("--bc", default=BC_PATH)
     ap.add_argument("--init-from", default=None, help="start from a PPO checkpoint (fresh optimizer; KL anchor stays --bc; "
@@ -125,6 +127,7 @@ def main(argv=None) -> dict:
                   f"diff vs 0 {e['diff_vs_0']:+.3f} [{e['diff_lo']:+.3f}, {e['diff_hi']:+.3f}] ({e['games']} games)", flush=True)
 
     do_eval(0)
+    cats = R.CATEGORIES_AB if a.league_ab > 0 else R.CATEGORIES
     n_games = 0
     with get_context("spawn").Pool(a.workers, initializer=R.init_worker) as pool:
         for u in range(1, a.updates + 1):
@@ -132,7 +135,7 @@ def main(argv=None) -> dict:
             jobs = []
             for i in range(a.games_per_update):
                 seed = TRAIN_SEED_BASE + a.seed * 1_000_000 + n_games + i
-                cat, seats = R.sample_lineup(random.Random(f"league:{a.seed}:{seed}"), len(past))
+                cat, seats = R.sample_lineup(random.Random(f"league:{a.seed}:{seed}"), len(past), a.league_ab)
                 pj = {int(s.split(":")[1]): past[int(s.split(":")[1])] for s in seats if s.startswith("past:")}
                 jobs.append({"seed": seed, "seats": seats, "category": cat, "params": params, "past": pj, "dims": dims,
                              "shaping": a.shaping == "on", "coef": a.shaping_coef, "gamma": a.gamma,
@@ -150,7 +153,7 @@ def main(argv=None) -> dict:
             st = update(net, bc, opt, b, cfg, a.ent_coef * (1 - frac), a.kl_bc_coef * a.kl_bc_decay ** ku, rng,
                         value_only=warm)
             t_upd = time.perf_counter() - t
-            win = {c: [tr["outcome"] for tr in trajs if tr["category"] == c] for c in R.CATEGORIES}
+            win = {c: [tr["outcome"] for tr in trajs if tr["category"] == c] for c in cats}
             rec = {"update": u, "games": n_games, "mean_return": float(np.mean([tr["reward"].sum() for tr in trajs])),
                    "win_rate": {c: (float(np.mean(v)) if v else None) for c, v in win.items()},
                    "learner_seats": {c: len(v) for c, v in win.items()}, **st,

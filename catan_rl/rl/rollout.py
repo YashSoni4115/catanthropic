@@ -5,6 +5,8 @@ League (per game, from an RNG keyed by (run seed, game seed)):
   25% learner x k + frozen bc_policy x (4-k), k in {1,2,3}
   15% learner x k + value_function x (4-k)
   10% learner x k + one past checkpoint x (4-k)
+With ab_frac > 0 (--league-ab): "ab" (learner x k + alpha_beta x (4-k)) with prob ab_frac,
+the categories above scaled by (1 - ab_frac). ab_frac == 0 keeps the exact original RNG draws.
 Reward per learner seat: outcome (win 1, else 0; truncated games 0) at its last decision; with shaping,
 r_t += coef * (gamma * Phi(s_{t+1}) - Phi(s_t)), Phi = PhiModel win prob of that seat at its own consecutive
 decision points and Phi(terminal) = outcome, so the shaping terms telescope to coef * (outcome - Phi(s_0)).
@@ -24,6 +26,7 @@ from catan_rl.rl.agent import NetSeat
 from catan_rl.rl.net import ActorCritic
 
 CATEGORIES = ("self", "bc", "vf", "past")
+CATEGORIES_AB = CATEGORIES + ("ab",)
 _W: Dict[str, object] = {}
 
 
@@ -31,13 +34,21 @@ def init_worker():
     torch.set_num_threads(1)
 
 
-def sample_lineup(rng: random.Random, n_past: int):
+def sample_lineup(rng: random.Random, n_past: int, ab_frac: float = 0.0):
     u = rng.random()
-    cat = "self" if u < 0.5 else "bc" if u < 0.75 else "vf" if u < 0.9 else "past"
+    cat = None
+    if ab_frac > 0:
+        if u < ab_frac:
+            cat = "ab"
+        else:
+            u = (u - ab_frac) / (1.0 - ab_frac)
+    if cat is None:
+        cat = "self" if u < 0.5 else "bc" if u < 0.75 else "vf" if u < 0.9 else "past"
     if cat == "self":
         return cat, ["learner"] * 4
     k = rng.choice((1, 2, 3))
-    opp = {"bc": "bc", "vf": "vf", "past": f"past:{rng.randrange(n_past)}"}[cat]
+    j = rng.randrange(n_past)  # drawn for every non-self category (original dict-literal behaviour)
+    opp = f"past:{j}" if cat == "past" else cat
     seats = ["learner"] * k + [opp] * (4 - k)
     rng.shuffle(seats)
     return cat, seats
@@ -83,6 +94,9 @@ def play_game(job: dict) -> dict:
             agents[c] = PolicyAgent(c)
         elif s == "vf":
             agents[c] = ValueFunctionPlayer(c)
+        elif s == "ab":
+            from catan_rl.eval.agents import REGISTRY
+            agents[c] = REGISTRY["alpha_beta"].factory(c)
         else:
             j = int(s.split(":")[1])
             agents[c] = NetSeat(_net(f"past{j}", job["past"][j], ds, da, norm, db), c, "sample", salt=f"past{j}")
