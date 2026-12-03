@@ -170,7 +170,10 @@ def test_gen_data_teacher_colour_rotates_and_labels_map():
     from catan_rl.env.actions import to_index
     from catan_rl.llm import gen_data
     from catan_rl.llm.agreement import spread_sample
-    assert [COLORS[gen_data.teacher_seat(s)] for s in range(300400, 300404)] == list(COLORS)
+    for base in (300400, 300403, 0, 7):  # any 16 consecutive seeds cover all 16 combos
+        combos = {(gen_data.teacher_seat(s), gen_data.opponent_for(s, "x.pt"))
+                  for s in range(base, base + 16)}
+        assert len(combos) == 16
     seen = set()
     orig = gen_data.A.get
 
@@ -186,9 +189,10 @@ def test_gen_data_teacher_colour_rotates_and_labels_map():
 
     gen_data.A.get = lambda n: _Fake(n)
     try:
-        for s in (300400, 300401, 300402, 300403):
+        for s in (300400, 300405, 300410, 300415):  # 4 colours x 4 opponents
             g = gen_data.play_game((s, "unused.pt"))
-            assert g["color"] == COLORS[s % 4].value
+            assert g["color"] == COLORS[(s // 4) % 4].value
+            assert g["opponent"] == gen_data.opponent_for(s, "unused.pt")
             seen.add(g["color"])
             assert g["rows"] and all(r["color"] == g["color"] and r["seed"] == s for r in g["rows"])
             for r in g["rows"]:

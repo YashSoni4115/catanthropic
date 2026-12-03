@@ -1,4 +1,4 @@
-"""SFT data for Spec E1: L2 (argmax) in seat COLORS[seed % 4] vs a per-seed opponent mix; record
+"""SFT data for Spec E1: L2 (argmax) in seat COLORS[(seed // 4) % 4] vs a per-seed opponent mix; record
 L2's non-forced decisions as mlx_lm completions JSONL
 {"prompt": <user text>, "completion": "<i>", "seed": <game seed>, "color": <teacher colour>}
 (mlx_lm reads only prompt/completion; seed is the cluster id for the agreement bootstrap).
@@ -35,8 +35,9 @@ def opponent_for(seed: int, l2: str) -> str:
 
 
 def teacher_seat(seed: int) -> int:
-    """Teacher's seat/colour index rotates with the seed so all colours are covered."""
-    return seed % len(COLORS)
+    """Teacher seat/colour = (seed // 4) % 4; opponent uses seed % 4, so every
+    (colour, opponent) combination appears once in any 16 consecutive seeds."""
+    return (seed // len(OPPONENTS)) % len(COLORS)
 
 
 def play_game(job) -> dict:
