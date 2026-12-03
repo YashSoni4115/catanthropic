@@ -62,6 +62,9 @@ def get(name: str) -> AgentSpec:
         from catan_rl.rl.agent import needs_belief
         register(name, lambda c: __import__("catan_rl.rl.agent", fromlist=["x"]).PPOAgent(c, path),
                  needs_belief=needs_belief(path))
+    if name not in REGISTRY and name.startswith("llm:"):  # llm:<LoRA adapter dir | none>, greedy, non-peeking
+        adapter = name[4:]
+        register(name, lambda c: __import__("catan_rl.llm.agent", fromlist=["x"]).LLMAgent(c, adapter))
     if name not in REGISTRY and ":" in name:
         mod, attr = name.split(":", 1)
         register(name, getattr(importlib.import_module(mod), attr))
