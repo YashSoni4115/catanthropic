@@ -164,3 +164,39 @@ def test_prompt_hashseed_independent():
         r = subprocess.run([sys.executable, "-c", SNIPPET], env=env, capture_output=True, text=True, check=True)
         outs.append(r.stdout.strip())
     assert len(outs[0]) == 64 and outs[0] == outs[1]
+
+
+def test_gen_data_teacher_colour_rotates_and_labels_map():
+    from catan_rl.env.actions import to_index
+    from catan_rl.llm import gen_data
+    from catan_rl.llm.agreement import spread_sample
+    assert [COLORS[gen_data.teacher_seat(s)] for s in range(300400, 300404)] == list(COLORS)
+    seen = set()
+    orig = gen_data.A.get
+
+    class _Fake:  # teacher stub: weighted-random choice, deterministic per seed
+        def __init__(self, name):
+            self.name = name
+
+        def factory(self, color):
+            if not self.name.startswith("ppo:"):
+                return orig("weighted_random").factory(color)
+            bot = orig("weighted_random").factory(color)
+            return lambda env, c: to_index(bot.decide(env.game, env.game.playable_actions))
+
+    gen_data.A.get = lambda n: _Fake(n)
+    try:
+        for s in (300400, 300401, 300402, 300403):
+            g = gen_data.play_game((s, "unused.pt"))
+            assert g["color"] == COLORS[s % 4].value
+            seen.add(g["color"])
+            assert g["rows"] and all(r["color"] == g["color"] and r["seed"] == s for r in g["rows"])
+            for r in g["rows"]:
+                n = len([ln for ln in r["prompt"].splitlines() if ln.split(":")[0].isdigit()])
+                assert 0 <= int(r["completion"]) < max(n, 1)
+    finally:
+        gen_data.A.get = orig
+    assert len(seen) == 4
+    rows = list(range(100))
+    assert spread_sample(rows, 10) == list(range(0, 100, 10))
+    assert spread_sample(rows, 0) == rows

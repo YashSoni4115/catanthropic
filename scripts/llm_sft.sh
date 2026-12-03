@@ -3,6 +3,7 @@
 # Launch (pm): scripts/notify_run.sh E1_overnight -- bash scripts/llm_sft.sh
 # Every size/seed is an env override so the same script can be smoke-tested with tiny sizes.
 set -euo pipefail
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1   # base model must already be in the HF cache
 cd "$(dirname "$0")/.."
 REPO="$PWD"
 PY="$REPO/.venv-rl/bin/python"
@@ -44,6 +45,29 @@ stamp "(a) gen_data seeds $GEN_SEED_BASE.. games $GEN_GAMES"
 "$PY" -m catan_rl.llm.gen_data --seed-base "$GEN_SEED_BASE" --games "$GEN_GAMES" \
     --workers "$GEN_WORKERS" --l2 "$L2" --out "$OUT/data"
 
+stamp "(a2) token-length check vs MAX_SEQ $MAX_SEQ"
+"$PY" - "$BASE" "$MAX_SEQ" "$OUT/data/train.jsonl" "$OUT/data/valid.jsonl" <<'PYEOF'
+import json, sys
+import numpy as np
+from transformers import AutoTokenizer
+base, max_seq, paths = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+tok = AutoTokenizer.from_pretrained(base)
+for path in paths:
+    rows = [json.loads(l) for l in open(path)]
+    n = []  # exact count over ALL rows, batched to bound memory
+    for b in range(0, len(rows), 2000):
+        texts = [tok.apply_chat_template([{"role": "user", "content": r["prompt"]},
+                                          {"role": "assistant", "content": r["completion"]}], tokenize=False)
+                 for r in rows[b:b + 2000]]
+        n += [len(x) for x in tok(texts, add_special_tokens=False)["input_ids"]]
+    n = np.array(n)
+    over = int((n > max_seq).sum())
+    print(f"{path}: rows {len(n)} tokens mean {n.mean():.1f} p95 {np.percentile(n, 95):.0f} "
+          f"max {n.max()} over_{max_seq} {over}")
+    if n.max() < 50 or over:
+        sys.exit(f"token check FAILED for {path}")
+PYEOF
+
 stamp "(b) LoRA SFT iters $ITERS batch $BATCH lr $LR layers $LORA_LAYERS rank $LORA_RANK"
 cat > "$OUT/lora.yaml" <<YAML
 model: "$BASE"
@@ -76,7 +100,7 @@ lora_parameters:
 YAML
 "$PY" -m mlx_lm lora -c "$OUT/lora.yaml" 2>&1 | tee "$OUT/train.log"
 
-stamp "(c) held-out top-1 agreement with L2 (first $AGREE_LIMIT valid examples)"
+stamp "(c) held-out top-1 agreement with L2 ($AGREE_LIMIT evenly spaced valid examples)"
 "$PY" -m catan_rl.llm.agreement --adapter "$ADAPTER" --data "$OUT/data/valid.jsonl" \
     --limit "$AGREE_LIMIT" --out "$OUT/agreement.json"
 
@@ -97,7 +121,7 @@ stamp "summary"
 import json, os, sys
 o = sys.argv[1]
 ag = json.load(open(os.path.join(o, "agreement.json")))
-print(f"agreement top1 {ag['top1_agreement']:.3f} (n={ag['examples']}, invalid {ag['invalid_rate']:.4f})")
+print(f"agreement top1 {ag['top1_agreement']:.3f} {ag['top1_agreement_ci95']} (n={ag['examples']}, games {ag['games']}, invalid {ag['invalid_rate']:.4f})")
 for d in ("llm_vf", "llm_wr"):
     m = json.load(open(os.path.join(o, d, "metrics.json")))
     w = m["per_slot"][0]["win_rate"]
