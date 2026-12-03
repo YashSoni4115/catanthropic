@@ -145,6 +145,11 @@ KL to BC: B2's argmax differs from BC's on 23.6% of its 5,335 decisions.
 - **P2 value_function-labelled Phi:** dataset seeds 420000-422999. The truth set comes from this range's test split. Never used. P2 was dropped on 2026-11-29 (see decisions.md); the range stays reserved and must not be reused.
 - **B6 continuation:** training `--seed 6`, giving games 7,000,000-7,999,999. Validation 11000-11249 (vs_vf, paired B6 vs B5) and 11000-11124 (vs_ab, vs_wr). Never used before.
 - **K0 restart-dip A/B (kl-bc-coef 0 from B5):** training `--seed 6`, deliberately reusing B6's game and league seeds so that B6 is the paired control. Validation 12000-12249 (vs_vf) and 12000-12124 (vs_ab, vs_wr). Never used before.
+- **C1 no-KL continuation from B7:** training `--seed 7`, giving games 8,000,000-8,999,999. Validation 13000-13249 (vs_vf, paired C1 vs B7) and 13000-13124 (vs_ab, vs_wr). Never used before.
+- **L1 alpha_beta league from B7:** training `--seed 7` too, reusing C1's game seeds so that C1 is the matched control. Validation 14000-14249 (vs_vf and vs_ab, paired L1 vs B7 and L1 vs C1) and 14000-14124 (vs_wr). Never used before.
+- **L2 alpha_beta league continuation from L1:** training `--seed 8`, giving games 9,000,000-9,999,999. Validation 15000-15249 (vs_ab and vs_vf, paired L2 vs L1) and 15000-15124 (vs_wr). Never used before.
+- **E1 LLM SFT:** data generation 500000-503999; eval 16000-16099 (vs_vf, paired LLM vs L2) and 16000-16049 (vs_wr); test-only 300400-300499 (smoke used 300400-300411, 300450-300454, 300490). Never used before.
+- **Test-only seeds for L1:** range 300300-300399 (300300 and 300301 are used by `test_league_ab.py`; the speed check before launch uses the rest).
 
 ### B3 (continuation from B2, 600 updates, seed 2) fresh validation, seeds 8000+
 
@@ -283,6 +288,63 @@ Same command as B6 except `--kl-bc-coef 0`; B6 is the matched control. Code at `
 Paired vs 3 value_function, 250 seeds: K0 − B5 **+0.038 [+0.003, +0.074]**; K0 − B6 +0.029 [−0.005, +0.063].
 
 **K0 gate: PASS (narrow).** The CI lower bound +0.003 is > 0, vs_ab 0.478 is >= 0.454 − 0.03, and vs_wr 0.994 is >= 0.95. Caveats: the lower bound is barely above 0, and K0 vs the matched control B6 is not significant. B5 scored 0.520 here, compared with 0.556-0.561 on earlier seed ranges, so part of the gap is seed noise. Action per spec: freeze K0 as B7, and use `--kl-bc-coef 0` for continuations.
+
+### C1: second no-KL continuation (from B7, seed 7, 600 updates), fresh seeds 13000+
+
+Same command as K0, but starting from B7 (`--init-from checkpoints/ppo_B7_600.pt --seed 7`). Log `runs/C1_overnight/stdout.log`.
+- `runs/rl/C1_nokl/final.pt` file sha256 `95fee1c3dc96ee68a8a6a50d3b4f09834c21348c338c48d4e4b9ccab5b4f0929`.
+- Training eval (seeds 0-62, not fresh): 0.599 at update 0, minimum 0.536, 0.631 at 600. No dip.
+
+| Ckpt | Opponents | Win | 95% CI (clustered) |
+|---|---|---|---|
+| C1 | 3 value_function (13000-13249) | **0.596** | [0.563, 0.628] |
+| B7 | 3 value_function (13000-13249) | 0.555 | [0.524, 0.585] |
+| C1 | 3 alpha_beta (13000-13124) | 0.484 | [0.436, 0.532] |
+| B7 | 3 alpha_beta (13000-13124) | 0.456 | [0.406, 0.506] |
+| C1 | 3 weighted_random | 0.996 | [0.990, 1.000] |
+| B7 | 3 weighted_random | 0.994 | [0.986, 1.000] |
+
+Paired C1 − B7 vs 3 value_function, 250 seeds: **+0.041 [+0.008, +0.073]**.
+
+**C1 gate: PASS.** The CI lower bound +0.008 is > 0, vs_ab 0.484 is >= 0.456 − 0.03, and vs_wr 0.996 is >= 0.95. B7 reproduced 0.555 here (0.558 on seeds 12000+). No-KL continuations keep paying. Action: freeze C1 as B8.
+
+### L1: alpha_beta in the training league (from B7, seed 7, 600 updates, `--league-ab 0.2`), fresh seeds 14000+
+
+Code at `7af26fc`. Same command as C1 plus `--league-ab 0.2`; C1 is the matched control. Rollouts ran about 3.1x slower than C1 (about 2.3 vs 7.2 games/s); the full 600 updates still fit overnight, so the run was not cut. Log `runs/L1_overnight/stdout.log`.
+- `runs/rl/L1_ab/final.pt` file sha256 `200b3b7a79562e615b1352f68994265efa8462cee802e647670604557b47def0`.
+
+| Ckpt | vs 3 alpha_beta (14000-14249) | vs 3 value_function (14000-14249) |
+|---|---|---|
+| L1 | **0.535** [0.501, 0.568] | **0.631** [0.598, 0.663] |
+| C1 (B8) | 0.515 [0.481, 0.548] | 0.612 [0.578, 0.645] |
+| B7 | 0.482 [0.449, 0.516] | 0.588 [0.554, 0.622] |
+
+L1 vs 3 weighted_random (14000-14124): 0.998 [0.994, 1.000].
+
+Paired, 250 seeds:
+
+| Comparison | vs alpha_beta | vs value_function |
+|---|---|---|
+| L1 − B7 | **+0.053 [+0.020, +0.085]** | +0.043 [+0.008, +0.078] |
+| L1 − C1 | +0.020 [−0.009, +0.050] | +0.019 [−0.012, +0.050] |
+
+**L1 gate: PASS.** The vs_ab CI lower bound +0.020 is > 0, vs_vf 0.631 is >= 0.588 − 0.03, and vs_wr 0.998 is >= 0.95. Caveat: L1 − C1 is not significant on either opponent. Most of the gain over B7 comes from the extra 600 no-KL updates, not from alpha_beta. The opponent's own effect is about +0.02 and unproven, at about 3x the compute.
+
+### L2: alpha_beta league continuation (from L1, seed 8, 600 updates, `--league-ab 0.2`), fresh seeds 15000+
+
+The job was paused twice and the Mac slept during it; results are unaffected. Log `runs/L2_overnight/stdout.log`.
+- `runs/rl/L2_ab/final.pt` file sha256 `f9ad1d597558f470260090afb980bba60338ffd15e02d9c35666175ea7b75716`.
+
+| Ckpt | vs 3 alpha_beta (15000-15249) | vs 3 value_function (15000-15249) |
+|---|---|---|
+| L2 | 0.533 [0.501, 0.565] | 0.597 [0.564, 0.630] |
+| L1 | 0.515 [0.483, 0.548] | 0.584 [0.550, 0.618] |
+
+L2 vs 3 weighted_random (15000-15124): 0.998 [0.994, 1.000].
+
+Paired L2 − L1, 250 seeds: vs alpha_beta +0.018 [−0.016, +0.052]; vs value_function +0.013 [−0.023, +0.049].
+
+**L2 gate: NULL.** The vs_ab CI contains 0. Gains per 600-update round are shrinking (about +0.04 for C1 and L1, about +0.02 and not significant here). The agent is near a plateau at this model size and setup. Action per spec: stop plain continuations. The next lever is capacity or search. L1 stays the reference; L2 is a reasonable pick (point estimate higher, not significant).
 
 ## Reading the design effect
 

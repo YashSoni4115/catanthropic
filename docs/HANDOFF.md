@@ -20,8 +20,72 @@ Gate-based: every experiment has a pre-written pass/fail threshold and a stated 
 - See `docs/baselines.md` for all gate numbers with CIs, seeds, checkpoint hashes.
 
 ## Immediate next step
-V0 DONE: REAL IMPROVEMENT, PASS. B2 scored 0.366 vs alpha_beta, 0.406 vs bc_policy, 0.384 vs B313 and 0.400 vs value_function. All numbers are on fresh seeds and are in `docs/baselines.md`.
-Next: Spec V1 is DONE, CLEAR (0% turn-limit, VP sources diverse; see baselines.md). Next is Spec B3.
+RL loop plateaued (L2 NULL). Roadmap item 5 (LLM stage) started 2026-12-02 by Yash's decision: Spec E1 below, SFT on the Mac overnight; GRPO later on Kaggle (free T4).
+
+## Spec E1: LLM SFT warm start, imitate L2 (Mac, MLX, overnight)
+Goal: a small LLM that plays legal, competent Catan by imitating L2, as the starting point for GRPO.
+Why now: the RL loop has plateaued (L2 NULL); roadmap item 5. Prerequisites 2-4 in llm-stage.agent.md are waived by Yash (see decisions.md 2026-12-02).
+Scope: new package `catan_rl/llm/` (prompt builder, data generator, MLX agent, SFT/eval driver script); register agent `llm:<adapter dir>` in `catan_rl/eval/agents.py`; `scripts/llm_sft.sh`. Install `mlx-lm` into `.venv-rl` (record versions). Out of scope: GRPO, hints from Phi or beliefs, models > 0.5B, any change to `env/`, `belief/` or the engine fork.
+Model: `Qwen/Qwen2.5-0.5B-Instruct` (Apache-2.0), bf16, LoRA via `mlx_lm` on the M4 GPU.
+Interface: the prompt shows the per-viewer observation as compact text (own hand, own dev cards, public board/buildings/robber, public opponent counts, VP visible, last few public events) and the ENUMERATED legal actions as numbered lines. The model outputs only the action number. Forced moves (one legal action) skip the model. Target prompt <= 1,000 tokens; measure and report the mean.
+Parsing: strict integer in range. Invalid output -> play legal action 0 (deterministic) and count it. Report the invalid rate.
+Data: L2 (argmax, `runs/rl/L2_ab/final.pt`) in seat 0 vs mixed opponents (value_function, alpha_beta, weighted_random, L2 self-play), recording only L2's non-forced decisions as (prompt, L2's action number). Train/valid split by game seed.
+Seeds: data generation 500000-503999; eval 16000-16099 (vs_vf, paired LLM vs L2) and 16000-16049 (vs_wr); tests 300400-300499.
+Gates (eval: LLM in seat 0 vs 3 value_function, 100 seeds x 4 rotations, clustered 95% CI):
+- PASS if win-rate CI lower bound > 0.25 AND invalid rate <= 2% AND vs 3 weighted_random >= 0.90.
+  - Action: E1 is the warm start; write Spec E2 (GRPO on Kaggle).
+- FAIL if win-rate point estimate < 0.25 OR invalid rate > 5% OR vs_wr < 0.90.
+  - Action: inspect agreement and invalid outputs; options are more data, a 1.5B model, or prompt changes.
+- AMBIGUOUS (the CI straddles 0.25, invalid <= 5%) -> action: more data and a longer run before GRPO.
+Also report: held-out top-1 agreement with L2, paired LLM − L2 vs value_function (expected negative), tokens per decision, LLM decisions per game, seconds per decision.
+Runtime: overnight, about 8-10h, via `scripts/notify_run.sh E1_overnight -- bash scripts/llm_sft.sh`.
+Risks / leak surface: the prompt must use only the per-viewer observation. A leak test must diff the prompt against hidden state (opponent hands, dev-card identities, steal outcomes). Python hash-order must not affect the prompt text.
+
+## Spec C1: DONE, PASS, 2026-11-30 (see baselines.md)
+Paired C1 − B7: +0.041 [+0.008, +0.073]. vs_ab 0.484, vs_wr 0.996. Freeze as B8.
+
+### Original spec C1: no-KL continuation from B7
+Question: does a second no-KL continuation keep gaining, or does it plateau?
+Run: same as K0 but `--init-from checkpoints/ppo_B7_600.pt --seed 7 --kl-bc-coef 0`, out `runs/rl/C1_nokl`. No code change. B7 sha256 `e2cc8605...7f66`.
+Validation: C1 and B7 vs 3 value_function on seeds 13000-13249, paired compare. C1 and B7 vs_ab and vs_wr on seeds 13000-13124.
+Gates:
+- PASS: paired C1 − B7 CI lower bound > 0, AND C1 vs_ab >= B7 vs_ab − 0.03, AND vs_wr >= 0.95.
+  - Action: freeze as B8. Continuation still pays; chain another.
+- NULL: the CI contains 0.
+  - Action: no-KL plateau. Stop plain continuations; L1 is the lever.
+- FAIL: the CI upper bound < 0, OR vs_ab drops > 0.03, OR vs_wr < 0.95.
+  - Action: no-KL drift is real over several rounds. Try a fixed coefficient of 0.002.
+
+## Spec L2: DONE, NULL, 2026-12-02 (see baselines.md)
+Paired L2 − L1: vs alpha_beta +0.018 [−0.016, +0.052], vs value_function +0.013 [−0.023, +0.049]. Plateau; stop plain continuations. Next lever: capacity or search (needs a spec).
+
+### Original spec L2: alpha_beta league continuation from L1
+Run: same as L1 but `--init-from runs/rl/L1_ab/final.pt --seed 8`, out `runs/rl/L2_ab` (`--league-ab 0.2 --kl-bc-coef 0`, 600 updates). L1 sha256 `200b3b7a...def0`.
+Validation: L2 and L1 vs 3 alpha_beta and vs 3 value_function on seeds 15000-15249, paired. L2 vs_wr on 15000-15124.
+Gates (primary = vs alpha_beta):
+- PASS: paired L2 − L1 vs_ab CI lower bound > 0, AND L2 vs_vf >= L1 vs_vf − 0.03, AND vs_wr >= 0.95.
+  - Action: freeze as the new best. Next is one long run, not 600-update pieces.
+- NULL: the vs_ab CI contains 0.
+  - Action: plateau at this model size. Next lever is capacity or search, not more of the same.
+- FAIL: CI upper bound < 0, OR vs_vf drops > 0.03, OR vs_wr < 0.95.
+  - Action: keep L1 as best and investigate.
+
+## Spec L1: DONE, PASS (gate), opponent effect unproven, 2026-12-01 (see baselines.md)
+L1 − B7 vs alpha_beta: +0.053 [+0.020, +0.085]. L1 − C1 vs alpha_beta: +0.020 [−0.009, +0.050]. Decision pending with Yash: adopt `--league-ab` as the default despite the 3x cost, and whether to freeze L1.
+
+### Original spec L1: alpha_beta in the training league (dev, then reviewer, then run)
+Code (dev): add `--league-ab FRAC` to `train.py`, default 0, so the default behaviour is unchanged and the existing tests hold. When FRAC > 0, `sample_lineup` adds a category `ab`: learner x k + alpha_beta x (4-k), k in {1,2,3}, with probability FRAC taken proportionally from the other categories. Log `ab=` in the win[] line. Tests: default lineup distribution unchanged for a fixed RNG; FRAC=0.2 gives about 20% ab; deterministic across PYTHONHASHSEED. First, measure games/s with FRAC=0.2 over 5 updates (seeds in 300300-300399, test-only).
+Run: same as C1 plus `--league-ab 0.2`, out `runs/rl/L1_ab`. C1 is the matched control.
+Validation (seeds 14000-14249): L1, C1 and B7 vs 3 alpha_beta and vs 3 value_function, paired. vs_wr on 14000-14124.
+Gates (primary = vs alpha_beta):
+- PASS: paired L1 − B7 vs_ab CI lower bound > 0, AND L1 vs_vf >= B7 vs_vf − 0.03, AND vs_wr >= 0.95.
+  - Action: adopt alpha_beta in the league as the default.
+- NULL: the vs_ab CI contains 0.
+  - Action: opponent strength isn't the bottleneck at this scale. Next, look at model capacity or search.
+- FAIL: vs_vf drops > 0.03, OR vs_wr < 0.95.
+  - Action: overfit to alpha_beta. Retry with FRAC 0.1.
+Also report paired L1 − C1, to separate the effect of the opponent from that of extra training.
+If L1 slows rollouts by more than 3x, the run must be cut to fit overnight. Report the speed before launch.
 
 ## Spec K0: DONE, PASS (narrow), 2026-11-30 (see baselines.md)
 Paired K0 − B5: +0.038 [+0.003, +0.074]. K0 − B6: +0.029 [−0.005, +0.063]. vs_ab 0.478, vs_wr 0.994. No restart dip. Next: freeze K0 as `checkpoints/ppo_B7_600.pt`. Use kl-bc 0 for future continuations (new seed ranges first).
@@ -55,7 +119,7 @@ Gates (seed-clustered, seeds 11000+):
 - REGRESSION: CI upper bound < 0.
   - Action: keep B5 and diagnose with a profile/KL check.
 
-## Roadmap 2: turn-start state sampling ("the monitor"), spec blocked on definition
+## Roadmap 2: turn-start state sampling ("the monitor"), DROPPED 2026-11-30 (Yash: ignore it)
 There is no code or doc reference beyond the roadmap line. Need Yash to define what the monitor should output and what decision it drives before a spec can be written.
 
 ## Spec S1: DONE, NULL (see baselines.md)
