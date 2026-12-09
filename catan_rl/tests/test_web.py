@@ -1,0 +1,218 @@
+"""Spec U0: browser-play API (catan_rl/web). Test seeds 300600-300699 only."""
+from __future__ import annotations
+
+import json
+import os
+import random
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from catanatron.models.enums import DEVELOPMENT_CARDS, RESOURCES
+
+from catan_rl.web.app import create_app
+from catan_rl.web.board import static_board, tile_xy, NODE_OFFSETS
+from catan_rl.web.session import GameSession, seat_order
+
+ROOT = Path(__file__).resolve().parents[2]
+OPP = ["weighted_random", "weighted_random", "weighted_random"]
+PRIORITY = ["city", "settlement", "road", "buy_dev", "play_dev", "robber", "discard", "trade", "roll", "end"]
+
+
+def scripted(legal, rng):
+    """A simple builder: best group by PRIORITY, random within the group (seeded)."""
+    for g in PRIORITY:
+        opts = [a for a in legal if a["group"] == g]
+        if opts:
+            return rng.choice(opts)
+    return legal[0]
+
+
+@pytest.fixture()
+def client(tmp_path):
+    return create_app(tmp_path / "store", tmp_path / "nodist").test_client()
+
+
+def new(client, seed=300600, seat=0, opp=OPP):
+    r = client.post("/api/games", json={"seed": seed, "human_seat": seat, "opponents": opp})
+    assert r.status_code == 200, r.get_json()
+    return r.get_json()
+
+
+def advance(client, p, rng, until_version=None):
+    while not p["done"] and (until_version is None or p["version"] < until_version):
+        if p["awaiting"] == "ai":
+            r = client.post(f"/api/games/{p['id']}/step", json={"version": p["version"]})
+        else:
+            a = scripted(p["legal"], rng)
+            r = client.post(f"/api/games/{p['id']}/action", json={"version": p["version"], "index": a["index"]})
+        assert r.status_code == 200, r.get_json()
+        p = r.get_json()
+    return p
+
+
+def test_board_geometry_consistent():
+    from catanatron.models.map import build_map
+    m = build_map("BASE")
+    b = static_board(m)
+    assert len(b["tiles"]) == 19 and len(b["nodes"]) == 54 and len(b["edges"]) == 72 and len(b["ports"]) == 9
+    pos = {n["id"]: (n["x"], n["y"]) for n in b["nodes"]}
+    for coord, t in m.land_tiles.items():  # every tile agrees on shared node positions
+        cx, cy = tile_xy(coord)
+        for ref, n in t.nodes.items():
+            dx, dy = NODE_OFFSETS[ref.value]
+            assert abs(pos[n][0] - cx - dx) < 1e-3 and abs(pos[n][1] - cy - dy) < 1e-3
+    for e in b["edges"]:  # edges have unit length
+        (ax, ay), (bx, by) = pos[e["a"]], pos[e["b"]]
+        assert abs(((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5 - 1) < 1e-3
+    assert all(len(p["nodes"]) == 2 for p in b["ports"])
+    inv = {None: None, "wood": "WOOD", "brick": "BRICK", "sheep": "SHEEP", "wheat": "WHEAT", "ore": "ORE"}
+    for p in b["ports"]:  # the two nodes we draw are the engine's port nodes
+        assert set(p["nodes"]) <= set(m.port_nodes[inv[p["resource"]] if p["ratio"] == 2 else None])
+
+
+def test_new_game_and_seat(client):
+    for seat in range(4):
+        p = new(client, 300601, seat)
+        assert seat_order(300601)[seat] == p["human"]
+        assert [x["color"] for x in p["players"]][seat] == p["human"]
+        assert sum(x["is_human"] for x in p["players"]) == 1
+
+
+def test_seed_param_is_test_only(client):
+    assert client.post("/api/games", json={"seed": 5000, "opponents": OPP}).status_code == 400
+    assert client.post("/api/games", json={"opponents": ["nope"] * 3}).status_code == 400
+    r = client.post("/api/games", json={"opponents": OPP})  # random seed from os.urandom
+    assert r.status_code == 200
+    assert "seed" not in r.get_json()
+
+
+def test_legal_actions_and_validation(client):
+    p = new(client, 300602, 0)
+    assert p["awaiting"] == "human" and p["prompt"] == "BUILD_INITIAL_SETTLEMENT"
+    assert p["legal"] and all(a["target"]["kind"] == "node" for a in p["legal"])
+    gid, v = p["id"], p["version"]
+    legal = {a["index"] for a in p["legal"]}
+    bad = next(i for i in range(400) if i not in legal)
+    assert client.post(f"/api/games/{gid}/action", json={"version": v, "index": bad}).status_code == 400
+    assert client.post(f"/api/games/{gid}/step", json={"version": v}).status_code == 409  # human's turn
+    r = client.post(f"/api/games/{gid}/action", json={"version": v, "index": p["legal"][0]["index"]})
+    assert r.status_code == 200
+    # double submit: the same request again is stale
+    assert client.post(f"/api/games/{gid}/action", json={"version": v, "index": p["legal"][0]["index"]}).status_code == 409
+    p = r.get_json()
+    assert p["version"] == v + 1
+    assert {"node": p["buildings"][0]["node"], "color": p["human"], "kind": "settlement"} in p["buildings"]
+    assert client.get("/api/games/doesnotexist").status_code == 404
+
+
+def test_ai_turn_sends_no_legal_actions(client):
+    p = new(client, 300603, 3)  # human is last to place
+    assert p["awaiting"] == "ai" and p["legal"] == []
+
+
+def test_full_game_scripted_human(client):
+    rng = random.Random(300604)
+    p = advance(client, new(client, 300604, 1), rng)
+    assert p["done"]
+    assert p["winner"] is not None
+    assert p["awaiting"] == "over" and p["legal"] == []
+    texts = " ".join(x["text"] for x in p["log"])
+    assert "rolled" in texts
+
+
+def test_all_phases_reachable(client):
+    """Across a few scripted games the human sees every action group the UI must handle."""
+    seen = set()
+    for seed in (300605, 300606, 300607):
+        rng = random.Random(seed)
+        p = new(client, seed, seed % 4)
+        while not p["done"]:
+            if p["awaiting"] == "ai":
+                p = client.post(f"/api/games/{p['id']}/step", json={"version": p["version"], "n": 20}).get_json()
+                continue
+            seen.update(a["group"] for a in p["legal"])
+            seen.add(p["prompt"])
+            a = scripted(p["legal"], rng)
+            p = client.post(f"/api/games/{p['id']}/action", json={"version": p["version"], "index": a["index"]}).get_json()
+    need = {"BUILD_INITIAL_SETTLEMENT", "BUILD_INITIAL_ROAD", "PLAY_TURN", "MOVE_ROBBER",
+            "roll", "road", "settlement", "city", "buy_dev", "play_dev", "robber", "trade", "end"}
+    assert need <= seen, need - seen
+
+
+def test_resume_after_restart(tmp_path):
+    a = create_app(tmp_path / "s", tmp_path / "d").test_client()
+    p = advance(a, new(a, 300608, 2), random.Random(1), until_version=60)
+    b = create_app(tmp_path / "s", tmp_path / "d").test_client()  # fresh process state, same store
+    q = b.get(f"/api/games/{p['id']}").get_json()
+    assert json.dumps(q, sort_keys=True) == json.dumps(p, sort_keys=True)
+
+
+# ---------------------------------------------------------------- leak test
+def _redeal(state, human, rng) -> bool:
+    """Redeal opponents' hidden hands with the same per-player counts and the same per-resource
+    totals (so the public bank is unchanged); redeal opponents' dev cards plus the deck."""
+    ps, opp = state.player_state, [c for c in state.colors if c.value != human]
+    keys = [f"P{state.color_to_index[c]}_" for c in opp]
+    pool = [r for k in keys for r in RESOURCES for _ in range(ps[f"{k}{r}_IN_HAND"])]
+    counts = [sum(ps[f"{k}{r}_IN_HAND"] for r in RESOURCES) for k in keys]
+    before = {k: [ps[f"{k}{r}_IN_HAND"] for r in RESOURCES] for k in keys}
+    rng.shuffle(pool)
+    i = 0
+    for k, n in zip(keys, counts):
+        for r in RESOURCES:
+            ps[f"{k}{r}_IN_HAND"] = 0
+        for r in pool[i:i + n]:
+            ps[f"{k}{r}_IN_HAND"] += 1
+        i += n
+    changed = before != {k: [ps[f"{k}{r}_IN_HAND"] for r in RESOURCES] for k in keys}
+    dpool = list(state.development_listdeck) + [d for k in keys for d in DEVELOPMENT_CARDS
+                                                for _ in range(ps[f"{k}{d}_IN_HAND"])]
+    dcounts = [sum(ps[f"{k}{d}_IN_HAND"] for d in DEVELOPMENT_CARDS) for k in keys]
+    rng.shuffle(dpool)
+    i = 0
+    for k, n in zip(keys, dcounts):
+        for d in DEVELOPMENT_CARDS:
+            ps[f"{k}{d}_IN_HAND"] = 0
+        for d in dpool[i:i + n]:
+            ps[f"{k}{d}_IN_HAND"] += 1
+        i += n
+        ps[f"{k}ACTUAL_VICTORY_POINTS"] = ps[f"{k}VICTORY_POINTS"] + ps[f"{k}VICTORY_POINT_IN_HAND"]
+    state.development_listdeck = dpool[i:]
+    return changed
+
+
+@pytest.mark.parametrize("stop", [30, 60, 90])
+def test_payload_leaks_no_hidden_info(client, stop):
+    rng = random.Random(stop)
+    p = advance(client, new(client, 300610, 0, ["L2", "value_function", "weighted_random"]), rng, until_version=stop)
+    assert not p["done"]
+    s = client.application.config["store"].get(p["id"])
+    before = json.dumps(s.payload(), sort_keys=True)
+    changed = any(_redeal(s.env.game.state, s.human, random.Random(300610 + t)) for t in range(5))
+    after = json.dumps(s.payload(), sort_keys=True)
+    assert before == after  # payload is a function of public info + the human's own hand only
+    if stop >= 60:
+        assert changed, "test should actually perturb hidden state"
+    for pl in json.loads(after)["players"]:
+        if not pl["is_human"]:
+            assert not {"hand", "dev_hand", "actual_vp"} & set(pl)
+    low = after.lower()
+    for word in ("development_listdeck", "actual_victory", "_in_hand", "seed"):
+        assert word not in low
+
+
+def test_payload_hash_seed_independent(tmp_path):
+    code = ("import json,random,sys;sys.path.insert(0,'.');from catan_rl.web.app import create_app;"
+            "from catan_rl.tests.test_web import new,advance;"
+            f"c=create_app({str(tmp_path)!r}+'/'+sys.argv[1],{str(tmp_path)!r}+'/d').test_client();"
+            "p=advance(c,new(c,300611,1,['value_function']*3),random.Random(3),until_version=150);p.pop('id');"
+            "print(json.dumps(p,sort_keys=True))")
+    outs = []
+    for h in ("0", "12345"):
+        env = dict(os.environ, PYTHONHASHSEED=h)
+        outs.append(subprocess.run([sys.executable, "-c", code, h], cwd=ROOT, env=env,
+                                   capture_output=True, text=True, check=True).stdout)
+    assert outs[0] == outs[1]

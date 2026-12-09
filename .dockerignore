@@ -1,0 +1,16 @@
+**/__pycache__
+**/*.pyc
+.git
+.venv
+.venv-rl
+.scratch
+.benchmarks
+.pytest_cache
+runs
+checkpoints
+v1
+docs
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report

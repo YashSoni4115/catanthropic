@@ -1,0 +1,128 @@
+"""Flask app: JSON API for browser games plus the built frontend (web/dist).
+
+Run: .venv-rl/bin/python -m catan_rl.web.app [--host 127.0.0.1] [--port 8765]
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+
+from flask import Flask, abort, jsonify, request, send_from_directory
+
+from catan_rl.web.session import OPPONENTS, TEST_SEEDS, GameSession, Store
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def create_app(store_dir=None, dist_dir=None) -> Flask:
+    store = Store(Path(store_dir or os.environ.get("CATAN_WEB_STORE", ROOT / "runs" / "web_games")))
+    dist = Path(dist_dir or os.environ.get("CATAN_WEB_DIST", ROOT / "web" / "dist"))
+    app = Flask(__name__, static_folder=None)
+    app.config["store"] = store
+
+    def err(code: int, msg: str):
+        r = jsonify({"error": msg})
+        r.status_code = code
+        return r
+
+    def session_or_404(gid: str) -> GameSession:
+        s = store.get(gid)
+        if s is None:
+            abort(404)
+        return s
+
+    @app.errorhandler(404)
+    def _nf(_e):
+        if request.path.startswith("/api/"):
+            return err(404, "not found")
+        return _index()
+
+    @app.get("/api/meta")
+    def meta():
+        return jsonify({"opponents": list(OPPONENTS), "seats": [0, 1, 2, 3]})
+
+    @app.post("/api/games")
+    def new_game():
+        body = request.get_json(silent=True) or {}
+        seed = body.get("seed")
+        if seed is None:
+            seed = int.from_bytes(os.urandom(4), "little")  # UI games are not evals; never recorded
+        elif not (isinstance(seed, int) and seed in TEST_SEEDS):
+            return err(400, "seed is test-only (300600-300699)")
+        try:
+            s = GameSession(os.urandom(8).hex(), seed, int(body.get("human_seat", 0)),
+                            list(body.get("opponents", ["L2", "L2", "L2"])))
+        except (ValueError, TypeError) as e:
+            return err(400, str(e))
+        store.put(s)
+        return jsonify(s.payload())
+
+    @app.get("/api/games/<gid>")
+    def get_game(gid):
+        s = session_or_404(gid)
+        with s.lock:
+            return jsonify(s.payload())
+
+    def _check_version(s: GameSession, body) -> bool:
+        return body.get("version") == s.version
+
+    @app.post("/api/games/<gid>/action")
+    def act(gid):
+        s = session_or_404(gid)
+        body = request.get_json(silent=True) or {}
+        with s.lock:
+            if not _check_version(s, body):
+                return err(409, "stale version")
+            try:
+                s.apply_human(int(body.get("index", -1)))
+            except PermissionError as e:
+                return err(409, str(e))
+            except (ValueError, TypeError) as e:
+                return err(400, str(e))
+            store.save(s)
+            return jsonify(s.payload())
+
+    @app.post("/api/games/<gid>/step")
+    def step(gid):
+        s = session_or_404(gid)
+        body = request.get_json(silent=True) or {}
+        n = max(1, min(int(body.get("n", 1)), 50))
+        with s.lock:
+            if not _check_version(s, body):
+                return err(409, "stale version")
+            if s.awaiting() != "ai":
+                return err(409, "no AI move pending")
+            for _ in range(n):
+                s.step_ai()
+                if s.awaiting() != "ai":
+                    break
+            store.save(s)
+            return jsonify(s.payload())
+
+    @app.get("/")
+    def _index():
+        if not (dist / "index.html").exists():
+            return ("Frontend not built. Run scripts/play.sh (or: cd web && npm install && npm run build).", 503)
+        return send_from_directory(dist, "index.html")
+
+    @app.get("/<path:p>")
+    def _static(p):
+        if (dist / p).is_file():
+            return send_from_directory(dist, p)
+        abort(404)
+
+    return app
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default=os.environ.get("CATAN_WEB_HOST", "127.0.0.1"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("CATAN_WEB_PORT", "8765")))
+    ap.add_argument("--store", default=None)
+    a = ap.parse_args()
+    create_app(a.store).run(host=a.host, port=a.port, threaded=True, debug=False)
+
+
+if __name__ == "__main__":
+    main()

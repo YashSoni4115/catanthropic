@@ -32,3 +32,10 @@ runs/
 .scratch/
 
 checkpoints/
+
+# web app (Spec U0)
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+docker/vendor/

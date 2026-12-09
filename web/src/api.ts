@@ -1,0 +1,46 @@
+export interface Tile { id: number; coord: number[]; x: number; y: number; resource: string; number: number | null }
+export interface NodeP { id: number; x: number; y: number }
+export interface EdgeP { id: string; a: number; b: number }
+export interface Port { x: number; y: number; resource: string | null; ratio: number; nodes: number[] }
+export interface Board { tiles: Tile[]; nodes: NodeP[]; edges: EdgeP[]; ports: Port[] }
+export interface Target { kind: "node" | "edge" | "tile" | "resource" | "trade"; id?: number | string; victim?: string | null; give?: string; n?: number; get?: string }
+export interface Legal { index: number; type: string; group: string; label: string; target: Target | null }
+export interface PlayerRow {
+  color: string; kind: string; is_human: boolean; vp: number; cards: number; dev_cards: number;
+  knights: number; road_length: number; longest_road: boolean; largest_army: boolean;
+  roads_left: number; settlements_left: number; cities_left: number;
+  hand?: Record<string, number>; dev_hand?: Record<string, number>; actual_vp?: number;
+}
+export interface LogLine { n: number; color: string; text: string }
+export interface GameState {
+  id: string; version: number; human: string; awaiting: "human" | "ai" | "over";
+  current: string; prompt: string; turn: number; initial_phase: boolean; done: boolean; winner: string | null;
+  board: Board; robber: number; buildings: { node: number; color: string; kind: string }[];
+  roads: { edge: string; color: string }[]; bank: Record<string, number>; dev_deck: number;
+  players: PlayerRow[]; legal: Legal[]; last: { color: string; type: string; dice?: number[]; target?: number | string } | null;
+  log: LogLine[]; vp_to_win: number;
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const r = await fetch(url, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new ApiError(r.status, (j as { error?: string }).error || r.statusText);
+  return j as T;
+}
+
+export const api = {
+  meta: () => call<{ opponents: string[] }>("GET", "/api/meta"),
+  newGame: (human_seat: number, opponents: string[], seed?: number) =>
+    call<GameState>("POST", "/api/games", { human_seat, opponents, ...(seed !== undefined ? { seed } : {}) }),
+  get: (id: string) => call<GameState>("GET", `/api/games/${id}`),
+  act: (id: string, version: number, index: number) => call<GameState>("POST", `/api/games/${id}/action`, { version, index }),
+  step: (id: string, version: number) => call<GameState>("POST", `/api/games/${id}/step`, { version, n: 1 }),
+};

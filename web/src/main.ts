@@ -1,0 +1,428 @@
+import "./style.css";
+import { api, ApiError, type GameState, type Legal } from "./api";
+import { HoloScene, PLAYER_COLORS, type MarkerSpec } from "./scene";
+
+const params = new URLSearchParams(location.search);
+const FAST = params.has("fast");
+const TEST_SEED = params.get("seed") ? Number(params.get("seed")) : undefined;
+const AI_DELAY = FAST ? 15 : 420;
+const FORCED_DELAY = FAST ? 10 : 160;
+const RES = ["wood", "brick", "sheep", "wheat", "ore"];
+const RES_ICON: Record<string, string> = { wood: "🌲", brick: "🧱", sheep: "🐑", wheat: "🌾", ore: "⛰️" };
+const DEV_NAME: Record<string, string> = {
+  KNIGHT: "Knight", YEAR_OF_PLENTY: "Year of plenty", MONOPOLY: "Monopoly", ROAD_BUILDING: "Road building", VICTORY_POINT: "Victory point",
+};
+const KIND_NAME: Record<string, string> = { L2: "L2", value_function: "ValueFn", alpha_beta: "AlphaBeta", weighted_random: "WRandom", human: "You" };
+const LS_KEY = "catanthropic.game";
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+interface MenuItem { label: string; testid?: string; disabled?: boolean; onSelect: () => void }
+type Filter = "all" | "road" | "settlement" | "city";
+
+class App {
+  state: GameState | null = null;
+  busy = false; // a request is in flight: every control is locked
+  aiLoop = 0; // token of the running AI loop (0 = none)
+  filter: Filter = "all";
+  popAnchor: HTMLElement | null = null;
+  lastDice: number[] | null = null;
+  scene: HoloScene;
+  modalOpen: "setup" | "over" | null = null;
+  setupDismissable = false;
+
+  constructor() {
+    this.scene = new HoloScene($("stage"), {
+      onPick: (key, x, y) => this.onPick(key, x, y),
+      onHover: (label, x, y) => this.tooltip(label, x, y),
+    }, { drift: !params.has("still") });
+    // All listeners are registered once here (delegation), never per render.
+    $("actionbar").addEventListener("click", (e) => this.onBarClick(e));
+    $("panel").addEventListener("click", (e) => this.onBarClick(e));
+    $("popover").addEventListener("click", (e) => this.onBarClick(e));
+    $("modal-root").addEventListener("click", (e) => this.onModalClick(e));
+    document.addEventListener("pointerdown", (e) => this.onOutside(e), true);
+    document.addEventListener("keydown", (e) => this.onKey(e));
+    window.addEventListener("resize", () => { this.closePopover(); this.tooltip(null, 0, 0); });
+    window.addEventListener("blur", () => this.tooltip(null, 0, 0));
+    (window as unknown as { __catan: unknown }).__catan = {
+      app: this,
+      project: (key: string) => this.scene.project(key),
+      markers: () => this.markerSpecs().map((m) => m.key),
+    };
+  }
+
+  async boot() {
+    const id = location.hash.match(/g=([0-9a-f]+)/)?.[1] || localStorage.getItem(LS_KEY);
+    if (id) {
+      try { this.setState(await api.get(id)); return; } catch { localStorage.removeItem(LS_KEY); }
+    }
+    this.openSetup(false);
+  }
+
+  // ------------------------------------------------------------------ state
+  setState(s: GameState) {
+    const newGame = this.state?.id !== s.id;
+    this.state = s;
+    localStorage.setItem(LS_KEY, s.id);
+    if (location.hash !== `#g=${s.id}`) history.replaceState(null, "", `${location.pathname}${location.search}#g=${s.id}`);
+    if (newGame) this.lastDice = null;
+    if (s.last?.dice) this.lastDice = s.last.dice;
+    this.filter = "all";
+    this.closePopover();
+    this.tooltip(null, 0, 0);
+    this.scene.setBoard(s.id, s.board);
+    this.scene.update(s);
+    this.render();
+    if (s.awaiting === "ai") void this.runAI();
+    if (s.done) this.openOver();
+  }
+
+  canAct() { return !!this.state && this.state.awaiting === "human" && !this.busy && this.modalOpen === null; }
+  legal(group?: string): Legal[] { return (this.state?.legal || []).filter((a) => !group || a.group === group); }
+
+  async submit(index: number) {
+    if (!this.canAct() || !this.state) return;
+    this.busy = true;
+    this.render(); // lock controls synchronously before awaiting
+    try {
+      const s = await api.act(this.state.id, this.state.version, index);
+      this.busy = false;
+      this.setState(s);
+    } catch (e) {
+      this.busy = false;
+      await this.recover(e);
+    }
+  }
+
+  async recover(e: unknown) {
+    this.toast(e instanceof ApiError ? e.message : "Network error");
+    if (this.state) {
+      try { this.setState(await api.get(this.state.id)); } catch { this.render(); }
+    }
+  }
+
+  async runAI() {
+    if (this.aiLoop) return;
+    const token = (this.aiLoop = Math.random() + 1);
+    try {
+      while (this.aiLoop === token && this.state && this.state.awaiting === "ai") {
+        const s0 = this.state;
+        const forced = s0.current === s0.human;
+        await sleep(forced ? FORCED_DELAY : AI_DELAY);
+        if (this.aiLoop !== token || this.state !== s0) break;
+        try {
+          const s = await api.step(s0.id, s0.version);
+          if (this.aiLoop !== token) break;
+          this.aiLoop = 0; // let setState restart the loop if needed
+          this.setState(s);
+          return;
+        } catch (e) {
+          if (this.aiLoop !== token) break;
+          this.aiLoop = 0; // release the loop before recover() so its setState can restart it
+          await sleep(300);
+          await this.recover(e);
+          return;
+        }
+      }
+    } finally {
+      if (this.aiLoop === token) this.aiLoop = 0;
+    }
+  }
+
+  // ------------------------------------------------------------------ board markers
+  markerSpecs(): MarkerSpec[] {
+    if (!this.canAct()) return [];
+    const out: MarkerSpec[] = [];
+    const seen = new Set<string>();
+    for (const a of this.legal()) {
+      const t = a.target;
+      if (!t || !["node", "edge", "tile"].includes(t.kind)) continue;
+      if (this.filter !== "all" && a.group !== this.filter) continue;
+      const key = `${t.kind}:${t.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const n = this.legal().filter((b) => b.target && `${b.target.kind}:${b.target.id}` === key);
+      out.push({ key, kind: t.kind as MarkerSpec["kind"], id: t.id!, label: n.length > 1 ? `${a.label.split(",")[0]} (choose)` : a.label });
+    }
+    return out;
+  }
+
+  swallowPick = false;
+
+  onPick(key: string, x: number, y: number) {
+    if (this.swallowPick) { this.swallowPick = false; return; }
+    if (!this.canAct()) return;
+    const opts = this.legal().filter((a) => a.target && `${a.target.kind}:${a.target.id}` === key);
+    if (opts.length === 1) { void this.submit(opts[0].index); return; }
+    if (opts.length > 1) {
+      this.openPopover({ x, y }, "Robber: steal from", opts.map((a) => ({
+        label: a.target?.victim ? `Steal from ${this.pname(a.target.victim)}` : "Don't steal",
+        testid: `victim-${a.target?.victim || "none"}`,
+        onSelect: () => void this.submit(a.index),
+      })), null);
+    }
+  }
+
+  // ------------------------------------------------------------------ popovers / tooltip
+  openPopover(at: { x: number; y: number } | HTMLElement, title: string, items: MenuItem[], anchor: HTMLElement | null) {
+    this.closePopover();
+    this.tooltip(null, 0, 0);
+    const pop = $("popover");
+    pop.innerHTML = `<div class="pop-title">${esc(title)}</div>` + items.map((it, i) =>
+      `<button class="pop-item" data-pop="${i}" ${it.testid ? `data-testid="${esc(it.testid)}"` : ""} ${it.disabled ? "disabled" : ""}>${esc(it.label)}</button>`).join("");
+    pop.hidden = false;
+    this.popItems = items;
+    this.popAnchor = anchor;
+    anchor?.classList.add("open");
+    anchor?.setAttribute("aria-expanded", "true");
+    const r = at instanceof HTMLElement ? at.getBoundingClientRect() : { left: at.x, top: at.y, width: 0, height: 0 };
+    const pr = pop.getBoundingClientRect();
+    let left = r.left + r.width / 2 - pr.width / 2;
+    let top = at instanceof HTMLElement ? r.top - pr.height - 10 : r.top + 12;
+    left = Math.max(8, Math.min(left, innerWidth - pr.width - 8));
+    if (top + pr.height > innerHeight - 8) top = innerHeight - pr.height - 8;
+    top = Math.max(8, top);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+    (pop.querySelector("button:not([disabled])") as HTMLButtonElement | null)?.focus({ preventScroll: true });
+  }
+  popItems: MenuItem[] = [];
+
+  closePopover() {
+    const pop = $("popover");
+    if (pop.hidden && !this.popAnchor) return;
+    pop.hidden = true;
+    pop.innerHTML = "";
+    this.popItems = [];
+    this.popAnchor?.classList.remove("open");
+    this.popAnchor?.setAttribute("aria-expanded", "false");
+    this.popAnchor = null;
+  }
+
+  tooltip(label: string | null, x: number, y: number) {
+    const tt = $("tooltip");
+    if (!label) { tt.hidden = true; return; }
+    tt.textContent = label;
+    tt.hidden = false;
+    tt.style.left = `${Math.min(x + 14, innerWidth - 220)}px`;
+    tt.style.top = `${y + 14}px`;
+  }
+
+  onOutside(e: PointerEvent) {
+    const t = e.target as Node;
+    this.swallowPick = false;
+    if (!$("popover").hidden && !$("popover").contains(t) && !(this.popAnchor && this.popAnchor.contains(t))) {
+      this.closePopover();
+      this.swallowPick = true; // the click that dismisses a menu must not also act on the board
+    }
+    if (!$("stage").contains(t)) this.tooltip(null, 0, 0);
+    if (this.modalOpen === "setup" && this.setupDismissable) {
+      const box = document.querySelector(".modal-box");
+      if (box && !box.contains(t)) this.closeModal();
+    }
+  }
+
+  onKey(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    this.tooltip(null, 0, 0);
+    this.scene.clearHover();
+    if (!$("popover").hidden) { this.closePopover(); return; }
+    if (this.modalOpen === "setup" && this.setupDismissable) { this.closeModal(); return; }
+    if (this.filter !== "all") { this.filter = "all"; this.render(); }
+  }
+
+  // ------------------------------------------------------------------ action bar
+  onBarClick(e: Event) {
+    const btn = (e.target as HTMLElement).closest("button") as HTMLButtonElement | null;
+    if (!btn || btn.disabled) return;
+    const pi = btn.dataset.pop;
+    if (pi !== undefined) { const it = this.popItems[Number(pi)]; this.closePopover(); it?.onSelect(); return; }
+    const act = btn.dataset.act;
+    if (!act) return;
+    if (act === "new") { this.openSetup(true); return; }
+    if (btn === this.popAnchor) { this.closePopover(); return; } // toggle
+    const one = (g: string) => { const a = this.legal(g)[0]; if (a) void this.submit(a.index); };
+    switch (act) {
+      case "roll": one("roll"); break;
+      case "end": one("end"); break;
+      case "buy": one("buy_dev"); break;
+      case "discard": { const a = this.legal("discard").find((x) => x.target?.id === btn.dataset.res); if (a) void this.submit(a.index); break; }
+      case "build": {
+        const items: MenuItem[] = (["road", "settlement", "city"] as Filter[]).map((g) => ({
+          label: `${g[0].toUpperCase()}${g.slice(1)} (${new Set(this.legal(g).map((a) => a.target?.id)).size} spots)`,
+          testid: `build-${g}`, disabled: this.legal(g).length === 0,
+          onSelect: () => { this.filter = g; this.render(); },
+        }));
+        items.push({ label: "Show all", testid: "build-all", onSelect: () => { this.filter = "all"; this.render(); } });
+        this.openPopover(btn, "Build: legal spots glow on the board", items, btn);
+        break;
+      }
+      case "dev": this.openPopover(btn, "Play a development card", this.legal("play_dev").map((a) => ({
+        label: a.label, testid: `dev-${a.index}`, onSelect: () => void this.submit(a.index),
+      })), btn); break;
+      case "trade": this.openPopover(btn, "Bank / port trade", this.legal("trade").map((a) => ({
+        label: `${a.target!.n} ${RES_ICON[a.target!.give!]} → 1 ${RES_ICON[a.target!.get!]}  (${a.label})`,
+        testid: `trade-${a.index}`, onSelect: () => void this.submit(a.index),
+      })), btn); break;
+    }
+  }
+
+  // ------------------------------------------------------------------ modals
+  openSetup(dismissable: boolean) {
+    this.closePopover();
+    this.modalOpen = "setup";
+    this.setupDismissable = dismissable && !!this.state && !this.state.done;
+    const opp = ["L2", "value_function", "alpha_beta", "weighted_random"];
+    const sel = (i: number) => `<label>Opponent ${i + 1}<select data-testid="opp-${i}" id="opp-${i}">${opp.map((o) =>
+      `<option value="${o}">${o === "L2" ? "L2 (our PPO agent)" : o}</option>`).join("")}</select></label>`;
+    $("modal-root").innerHTML = `<div class="modal" data-testid="setup-modal"><div class="modal-box">
+      <h1>CATANTHROPIC <span>holo table</span></h1>
+      <p>You vs three AIs. Player-to-player trading is not available; bank and port trades are.</p>
+      <label>Your seat (turn order)<select id="seat" data-testid="seat">${[0, 1, 2, 3].map((s) => `<option value="${s}">${["1st", "2nd", "3rd", "4th"][s]}</option>`).join("")}</select></label>
+      ${[0, 1, 2].map(sel).join("")}
+      <div class="modal-actions">${this.setupDismissable ? `<button data-modal="cancel" class="ghost">Cancel</button>` : ""}
+      <button data-modal="start" data-testid="start" class="primary">Start game</button></div></div></div>`;
+    this.render();
+  }
+
+  openOver() {
+    if (!this.state || this.modalOpen) return;
+    const s = this.state;
+    this.modalOpen = "over";
+    const won = s.winner === s.human;
+    const rows = s.players.map((p) => `<li style="color:${PLAYER_COLORS[p.color]}">${esc(this.pname(p.color))}: ${p.is_human ? p.actual_vp : p.vp} VP</li>`).join("");
+    $("modal-root").innerHTML = `<div class="modal" data-testid="gameover"><div class="modal-box">
+      <h1>${s.winner ? (won ? "You win" : `${esc(this.pname(s.winner))} wins`) : "Turn limit reached"}</h1>
+      <ul class="final">${rows}</ul>
+      <div class="modal-actions"><button data-modal="again" data-testid="new-game" class="primary">New game</button></div></div></div>`;
+    this.render();
+  }
+
+  closeModal() {
+    $("modal-root").innerHTML = "";
+    this.modalOpen = null;
+    this.render();
+    if (this.state?.done) this.openOver(); // the game may have ended while the dialog was open
+  }
+
+  async onModalClick(e: Event) {
+    const btn = (e.target as HTMLElement).closest("button") as HTMLButtonElement | null;
+    if (!btn || btn.disabled) return;
+    const m = btn.dataset.modal;
+    if (m === "cancel") this.closeModal();
+    else if (m === "again") { this.closeModal(); this.openSetup(false); }
+    else if (m === "start") {
+      if (this.busy) return;
+      this.busy = true;
+      btn.disabled = true;
+      const seat = Number(($("seat") as HTMLSelectElement).value);
+      const opp = [0, 1, 2].map((i) => ($(`opp-${i}`) as HTMLSelectElement).value);
+      try {
+        const s = await api.newGame(seat, opp, TEST_SEED);
+        this.aiLoop = 0;
+        this.busy = false;
+        $("modal-root").innerHTML = "";
+        this.modalOpen = null;
+        this.state = null;
+        this.setState(s);
+      } catch (err) {
+        this.busy = false;
+        btn.disabled = false;
+        this.toast(err instanceof ApiError ? err.message : "Could not start a game");
+      }
+    }
+  }
+
+  toastTimer = 0;
+  toast(msg: string) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => { t.hidden = true; }, 3000);
+  }
+
+  // ------------------------------------------------------------------ render
+  pname(c: string) {
+    const s = this.state;
+    if (!s) return c;
+    if (c === s.human) return "You";
+    const p = s.players.find((x) => x.color === c);
+    return `${c[0]}${c.slice(1).toLowerCase()} (${KIND_NAME[p?.kind || ""] || p?.kind})`;
+  }
+
+  banner(): string {
+    const s = this.state!;
+    if (s.done) return s.winner ? `Game over: ${this.pname(s.winner)} won` : "Game over";
+    if (s.awaiting !== "human") return s.current === s.human ? "Auto-move..." : `${this.pname(s.current)} is moving...`;
+    if (this.busy) return "Sending...";
+    switch (s.prompt) {
+      case "BUILD_INITIAL_SETTLEMENT": return "Your turn: place a settlement";
+      case "BUILD_INITIAL_ROAD": return "Your turn: place a road next to it";
+      case "DISCARD": return "A 7! Discard half your cards";
+      case "MOVE_ROBBER": return "Move the robber: click a glowing tile";
+      default: return this.legal("roll").length ? "Your turn: roll the dice" : "Your turn: build, trade or end turn";
+    }
+  }
+
+  render() {
+    const s = this.state;
+    const can = this.canAct();
+    document.body.classList.toggle("ai-turn", !!s && s.awaiting === "ai");
+    document.body.classList.toggle("busy", this.busy);
+    this.scene.enabled = can;
+    this.scene.setMarkers(this.markerSpecs());
+    if (!s) { $("turn-banner").textContent = "No game"; $("actionbar").innerHTML = ""; $("panel").innerHTML = ""; return; }
+    const cur = PLAYER_COLORS[s.current] || "#fff";
+    $("turn-banner").innerHTML = `<span class="dot" style="background:${cur};box-shadow:0 0 10px ${cur}"></span>${esc(this.banner())}`;
+    $("dice").innerHTML = this.lastDice ? this.lastDice.map((d) => `<span class="die">${d}</span>`).join("") + `<span class="sum">${this.lastDice[0] + this.lastDice[1]}</span>` : "";
+
+    const b = (act: string, label: string, enabled: boolean, extra = "") =>
+      `<button data-act="${act}" data-testid="btn-${act}" ${enabled && can ? "" : "disabled"} ${extra}>${label}</button>`;
+    let bar = "";
+    if (s.awaiting === "human" && s.prompt === "DISCARD") {
+      const me = s.players.find((p) => p.is_human)!;
+      bar = `<span class="bar-label">Discard:</span>` + RES.map((r) => {
+        const ok = this.legal("discard").some((a) => a.target?.id === r);
+        return b("discard", `${RES_ICON[r]} ${r} (${me.hand?.[r] ?? 0})`, ok, `data-res="${r}"`).replace(`data-testid="btn-discard"`, `data-testid="btn-discard-${r}"`);
+      }).join("");
+    } else {
+      const f = this.filter !== "all" ? ` <span class="pill">${this.filter}</span>` : "";
+      bar = b("roll", "🎲 Roll", this.legal("roll").length > 0)
+        + b("build", `⬡ Build${f} ▾`, ["road", "settlement", "city"].some((g) => this.legal(g).length > 0), `aria-haspopup="menu" aria-expanded="false"`)
+        + b("buy", "✦ Buy dev", this.legal("buy_dev").length > 0)
+        + b("dev", "◈ Play dev ▾", this.legal("play_dev").length > 0, `aria-haspopup="menu" aria-expanded="false"`)
+        + b("trade", "⇄ Trade ▾", this.legal("trade").length > 0, `aria-haspopup="menu" aria-expanded="false"`)
+        + b("end", "⏭ End turn", this.legal("end").length > 0);
+    }
+    bar += `<span class="spacer"></span><button data-act="new" data-testid="btn-new" class="ghost" ${this.busy ? "disabled" : ""}>New game</button>`;
+    // keep an open popover's anchor element alive: only re-render the bar when no popover is open
+    if ($("popover").hidden) $("actionbar").innerHTML = bar;
+
+    const me = s.players.find((p) => p.is_human)!;
+    const hand = RES.map((r) => `<div class="card res-${r}" data-testid="hand-${r}"><span>${RES_ICON[r]}</span><b>${me.hand?.[r] ?? 0}</b><small>${r}</small></div>`).join("");
+    const devs = Object.entries(me.dev_hand || {}).filter(([, n]) => n > 0)
+      .map(([k, n]) => `<li>${DEV_NAME[k] || k} × ${n}</li>`).join("") || `<li class="muted">none</li>`;
+    const opps = s.players.map((p) => {
+      const c = PLAYER_COLORS[p.color];
+      const badges = (p.longest_road ? `<span class="badge">Longest road</span>` : "") + (p.largest_army ? `<span class="badge">Largest army</span>` : "");
+      return `<li class="${p.color === s.current ? "active" : ""}" data-testid="player-${p.color}"><span class="dot" style="background:${c};box-shadow:0 0 8px ${c}"></span>
+        <span class="pn">${esc(this.pname(p.color))}</span><span class="vp" title="visible VP">${p.is_human ? `${p.actual_vp}` : p.vp} VP</span>
+        <span class="stats">🂠 ${p.cards} · ✦ ${p.dev_cards} · ⚔ ${p.knights} · ⟋ ${p.road_length}</span>${badges}</li>`;
+    }).join("");
+    const bank = RES.map((r) => `${RES_ICON[r]}${s.bank[r]}`).join(" ") + ` · dev deck ${s.dev_deck}`;
+    const log = s.log.map((l) => `<li style="--c:${PLAYER_COLORS[l.color]}">${esc(l.text)}</li>`).join("");
+    $("panel").innerHTML = `<section><h2>Your hand <span class="muted">(${me.actual_vp} VP incl. hidden, ${s.vp_to_win} to win)</span></h2><div class="hand">${hand}</div>
+      <h3>Development cards</h3><ul class="devs" data-testid="devs">${devs}</ul></section>
+      <section><h2>Players</h2><ul class="players">${opps}</ul><div class="bank muted">Bank ${bank}</div></section>
+      <section class="logsec"><h2>Log</h2><ol class="log" data-testid="log">${log}</ol></section>`;
+    const lg = $("panel").querySelector(".log");
+    if (lg) lg.scrollTop = lg.scrollHeight;
+  }
+}
+
+const app = new App();
+void app.boot();

@@ -1,0 +1,12 @@
+services:
+  catanthropic:
+    build: .
+    image: catanthropic-holo:latest
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./checkpoints:/app/checkpoints:ro # weights are git-ignored; L2 = checkpoints/ppo_FINAL.pt
+      - games:/app/runs/web_games # saved games, so a restart resumes
+    restart: unless-stopped
+volumes:
+  games:
