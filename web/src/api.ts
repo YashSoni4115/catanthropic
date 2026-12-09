@@ -17,7 +17,8 @@ export interface GameState {
   current: string; prompt: string; turn: number; initial_phase: boolean; done: boolean; winner: string | null;
   board: Board; robber: number; buildings: { node: number; color: string; kind: string }[];
   roads: { edge: string; color: string }[]; bank: Record<string, number>; dev_deck: number;
-  players: PlayerRow[]; legal: Legal[]; last: { color: string; type: string; dice?: number[]; target?: number | string } | null;
+  players: PlayerRow[]; legal: Legal[]; last: { color: string; type: string; dice?: number[]; target?: number | string;
+    gains?: Record<string, Record<string, number>>; steal?: { thief: string; victim: string; card: string | null } } | null;
   log: LogLine[]; vp_to_win: number;
 }
 

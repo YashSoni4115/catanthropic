@@ -407,7 +407,7 @@ export class HoloScene {
   private raf = 0;
   private clock = new THREE.Clock();
   private fitDist = 12;
-  private pulses: { mesh: THREE.Mesh; t0: number }[] = [];
+  private pulses: { mesh: THREE.Mesh; t0: number; grow?: number }[] = [];
   enabled = true;
 
   constructor(private container: HTMLElement, private cb: SceneCallbacks, private opts: { drift: boolean }) {
@@ -602,32 +602,38 @@ export class HoloScene {
     }
   }
 
-  /** Dynamic state: pieces, robber, last-action pulse. */
+  /** Dynamic state: pieces, robber, last-action pulse. Pieces are oversized, solid, self-lit and
+   *  outlined in black so they read clearly against the translucent terrain. */
   update(s: GameState) {
     this.clearGroup(this.pieceGroup);
+    const solid = (geo: THREE.BufferGeometry, color: string, parent: THREE.Object3D, pos: THREE.Vector3, rotY = 0) => {
+      const m = new THREE.Mesh(geo, this.pieceMat(color));
+      const o = new THREE.Mesh(geo, this.outlineMat);
+      o.scale.setScalar(1.12);
+      for (const x of [m, o]) { x.position.copy(pos); x.rotation.y = rotY; x.renderOrder = 2; parent.add(x); }
+    };
     for (const r of s.roads) {
       const [a, b] = r.edge.split("-").map(Number);
       const pa = this.nodePos.get(a)!, pb = this.nodePos.get(b)!;
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.06, 0.08), this.pieceMat(r.color));
-      mesh.position.copy(pa).add(pb).multiplyScalar(0.5);
-      mesh.rotation.y = -Math.atan2(pb.z - pa.z, pb.x - pa.x);
-      this.pieceGroup.add(mesh);
+      const mid = pa.clone().add(pb).multiplyScalar(0.5).setY(PIECE_Y + 0.07);
+      solid(cached(GEO, "road", () => new THREE.BoxGeometry(0.62, 0.1, 0.13)), r.color, this.pieceGroup, mid, -Math.atan2(pb.z - pa.z, pb.x - pa.x));
     }
     for (const bd of s.buildings) {
       const p = this.nodePos.get(bd.node)!;
       const g = new THREE.Group();
-      const m = this.pieceMat(bd.color);
-      if (bd.kind === "city") {
-        const base = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.14, 0.2), m); base.position.y = 0.07;
-        const tower = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.3, 0.13), m); tower.position.set(-0.08, 0.15, 0);
-        const roof = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.12, 4), m); roof.position.set(-0.08, 0.36, 0); roof.rotation.y = Math.PI / 4;
-        g.add(base, tower, roof);
-      } else {
-        const base = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.16), m); base.position.y = 0.06;
-        const roof = new THREE.Mesh(new THREE.ConeGeometry(0.135, 0.12, 4), m); roof.position.y = 0.18; roof.rotation.y = Math.PI / 4;
-        g.add(base, roof);
-      }
       g.position.copy(p);
+      // ground halo in the owner's colour
+      const halo = new THREE.Mesh(cached(GEO, "halo", () => new THREE.CircleGeometry(0.26, 32)), cached(MAT, `halo:${bd.color}`, () => holoMat(PLAYER_COLORS[bd.color] || "#fff", 0.5, false)));
+      halo.rotation.x = -Math.PI / 2; halo.position.y = 0.01;
+      g.add(halo);
+      if (bd.kind === "city") {
+        solid(cached(GEO, "cityBase", () => new THREE.BoxGeometry(0.42, 0.2, 0.28)), bd.color, g, new THREE.Vector3(0, 0.1, 0));
+        solid(cached(GEO, "cityTower", () => new THREE.BoxGeometry(0.19, 0.42, 0.19)), bd.color, g, new THREE.Vector3(-0.11, 0.21, 0));
+        solid(cached(GEO, "cityRoof", () => new THREE.ConeGeometry(0.16, 0.18, 4).rotateY(Math.PI / 4)), bd.color, g, new THREE.Vector3(-0.11, 0.51, 0));
+      } else {
+        solid(cached(GEO, "setBase", () => new THREE.BoxGeometry(0.24, 0.18, 0.24)), bd.color, g, new THREE.Vector3(0, 0.09, 0));
+        solid(cached(GEO, "setRoof", () => new THREE.ConeGeometry(0.2, 0.17, 4).rotateY(Math.PI / 4)), bd.color, g, new THREE.Vector3(0, 0.265, 0));
+      }
       this.pieceGroup.add(g);
     }
     const rp = this.tilePos.get(s.robber);
@@ -639,9 +645,24 @@ export class HoloScene {
     if (s.last?.target !== undefined) this.pulseAt(s.last.type, s.last.target);
   }
 
+  private outlineMat = cached(MAT, "outline", () => new THREE.MeshBasicMaterial({ color: "#000000", side: THREE.BackSide }));
   private pieceMat(color: string) {
     const c = PLAYER_COLORS[color] || "#fff";
-    return new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.45, metalness: 0.2, roughness: 0.4 });
+    return cached(MAT, `piece:${color}`, () => new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.85, metalness: 0.1, roughness: 0.35 }));
+  }
+
+  /** Bright expanding rings on every tile that just produced (roll animation). */
+  flashTiles(number: number, robber: number) {
+    for (const [id, p] of this.tilePos) {
+      const tok = this.tokens.find((k) => k.tileId === id);
+      if (!tok || !this.lastBoard?.b.tiles.some((t) => t.id === id && t.number === number)) continue;
+      const blocked = id === robber;
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.75, 6), holoMat(blocked ? "#ff3b4f" : "#fff6b0", 1, false));
+      ring.rotation.x = -Math.PI / 2; ring.rotation.z = Math.PI / 6;
+      ring.position.copy(p).setY(TILE_Y + 0.12);
+      this.fxGroup.add(ring);
+      this.pulses.push({ mesh: ring, t0: performance.now(), grow: 0.4 });
+    }
   }
 
   private pulseAt(type: string, target: number | string) {
@@ -785,7 +806,7 @@ export class HoloScene {
     this.pulses = this.pulses.filter((p) => {
       const a = (now - p.t0) / 1400;
       if (a >= 1) { this.fxGroup.remove(p.mesh); p.mesh.geometry.dispose(); (p.mesh.material as THREE.Material).dispose(); return false; }
-      p.mesh.scale.setScalar(1 + a * 3);
+      p.mesh.scale.setScalar(1 + a * (p.grow ?? 3));
       (p.mesh.material as THREE.MeshBasicMaterial).opacity = 1 - a;
       return true;
     });

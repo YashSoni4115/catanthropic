@@ -7,6 +7,9 @@ const FAST = params.has("fast");
 const TEST_SEED = params.get("seed") ? Number(params.get("seed")) : undefined;
 const AI_DELAY = FAST ? 15 : 420;
 const FORCED_DELAY = FAST ? 10 : 160;
+// roll / steal effect durations (colonist-style: the game pauses for the show)
+const FX_ROLL = FAST ? 60 : 1500;
+const FX_STEAL = FAST ? 60 : 1700;
 const RES = ["wood", "brick", "sheep", "wheat", "ore"];
 const RES_ICON: Record<string, string> = { wood: "🌲", brick: "🧱", sheep: "🐑", wheat: "🌾", ore: "⛰️" };
 const DEV_NAME: Record<string, string> = {
@@ -14,6 +17,8 @@ const DEV_NAME: Record<string, string> = {
 };
 const KIND_NAME: Record<string, string> = { L2: "L2", value_function: "ValueFn", alpha_beta: "AlphaBeta", weighted_random: "WRandom", human: "You" };
 const LS_KEY = "catanthropic.game";
+// 3x3 pip grids for die faces 1..6 (index 0 unused)
+const PIPS: number[][] = [[], [0,0,0,0,1,0,0,0,0], [1,0,0,0,0,0,0,0,1], [1,0,0,0,1,0,0,0,1], [1,0,1,0,0,0,1,0,1], [1,0,1,0,1,0,1,0,1], [1,0,1,1,0,1,1,0,1]];
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -64,7 +69,8 @@ class App {
 
   // ------------------------------------------------------------------ state
   setState(s: GameState) {
-    const newGame = this.state?.id !== s.id;
+    const prev = this.state;
+    const newGame = prev?.id !== s.id;
     this.state = s;
     localStorage.setItem(LS_KEY, s.id);
     if (location.hash !== `#g=${s.id}`) history.replaceState(null, "", `${location.pathname}${location.search}#g=${s.id}`);
@@ -76,8 +82,101 @@ class App {
     this.scene.setBoard(s.id, s.board);
     this.scene.update(s);
     this.render();
+    if (!newGame && prev && s.version > prev.version && s.last) this.playEffects(s);
     if (s.awaiting === "ai") void this.runAI();
     if (s.done) this.openOver();
+  }
+
+  // ------------------------------------------------------------------ roll / steal effects
+  fxUntil = 0;
+  fxRoot(): HTMLElement {
+    let r = document.getElementById("fx-root");
+    if (!r) { r = document.createElement("div"); r.id = "fx-root"; document.body.appendChild(r); }
+    return r;
+  }
+
+  playEffects(s: GameState) {
+    const last = s.last!;
+    if (last.type === "ROLL" && last.dice) {
+      this.fxUntil = performance.now() + FX_ROLL;
+      this.showDice(last.dice, last.color);
+      const sum = last.dice[0] + last.dice[1];
+      window.setTimeout(() => {
+        if (sum !== 7) this.scene.flashTiles(sum, s.robber);
+        let k = 0;
+        for (const [c, g] of Object.entries(last.gains || {}))
+          for (const [r, n] of Object.entries(g))
+            for (let i = 0; i < n; i++) this.flyCard(RES_ICON[r], null, this.playerAnchor(c, r), k++ * 70, `res-${r}`);
+      }, FAST ? 0 : 650);
+    } else if (last.steal) {
+      const st = last.steal;
+      this.fxUntil = performance.now() + FX_STEAL;
+      const icon = st.card ? RES_ICON[st.card] : "?";
+      this.flyCard(icon, this.playerAnchor(st.victim, st.card), this.playerAnchor(st.thief, st.card), 250, st.card ? `res-${st.card}` : "back", true);
+      const txt = `${this.pname(st.thief)} stole ${st.card ? `${icon} ${st.card}` : "a card"} from ${this.pname(st.victim)}`;
+      this.banner2(txt, st.victim === s.human ? "bad" : st.thief === s.human ? "good" : "", FX_STEAL);
+    }
+  }
+
+  playerAnchor(color: string, res: string | null): HTMLElement | null {
+    if (this.state && color === this.state.human && res) return document.querySelector(`[data-testid=hand-${res}]`);
+    return document.querySelector(`[data-testid=player-${color}]`);
+  }
+
+  showDice(d: number[], color: string) {
+    const root = this.fxRoot();
+    const box = document.createElement("div");
+    box.className = "fx-dice" + (d[0] + d[1] === 7 ? " seven" : "");
+    box.dataset.testid = "fx-dice";
+    box.style.setProperty("--pc", PLAYER_COLORS[color] || "#25e6ff");
+    box.innerHTML = `<div class="die3 tumble a"></div><div class="die3 tumble b"></div><div class="fx-sum"></div>`;
+    root.appendChild(box);
+    const dice = box.querySelectorAll<HTMLElement>(".die3");
+    const face = (el: HTMLElement, n: number) => { el.innerHTML = PIPS[n].map((on) => `<i class="${on ? "on" : ""}"></i>`).join(""); };
+    let ticks = 0;
+    const spin = window.setInterval(() => { dice.forEach((el) => face(el, 1 + Math.floor(Math.random() * 6))); if (++ticks > 9) settle(); }, FAST ? 5 : 60);
+    const settle = () => {
+      clearInterval(spin);
+      dice.forEach((el, i) => { face(el, d[i]); el.classList.remove("tumble"); el.classList.add("land"); });
+      const sum = box.querySelector(".fx-sum") as HTMLElement;
+      sum.textContent = d[0] + d[1] === 7 ? "7 · ROBBER!" : String(d[0] + d[1]);
+      sum.classList.add("show");
+    };
+    window.setTimeout(() => box.classList.add("out"), FX_ROLL - (FAST ? 20 : 300));
+    window.setTimeout(() => { clearInterval(spin); box.remove(); }, FX_ROLL);
+  }
+
+  flyCard(icon: string, from: HTMLElement | null, to: HTMLElement | null, delay: number, cls: string, big = false) {
+    const root = this.fxRoot();
+    const st = $("stage").getBoundingClientRect();
+    const c = (el: HTMLElement | null, fb: { x: number; y: number }) => {
+      if (!el) return fb;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    };
+    const a = c(from, { x: st.left + st.width / 2, y: st.top + st.height / 2 });
+    const b = c(to, { x: innerWidth - 120, y: 120 });
+    const card = document.createElement("div");
+    card.className = `fx-card ${cls}${big ? " big" : ""}`;
+    card.textContent = icon;
+    card.style.left = `${a.x}px`; card.style.top = `${a.y}px`;
+    root.appendChild(card);
+    const dx = b.x - a.x, dy = b.y - a.y, dur = FAST ? 40 : big ? 1100 : 750;
+    const anim = card.animate([
+      { transform: "translate(-50%,-50%) scale(0.3)", opacity: 0 },
+      { transform: `translate(-50%,-50%) translate(0px,-40px) scale(${big ? 2.2 : 1.5})`, opacity: 1, offset: 0.3 },
+      { transform: `translate(-50%,-50%) translate(${dx}px,${dy}px) scale(0.8)`, opacity: 0.9 },
+    ], { duration: dur, delay, easing: "cubic-bezier(.3,.7,.3,1)", fill: "both" });
+    anim.onfinish = () => { card.remove(); to?.animate([{ transform: "scale(1.12)", filter: "brightness(1.8)" }, { transform: "scale(1)", filter: "none" }], { duration: 300 }); };
+  }
+
+  banner2(text: string, kind: string, ms: number) {
+    const el = document.createElement("div");
+    el.className = `fx-banner ${kind}`;
+    el.dataset.testid = "fx-banner";
+    el.textContent = text;
+    this.fxRoot().appendChild(el);
+    window.setTimeout(() => el.remove(), ms);
   }
 
   canAct() { return !!this.state && this.state.awaiting === "human" && !this.busy && this.modalOpen === null; }
@@ -111,7 +210,7 @@ class App {
       while (this.aiLoop === token && this.state && this.state.awaiting === "ai") {
         const s0 = this.state;
         const forced = s0.current === s0.human;
-        await sleep(forced ? FORCED_DELAY : AI_DELAY);
+        await sleep(Math.max(forced ? FORCED_DELAY : AI_DELAY, this.fxUntil - performance.now()));
         if (this.aiLoop !== token || this.state !== s0) break;
         try {
           const s = await api.step(s0.id, s0.version);
@@ -281,7 +380,7 @@ class App {
     $("modal-root").innerHTML = `<div class="modal" data-testid="setup-modal"><div class="modal-box">
       <h1>CATANTHROPIC <span>holo table</span></h1>
       <p>You vs three AIs. Player-to-player trading is not available; bank and port trades are.</p>
-      <label>Your seat (turn order)<select id="seat" data-testid="seat">${[0, 1, 2, 3].map((s) => `<option value="${s}">${["1st", "2nd", "3rd", "4th"][s]}</option>`).join("")}</select></label>
+      <label>Your seat (turn order)<select id="seat" data-testid="seat"><option value="r" selected>Random</option>${[0, 1, 2, 3].map((s) => `<option value="${s}">${["1st", "2nd", "3rd", "4th"][s]}</option>`).join("")}</select></label>
       ${[0, 1, 2].map(sel).join("")}
       <div class="modal-actions">${this.setupDismissable ? `<button data-modal="cancel" class="ghost">Cancel</button>` : ""}
       <button data-modal="start" data-testid="start" class="primary">Start game</button></div></div></div>`;
@@ -318,7 +417,8 @@ class App {
       if (this.busy) return;
       this.busy = true;
       btn.disabled = true;
-      const seat = Number(($("seat") as HTMLSelectElement).value);
+      const sv = ($("seat") as HTMLSelectElement).value;
+      const seat = sv === "r" ? crypto.getRandomValues(new Uint32Array(1))[0] % 4 : Number(sv);
       const opp = [0, 1, 2].map((i) => ($(`opp-${i}`) as HTMLSelectElement).value);
       try {
         const s = await api.newGame(seat, opp, TEST_SEED);

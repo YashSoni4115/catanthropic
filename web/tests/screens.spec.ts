@@ -31,3 +31,34 @@ test("U2 screenshots: board, port boats, terrain models", async ({ page }) => {
   }
   expect(errs).toEqual([]);
 });
+
+test("U3: random seat by default, roll and steal effects render", async ({ page }) => {
+  const errs: string[] = [];
+  page.on("pageerror", (e) => errs.push(String(e)));
+  await page.goto("/?still&seed=300641");
+  await page.evaluate(() => localStorage.clear());
+  await page.goto("/?still&seed=300641");
+  await expect(page.getByTestId("seat")).toHaveValue("r");
+  for (const i of [0, 1, 2]) await page.getByTestId(`opp-${i}`).selectOption("weighted_random");
+  await page.getByTestId("start").click();
+  await expect(page.getByTestId("setup-modal")).toHaveCount(0);
+  const human = await page.evaluate(() => (window as any).__catan.app.state.human as string);
+  await page.evaluate((h) => {
+    const app = (window as any).__catan.app;
+    app.showDice([4, 2], "RED");
+    app.scene.flashTiles(6, -1);
+    app.flyCard("��", null, app.playerAnchor(h, "wheat"), 300, "res-wheat");
+    app.flyCard("?", app.playerAnchor("RED", null), app.playerAnchor("BLUE", null), 0, "back", true);
+    app.banner2("Red stole a card from Blue", "", 1700);
+  }, human);
+  await expect(page.getByTestId("fx-dice")).toBeVisible();
+  await page.waitForTimeout(900);
+  await expect(page.locator(".fx-sum")).toHaveText("6");
+  await page.screenshot({ path: "/tmp/catan_u3_roll.png" });
+  await expect(page.getByTestId("fx-dice")).toHaveCount(0, { timeout: 3000 });
+  await page.evaluate(() => (window as any).__catan.app.showDice([3, 4], "BLUE"));
+  await page.waitForTimeout(900);
+  await expect(page.locator(".fx-sum")).toContainText("ROBBER");
+  await page.screenshot({ path: "/tmp/catan_u3_seven.png" });
+  expect(errs).toEqual([]);
+});

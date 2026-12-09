@@ -184,6 +184,35 @@ def _redeal(state, human, rng) -> bool:
     return changed
 
 
+def test_roll_and_steal_effects_respect_viewer(client):
+    """`last` drives the roll/steal animations: gains on rolls, and a stolen card's identity
+    only when the human is the thief or the victim (leak test)."""
+    rng = random.Random(300611)
+    p = new(client, 300611, 0, OPP)
+    rolls = steals_open = steals_hidden = 0
+    while not p["done"]:
+        if p["awaiting"] == "ai":
+            p = client.post(f"/api/games/{p['id']}/step", json={"version": p["version"]}).get_json()
+        else:
+            a = scripted(p["legal"], rng)
+            p = client.post(f"/api/games/{p['id']}/action", json={"version": p["version"], "index": a["index"]}).get_json()
+        last = p["last"] or {}
+        if last.get("type") == "ROLL":
+            rolls += 1
+            assert isinstance(last["gains"], dict)
+            for c, g in last["gains"].items():
+                assert c in {x["color"] for x in p["players"]} and all(n > 0 for n in g.values())
+        st = last.get("steal")
+        if st:
+            involved = p["human"] in (st["thief"], st["victim"])
+            if involved:
+                steals_open += st["card"] is not None
+            else:
+                assert st["card"] is None
+                steals_hidden += 1
+    assert rolls > 10 and steals_hidden > 0
+
+
 @pytest.mark.parametrize("stop", [30, 60, 90])
 def test_payload_leaks_no_hidden_info(client, stop):
     rng = random.Random(stop)

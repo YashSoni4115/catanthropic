@@ -99,3 +99,40 @@ body.ai-turn #actionbar button[data-act]:not([data-act="new"]) { filter: graysca
   #panel { grid-column: 1; grid-row: 3; }
   #hud-top { right: 18px; }
 }
+
+/* ---------------------------------------------------------------- roll / steal effects (colonist-style) */
+#fx-root { position: fixed; inset: 0; pointer-events: none; z-index: 60; }
+.fx-dice { position: absolute; left: calc((100vw - 340px) / 2); top: 42%; transform: translate(-50%, -50%);
+  display: flex; gap: 22px; align-items: center; animation: fxIn .18s ease-out; }
+.fx-dice.out { opacity: 0; transform: translate(-50%, -60%) scale(.85); transition: all .3s ease-in; }
+.die3 { width: 96px; height: 96px; border-radius: 18px; background: linear-gradient(145deg, #ffffff, #d9e6f2);
+  box-shadow: 0 0 0 3px var(--pc), 0 0 34px var(--pc), 0 14px 30px rgba(0,0,0,.6);
+  display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); padding: 14px; box-sizing: border-box; }
+.die3 i { width: 17px; height: 17px; border-radius: 50%; place-self: center; background: transparent; }
+.die3 i.on { background: #0b1220; box-shadow: inset 0 2px 3px rgba(255,255,255,.25); }
+.die3.tumble.a { animation: tumbleA .24s linear infinite; }
+.die3.tumble.b { animation: tumbleB .21s linear infinite; }
+.die3.land { animation: land .35s cubic-bezier(.2,1.6,.4,1); }
+@keyframes tumbleA { 0% { transform: translateY(-30px) rotate(0) } 50% { transform: translateY(8px) rotate(180deg) } 100% { transform: translateY(-30px) rotate(360deg) } }
+@keyframes tumbleB { 0% { transform: translateY(6px) rotate(0) } 50% { transform: translateY(-34px) rotate(-180deg) } 100% { transform: translateY(6px) rotate(-360deg) } }
+@keyframes land { 0% { transform: scale(1.35) } 100% { transform: scale(1) } }
+@keyframes fxIn { from { opacity: 0; transform: translate(-50%, -50%) scale(.6) } }
+.fx-sum { min-width: 90px; font: 900 64px/1 "Helvetica Neue", Arial, sans-serif; color: #fff; text-align: center;
+  text-shadow: 0 0 18px var(--pc), 0 4px 10px #000; opacity: 0; transform: scale(.4); transition: all .25s cubic-bezier(.2,1.6,.4,1); }
+.fx-sum.show { opacity: 1; transform: scale(1); }
+.fx-dice.seven .fx-sum { color: #ff3b4f; font-size: 46px; text-shadow: 0 0 22px #ff3b4f, 0 4px 10px #000; }
+.fx-dice.seven .die3 { box-shadow: 0 0 0 3px #ff3b4f, 0 0 40px #ff3b4f, 0 14px 30px rgba(0,0,0,.6); }
+.fx-card { position: absolute; width: 46px; height: 64px; border-radius: 8px; display: grid; place-items: center;
+  font-size: 28px; background: #0d1626; border: 2px solid #25e6ff; box-shadow: 0 0 16px rgba(37,230,255,.7), 0 6px 14px #000; }
+.fx-card.res-wood { border-color: #3dffa2; } .fx-card.res-brick { border-color: #ff5a4a; }
+.fx-card.res-sheep { border-color: #a6ff6b; } .fx-card.res-wheat { border-color: #ffd84d; } .fx-card.res-ore { border-color: #9fd8ff; }
+.fx-card.back { background: repeating-linear-gradient(45deg, #1b1035, #1b1035 6px, #2a1850 6px, #2a1850 12px); border-color: #b04dff; color: #e6ccff; font-weight: 900; }
+.fx-card.big { width: 60px; height: 84px; font-size: 36px; }
+.fx-banner { position: absolute; left: calc((100vw - 340px) / 2); top: 18%; transform: translateX(-50%);
+  padding: 14px 26px; border-radius: 14px; font: 800 26px/1.2 "Helvetica Neue", Arial, sans-serif; color: #fff;
+  background: rgba(10,16,30,.92); border: 2px solid #b04dff; box-shadow: 0 0 28px rgba(176,77,255,.6);
+  animation: bannerIn .35s cubic-bezier(.2,1.6,.4,1), bannerOut .4s ease-in forwards; animation-delay: 0s, 1.3s; white-space: nowrap; }
+.fx-banner.bad { border-color: #ff3b4f; box-shadow: 0 0 30px rgba(255,59,79,.7); }
+.fx-banner.good { border-color: #3dffa2; box-shadow: 0 0 30px rgba(61,255,162,.6); }
+@keyframes bannerIn { from { opacity: 0; transform: translateX(-50%) scale(.5) } }
+@keyframes bannerOut { to { opacity: 0; transform: translateX(-50%) translateY(-20px) } }

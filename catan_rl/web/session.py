@@ -182,7 +182,9 @@ class GameSession:
             s = f"{who} moved the robber to tile {tid}"
             if victim is not None:
                 st = next((e for e in events if isinstance(e, ev.StealEvent)), None)
-                card = f" ({EV_RES[st.card]})" if st is not None and st.card else ""
+                known = EV_RES[st.card] if st is not None and st.card else None  # only if the human was thief or victim
+                card = f" ({known})" if known else ""
+                last["steal"] = {"thief": actor, "victim": victim.value, "card": known}
                 s += f" and stole from {self._name(victim.value)}{card}"
             lines.append(s)
         elif t == ActionType.MARITIME_TRADE:
@@ -193,9 +195,15 @@ class GameSession:
         elif t == ActionType.END_TURN:
             lines.append(f"{who} ended the turn")
         if t in (ActionType.ROLL, ActionType.BUILD_SETTLEMENT):
+            gains: Dict[str, Dict[str, int]] = {}
             for e in events:
                 if isinstance(e, ev.ProductionEvent):
                     lines.append(f"  {self._name(e.player)} got {_cards(e.cards)}")
+                    g = {EV_RES.get(r, r.lower()): int(n) for r, n in sorted((e.cards or {}).items()) if n}
+                    if g:
+                        gains[e.player] = g
+            if t == ActionType.ROLL:
+                last["gains"] = gains
         self.last = last
         for s in lines:
             self.log.append({"n": len(self.actions), "color": actor, "text": s})
