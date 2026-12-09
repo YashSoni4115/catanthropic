@@ -5,6 +5,7 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Board, GameState } from "./api";
 
 export const PLAYER_COLORS: Record<string, string> = {
@@ -64,88 +65,262 @@ function holoMat(color: string, opacity = 0.75, wireframe = true): THREE.MeshBas
   });
 }
 
-interface Anim { update: (t: number) => void }
+// Shared uniforms for every terrain hologram material (time + flicker), one update per frame.
+const HOLO_U = { uTime: { value: 0 }, uFlick: { value: 1 } };
 
-function makeHologram(res: string, seed: number, anims: Anim[]): THREE.Object3D {
+/** Hologram surface: fake directional shading, fresnel edge glow, scanlines, height contours,
+ *  optional strata bands and wind ripple. Works on Mesh and InstancedMesh. */
+function holoSurface(color: string, o: { opacity?: number; strata?: number; contour?: number; wave?: number; shade?: number } = {}) {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: true,
+    uniforms: {
+      ...HOLO_U,
+      uColor: { value: new THREE.Color(color) },
+      uOpacity: { value: o.opacity ?? 0.82 },
+      uStrata: { value: o.strata ?? 0 },
+      uContour: { value: o.contour ?? 0.35 },
+      uWave: { value: o.wave ?? 0 },
+      uShade: { value: o.shade ?? 1 },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime; uniform float uWave;
+      varying vec3 vN; varying vec3 vW; varying float vH;
+      void main() {
+        vec4 p = vec4(position, 1.0);
+        vec3 n = normal;
+        #ifdef USE_INSTANCING
+          p = instanceMatrix * p; n = mat3(instanceMatrix) * n;
+        #endif
+        vH = p.y;
+        vec4 w = modelMatrix * p;
+        w.y += uWave * max(position.y, 0.0) * 8.0 * sin(w.x * 6.0 + w.z * 2.5 + uTime * 2.2);
+        vW = w.xyz;
+        vN = normalize(mat3(modelMatrix) * n);
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor; uniform float uOpacity, uStrata, uContour, uTime, uFlick, uShade;
+      varying vec3 vN; varying vec3 vW; varying float vH;
+      void main() {
+        vec3 n = normalize(vN);
+        vec3 v = normalize(cameraPosition - vW);
+        if (dot(n, v) < 0.0) n = -n;
+        float diff = 0.28 + 0.72 * max(dot(n, normalize(vec3(-0.45, 0.85, 0.35))), 0.0);
+        float fres = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 2.5);
+        float scan = 0.82 + 0.18 * sin(vW.y * 140.0 - uTime * 5.0);
+        float ct = 1.0 - smoothstep(0.0, 0.08, abs(fract(vH * 28.0) - 0.5) * 2.0 - 0.88);
+        float band = uStrata * (0.5 + 0.5 * sin(vH * 95.0)) * smoothstep(0.25, 0.0, abs(n.y));
+        vec3 c = uColor * mix(1.0, diff, uShade) * scan * (1.0 - 0.45 * band);
+        c += uColor * (0.55 * fres + uContour * ct * 0.25);
+        gl_FragColor = vec4(c * 0.8, uOpacity * uFlick * (0.75 + 0.25 * fres));
+      }`,
+  });
+}
+
+function instanced(geo: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[]): THREE.InstancedMesh {
+  const im = new THREE.InstancedMesh(geo, mat, mats.length);
+  mats.forEach((m, i) => im.setMatrixAt(i, m));
+  im.instanceMatrix.needsUpdate = true;
+  return im;
+}
+const _q = new THREE.Quaternion(), _e = new THREE.Euler();
+function trs(x: number, y: number, z: number, ry: number, sx: number, sy = sx, sz = sx, rx = 0): THREE.Matrix4 {
+  return new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), _q.setFromEuler(_e.set(rx, ry, 0)), new THREE.Vector3(sx, sy, sz));
+}
+function inHex(R: () => number, r = 0.62): [number, number] {
+  for (;;) {
+    const x = (R() * 2 - 1) * r, z = (R() * 2 - 1) * r;
+    const [cx, cz] = clampToHex(x, z, r);
+    if (cx === x && cz === z) return [x, z];
+  }
+}
+const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+// Geometry/material caches shared across tiles (identical meshes are built once).
+const GEO: Record<string, THREE.BufferGeometry> = {};
+const MAT: Record<string, THREE.Material> = {};
+function cached<T>(store: Record<string, T>, k: string, make: () => T): T { return (store[k] ??= make()); }
+
+const ni = (g: THREE.BufferGeometry) => (g.index ? g.toNonIndexed() : g);
+function pineGeo() {
+  return cached(GEO, "pine", () => {
+    const parts: THREE.BufferGeometry[] = [0, 1, 2].map((i) => new THREE.ConeGeometry(0.5 - i * 0.12, 0.55, 7).translate(0, 0.35 + i * 0.28, 0));
+    parts.push(new THREE.CylinderGeometry(0.06, 0.08, 0.3, 5).translate(0, 0.15, 0));
+    return mergeGeometries(parts.map(ni))!;
+  });
+}
+function broadGeo() {
+  return cached(GEO, "broad", () => {
+    const crown = new THREE.IcosahedronGeometry(0.42, 1).scale(1, 0.85, 1).translate(0, 0.72, 0);
+    const crown2 = new THREE.IcosahedronGeometry(0.28, 1).translate(0.18, 0.95, 0.05);
+    const trunk = new THREE.CylinderGeometry(0.05, 0.08, 0.45, 5).translate(0, 0.22, 0);
+    return mergeGeometries([crown, crown2, trunk].map(ni))!;
+  });
+}
+function sheepGeo() {
+  return cached(GEO, "sheep", () => {
+    const body = new THREE.IcosahedronGeometry(0.5, 1).scale(1.3, 0.85, 0.9).translate(0, 0.65, 0);
+    const head = new THREE.SphereGeometry(0.22, 8, 6).translate(0.72, 0.8, 0);
+    const legs = [[-0.35, -0.25], [-0.35, 0.25], [0.35, -0.25], [0.35, 0.25]].map(([x, z]) =>
+      new THREE.CylinderGeometry(0.07, 0.07, 0.35, 4).translate(x, 0.17, z));
+    return mergeGeometries([body, head, ...legs].map(ni))!;
+  });
+}
+
+function makeHologram(res: string, seed: number): THREE.Object3D {
   const g = new THREE.Group();
   const c = RES_COLORS[res] || "#7ff";
   const R = rng(seed * 7919 + 17);
-  if (res === "ore") {
+  const surf = (k: string, o: Parameters<typeof holoSurface>[1] = {}) => cached(MAT, k, () => holoSurface(c, o));
+  if (res === "brick") {
+    // Terraced clay canyon: meandering axis, narrow floor, 4 steep steps up to a plateau.
+    const ph = R() * 6, ang = R() * Math.PI;
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const h = (x0: number, z0: number) => {
+      const x = x0 * ca - z0 * sa, z = x0 * sa + z0 * ca;
+      const d = Math.abs(x - 0.12 * Math.sin(z * 4.2 + ph));
+      const u = Math.min(1, Math.max(0, (d - 0.06) / 0.4));
+      const steps = 4, s = u * steps, k = Math.floor(s);
+      const terr = (k + smooth(0.55, 0.85, s - k)) / steps;
+      const n = 0.012 * Math.sin(x * 23 + z * 17 + ph) * Math.sin(z * 31);
+      return 0.02 + 0.36 * Math.min(1, terr) + (u > 0.02 ? n : 0);
+    };
+    g.add(new THREE.Mesh(hexField(110, h), surf("brick", { strata: 1, contour: 0.15, opacity: 0.9 })));
+    const rocks: THREE.Matrix4[] = [];
+    for (let i = 0; i < 10; i++) {
+      const z0 = (R() * 2 - 1) * 0.55, x0 = 0.12 * Math.sin(z0 * 4.2 + ph) + (R() - 0.5) * 0.08;
+      const x = x0 * ca + z0 * sa, z = -x0 * sa + z0 * ca;
+      rocks.push(trs(x, 0.03, z, R() * 6, 0.025 + R() * 0.02));
+    }
+    g.add(instanced(cached(GEO, "rock", () => new THREE.DodecahedronGeometry(1, 0)), surf("brick"), rocks));
+  } else if (res === "ore") {
+    const peaks: [number, number, number, number][] = [[0, 0, 0.62 + R() * 0.12, 0.5]];
     for (let i = 0; i < 4; i++) {
-      const hgt = 0.35 + R() * 0.35;
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.2 + R() * 0.1, hgt, 5, 3), holoMat(c, 0.8));
-      const a = (i / 4) * Math.PI * 2 + R();
-      const rad = i === 0 ? 0 : 0.32;
-      cone.position.set(Math.cos(a) * rad, hgt / 2, Math.sin(a) * rad);
-      g.add(cone);
+      const a = (i / 4) * Math.PI * 2 + R() * 0.8, r = 0.3 + R() * 0.15;
+      peaks.push([Math.cos(a) * r, Math.sin(a) * r, 0.25 + R() * 0.22, 0.32 + R() * 0.1]);
     }
-  } else if (res === "brick") {
-    const geo = hexField(22, (x, z) => {
-      const d = Math.abs(x - 0.18 * Math.sin(z * 3.5));
-      return 0.26 * Math.min(1, (d / 0.32) ** 2) + 0.02 * Math.sin(z * 9);
-    });
-    g.add(new THREE.Mesh(geo, holoMat(c, 0.55)));
+    const h = (x: number, z: number) => {
+      let m = 0.02;
+      for (const [px, pz, ph, pr] of peaks) {
+        const dx = x - px, dz = z - pz, d = Math.hypot(dx, dz);
+        if (d >= pr) continue;
+        const a = Math.atan2(dz, dx);
+        const ridge = 0.8 + 0.2 * Math.abs(Math.sin(a * 3 + ph * 10)) + 0.06 * Math.abs(Math.sin(a * 11 + d * 30));
+        m = Math.max(m, ph * (1 - d / pr) ** 1.35 * ridge);
+      }
+      return m + 0.01 * Math.abs(Math.sin(x * 40) * Math.sin(z * 37));
+    };
+    g.add(new THREE.Mesh(hexField(96, h), surf("ore", { contour: 0.5, opacity: 0.88 })));
+    const cr: THREE.Matrix4[] = [];
+    for (let i = 0; i < 4; i++) {
+      const [x, z] = inHex(R, 0.5);
+      cr.push(trs(x, h(x, z) - 0.01, z, R() * 6, 0.035, 0.1 + R() * 0.06, 0.035, (R() - 0.5) * 0.6));
+    }
+    const crystal = cached(GEO, "crystal", () => new THREE.OctahedronGeometry(1, 0).translate(0, 0.6, 0));
+    g.add(instanced(crystal, cached(MAT, "crystal", () => holoSurface("#d9f4ff", { opacity: 0.95, contour: 0, shade: 0.6 })), cr));
   } else if (res === "wood") {
-    for (let i = 0; i < 11; i++) {
-      const a = R() * Math.PI * 2, rad = Math.sqrt(R()) * 0.58;
-      const hgt = 0.28 + R() * 0.32;
-      const sp = new THREE.Mesh(new THREE.ConeGeometry(0.055 + R() * 0.03, hgt, 4, 2), holoMat(c, 0.85));
-      sp.position.set(Math.cos(a) * rad, hgt / 2, Math.sin(a) * rad);
-      g.add(sp);
+    const h = (x: number, z: number) => 0.02 + 0.025 * (Math.sin(x * 5 + seed) * Math.cos(z * 4) + 1);
+    g.add(new THREE.Mesh(hexField(40, h), surf("woodground", { opacity: 0.6, contour: 0.2 })));
+    const pine: THREE.Matrix4[] = [], broad: THREE.Matrix4[] = [];
+    for (let i = 0; i < 34; i++) {
+      const [x, z] = inHex(R, 0.64);
+      const s = 0.12 + R() * 0.1, tall = 0.8 + R() * 0.7;
+      (R() < 0.6 ? pine : broad).push(trs(x, h(x, z) - 0.01, z, R() * 6, s, s * tall, s * (0.85 + R() * 0.3)));
     }
+    g.add(instanced(pineGeo(), surf("wood", { contour: 0.3 }), pine));
+    g.add(instanced(broadGeo(), cached(MAT, "woodbroad", () => holoSurface("#7dffb8", { contour: 0.3 })), broad));
   } else if (res === "wheat") {
-    const geo = hexField(26, () => 0.05);
-    const pts = new THREE.Points(geo, new THREE.PointsMaterial({
-      color: c, size: 0.035, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending,
-    }));
-    const p = geo.attributes.position as THREE.BufferAttribute;
-    const base = Float32Array.from(p.array as Float32Array);
-    anims.push({
-      update: (t) => {
-        for (let i = 0; i < p.count; i++) {
-          const x = base[i * 3], z = base[i * 3 + 2];
-          p.setY(i, 0.06 + 0.04 * Math.sin(x * 9 + z * 3 + t * 2.2 + seed));
-        }
-        p.needsUpdate = true;
-      },
-    });
-    g.add(pts);
+    const ang = R() * Math.PI;
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const h = (x: number, z: number) => {
+      const u = x * ca + z * sa;
+      return 0.03 + 0.035 * Math.max(0, Math.sin(u * 42)) ** 0.6 + 0.012 * Math.sin(z * 3 + x * 2);
+    };
+    g.add(new THREE.Mesh(hexField(120, h), surf("wheatfield", { contour: 0.1, opacity: 0.75, wave: 0.004 })));
+    const st: THREE.Matrix4[] = [];
+    for (let row = -8; row <= 8; row++) {
+      const u = (Math.PI / 2 + row * 2 * Math.PI) / 42;
+      for (let v = -0.65; v <= 0.65; v += 0.06) {
+        const x = u * ca - v * sa, z = u * sa + v * ca;
+        const [cx, cz] = clampToHex(x, z, 0.7);
+        if (cx !== x || cz !== z) continue;
+        st.push(trs(x + (R() - 0.5) * 0.01, h(x, z), z, R() * 6, 0.012, 0.09 + R() * 0.04, 0.012));
+      }
+    }
+    const stalk = cached(GEO, "stalk", () => new THREE.ConeGeometry(1, 1, 4).translate(0, 0.5, 0));
+    g.add(instanced(stalk, surf("wheat", { contour: 0, wave: 0.02 }), st));
   } else if (res === "sheep") {
-    const geo = hexField(20, (x, z) => 0.07 * (Math.sin(x * 4.2 + seed) * Math.cos(z * 3.6) + 1.1));
-    g.add(new THREE.Mesh(geo, holoMat(c, 0.5)));
+    const ph = R() * 6;
+    const h = (x: number, z: number) => 0.06 + 0.06 * Math.sin(x * 4.2 + ph) * Math.cos(z * 3.6 - ph) + 0.025 * Math.sin(x * 9 + z * 7);
+    g.add(new THREE.Mesh(hexField(72, h), surf("sheephills", { contour: 0.45, opacity: 0.7 })));
+    const sh: THREE.Matrix4[] = [];
+    for (let i = 0; i < 5; i++) {
+      const [x, z] = inHex(R, 0.5);
+      sh.push(trs(x, h(x, z) - 0.005, z, R() * 6, 0.07));
+    }
+    g.add(instanced(sheepGeo(), cached(MAT, "sheep", () => holoSurface("#f2fff0", { contour: 0, opacity: 0.95 })), sh));
   } else {
-    const geo = hexField(24, (x, z) => 0.05 * (Math.sin(x * 7 + 2 * Math.sin(z * 3)) + 1));
-    g.add(new THREE.Mesh(geo, holoMat(c, 0.45)));
+    const ph = R() * 6;
+    const h = (x: number, z: number) => {
+      const dune = Math.sin(x * 3.2 + Math.sin(z * 2.1 + ph) * 1.4 + ph) * 0.5 + 0.5;
+      return 0.02 + 0.13 * dune ** 2 + 0.007 * Math.sin((x * 0.8 + z * 0.6) * 70 + dune * 4);
+    };
+    g.add(new THREE.Mesh(hexField(100, h), surf("desert", { contour: 0.2, opacity: 0.8 })));
   }
   return g;
 }
 
-function labelTexture(lines: string[], color: string, ring: boolean, size = 128): THREE.CanvasTexture {
+let MAX_ANISO = 1;
+function crispTexture(cv: HTMLCanvasElement): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = MAX_ANISO;
+  return tex;
+}
+
+/** Number token: solid dark disc, thin bright rim, sharp digits, probability pips. 512px + mipmaps. */
+function tokenTexture(n: number): THREE.CanvasTexture {
+  const S = 512, cv = document.createElement("canvas");
+  cv.width = cv.height = S;
+  const ctx = cv.getContext("2d")!;
+  const hot = n === 6 || n === 8;
+  const ink = hot ? "#ff3b4f" : "#f2fbff";
+  ctx.beginPath(); ctx.arc(S / 2, S / 2, S * 0.46, 0, Math.PI * 2);
+  ctx.fillStyle = "#060a12"; ctx.fill();
+  ctx.lineWidth = S * 0.022; ctx.strokeStyle = hot ? "#ff6b7a" : "#5fe9ff"; ctx.stroke();
+  ctx.fillStyle = ink; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.font = `800 ${S * 0.4}px "Helvetica Neue", Arial, system-ui, sans-serif`;
+  ctx.fillText(String(n), S / 2, S * 0.45);
+  const k = pips(n), r = S * 0.028, gap = S * 0.075;
+  for (let i = 0; i < k; i++) {
+    ctx.beginPath(); ctx.arc(S / 2 + (i - (k - 1) / 2) * gap, S * 0.72, r, 0, Math.PI * 2); ctx.fill();
+  }
+  return crispTexture(cv);
+}
+
+function labelTexture(lines: string[], color: string, ring: boolean, size = 256): THREE.CanvasTexture {
   const cv = document.createElement("canvas");
   cv.width = cv.height = size;
   const ctx = cv.getContext("2d")!;
   if (ring) {
     ctx.beginPath();
     ctx.arc(size / 2, size / 2, size * 0.4, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(4,10,20,0.75)";
+    ctx.fillStyle = "rgba(4,8,16,0.92)";
     ctx.fill();
-    ctx.lineWidth = size * 0.045;
+    ctx.lineWidth = size * 0.025;
     ctx.strokeStyle = color;
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 12;
     ctx.stroke();
   }
   ctx.fillStyle = color;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = color;
-  ctx.shadowBlur = 10;
-  const fs = lines.length > 1 ? size * 0.24 : size * 0.38;
-  ctx.font = `700 ${fs}px "Segoe UI", system-ui, sans-serif`;
+  const fs = lines.length > 1 ? size * 0.22 : size * 0.34;
+  ctx.font = `700 ${fs}px "Helvetica Neue", Arial, system-ui, sans-serif`;
   lines.forEach((l, i) => ctx.fillText(l, size / 2, size / 2 + (i - (lines.length - 1) / 2) * fs * 1.05));
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  return crispTexture(cv);
 }
 
 function pips(n: number) { return 6 - Math.abs(7 - n); }
@@ -163,8 +338,13 @@ export class HoloScene {
   private fxGroup = new THREE.Group();
   private robber: THREE.Group;
   private robberTarget = new THREE.Vector3();
-  private anims: Anim[] = [];
-  private holoMats: THREE.Material[] = [];
+  /** Overlay drawn after bloom, no depth test: tokens are never bloomed or occluded by terrain. */
+  private overlay = new THREE.Scene();
+  private tokenGroup = new THREE.Group();
+  private tileRes = new Map<number, string>();
+  fps = 0;
+  private fpsFrames = 0;
+  private fpsT0 = performance.now();
   private tokens: { sprite: THREE.Sprite; base: number; phase: number; tileId: number }[] = [];
   private nodePos = new Map<number, THREE.Vector3>();
   private tilePos = new Map<number, THREE.Vector3>();
@@ -186,6 +366,10 @@ export class HoloScene {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.72;
+    this.renderer.autoClear = false;
+    MAX_ANISO = this.renderer.capabilities.getMaxAnisotropy();
+    this.overlay.add(this.tokenGroup);
     container.appendChild(this.renderer.domElement);
     this.renderer.domElement.dataset.testid = "board-canvas";
     this.scene.background = new THREE.Color("#020309");
@@ -203,7 +387,7 @@ export class HoloScene {
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.85, 0.55, 0.12);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.42, 0.4, 0.38);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
 
@@ -239,15 +423,15 @@ export class HoloScene {
   private touch = () => { this.lastInteract = performance.now(); this.controls.autoRotate = false; };
 
   private buildRoom() {
-    this.scene.add(new THREE.AmbientLight("#334466", 0.6));
-    const l1 = new THREE.PointLight("#25e6ff", 30, 30); l1.position.set(-6, 6, 4);
-    const l2 = new THREE.PointLight("#a24dff", 30, 30); l2.position.set(6, 5, -4);
+    this.scene.add(new THREE.AmbientLight("#334466", 0.45));
+    const l1 = new THREE.PointLight("#25e6ff", 18, 30); l1.position.set(-6, 6, 4);
+    const l2 = new THREE.PointLight("#a24dff", 18, 30); l2.position.set(6, 5, -4);
     this.scene.add(l1, l2);
     const table = new THREE.Mesh(new THREE.CircleGeometry(8.5, 96),
       new THREE.MeshStandardMaterial({ color: "#04070e", metalness: 0.9, roughness: 0.25, transparent: true, opacity: 0.95 }));
     table.rotation.x = -Math.PI / 2;
     this.scene.add(table);
-    for (const [r, col, op] of [[8.5, "#25e6ff", 0.7], [8.2, "#a24dff", 0.35], [6.2, "#25e6ff", 0.12]] as const) {
+    for (const [r, col, op] of [[8.5, "#25e6ff", 0.45], [8.2, "#a24dff", 0.22], [6.2, "#25e6ff", 0.08]] as const) {
       const ring = new THREE.Mesh(new THREE.RingGeometry(r - 0.03, r, 128),
         new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: op, side: THREE.DoubleSide }));
       ring.rotation.x = -Math.PI / 2; ring.position.y = 0.01;
@@ -260,7 +444,7 @@ export class HoloScene {
 
   private makeRobber(): THREE.Group {
     const g = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({ color: "#1a0630", emissive: "#b04dff", emissiveIntensity: 1.6, transparent: true, opacity: 0.92 });
+    const mat = new THREE.MeshStandardMaterial({ color: "#1a0630", emissive: "#b04dff", emissiveIntensity: 0.9, transparent: true, opacity: 0.92 });
     const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.32, 6, 12), mat);
     body.position.y = 0.32;
     const ring = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.015, 8, 48), holoMat("#d08bff", 0.9, false));
@@ -276,35 +460,34 @@ export class HoloScene {
     this.boardKey = id;
     this.robber.visible = false; // snap (not glide) to the new game's robber tile
     this.clearGroup(this.boardGroup);
-    this.anims = []; this.holoMats = []; this.tokens = [];
+    this.clearGroup(this.tokenGroup);
+    this.tokens = []; this.tileRes.clear();
     this.nodePos.clear(); this.tilePos.clear();
     for (const n of b.nodes) this.nodePos.set(n.id, new THREE.Vector3(n.x, PIECE_Y, n.y));
     for (const t of b.tiles) {
       const g = new THREE.Group();
       g.position.set(t.x, TILE_Y, t.y);
       this.tilePos.set(t.id, g.position.clone());
+      this.tileRes.set(t.id, t.resource);
       const col = RES_COLORS[t.resource];
       const hex = new THREE.Mesh(new THREE.CylinderGeometry(0.97, 0.97, 0.05, 6),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.09, depthWrite: false }));
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.06, depthWrite: false }));
       const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.CylinderGeometry(0.97, 0.97, 0.05, 6)),
-        new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.9 }));
+        new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.6 }));
       const inner = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.CylinderGeometry(0.86, 0.86, 0.001, 6)),
-        new THREE.LineBasicMaterial({ color: "#25e6ff", transparent: true, opacity: 0.25 }));
+        new THREE.LineBasicMaterial({ color: "#25e6ff", transparent: true, opacity: 0.18 }));
       inner.position.y = 0.03;
-      const holo = makeHologram(t.resource, t.id + 1, this.anims);
+      const holo = makeHologram(t.resource, t.id + 1);
       holo.position.y = 0.04;
-      holo.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m) this.holoMats.push(m); });
       g.add(hex, edge, inner, holo);
       if (t.number) {
-        const hot = t.number === 6 || t.number === 8;
-        const dots = "•".repeat(pips(t.number));
         const sp = new THREE.Sprite(new THREE.SpriteMaterial({
-          map: labelTexture([String(t.number), dots], hot ? "#ff3b4f" : "#bff6ff", true), transparent: true, depthWrite: false,
+          map: tokenTexture(t.number), transparent: true, depthWrite: false, depthTest: false, toneMapped: false,
         }));
-        sp.scale.setScalar(0.52);
-        sp.position.set(t.x, 1.05, t.y);
-        this.tokens.push({ sprite: sp, base: 1.05, phase: t.id * 0.7, tileId: t.id });
-        this.boardGroup.add(sp);
+        sp.scale.setScalar(0.5);
+        sp.position.set(t.x, 1.0, t.y);
+        this.tokens.push({ sprite: sp, base: 1.0, phase: t.id * 0.7, tileId: t.id });
+        this.tokenGroup.add(sp);
       }
       this.boardGroup.add(g);
     }
@@ -335,9 +518,13 @@ export class HoloScene {
       g.remove(o);
       o.traverse((x) => {
         const m = x as THREE.Mesh;
-        m.geometry?.dispose();
+        const shared = !!m.geometry && Object.values(GEO).includes(m.geometry);
+        if (!shared) m.geometry?.dispose();
         const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
-        for (const mm of mats) { (mm as THREE.SpriteMaterial).map?.dispose(); mm.dispose(); }
+        for (const mm of mats) {
+          if (Object.values(MAT).includes(mm)) continue;
+          (mm as THREE.SpriteMaterial).map?.dispose(); mm.dispose();
+        }
       });
     }
   }
@@ -381,7 +568,7 @@ export class HoloScene {
 
   private pieceMat(color: string) {
     const c = PLAYER_COLORS[color] || "#fff";
-    return new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.9, metalness: 0.2, roughness: 0.4 });
+    return new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.45, metalness: 0.2, roughness: 0.4 });
   }
 
   private pulseAt(type: string, target: number | string) {
@@ -512,9 +699,8 @@ export class HoloScene {
     const now = performance.now();
     this.controls.autoRotate = this.opts.drift && !this.interacting && now - this.lastInteract > 6000;
     this.controls.update();
-    for (const a of this.anims) a.update(t);
-    const flick = 0.88 + 0.12 * Math.sin(t * 37) * Math.sin(t * 3.1) - (Math.sin(t * 0.7) > 0.995 ? 0.3 : 0);
-    for (const m of this.holoMats) (m as THREE.MeshBasicMaterial).opacity = ((m.userData.base ??= (m as THREE.MeshBasicMaterial).opacity) as number) * flick;
+    HOLO_U.uTime.value = t;
+    HOLO_U.uFlick.value = 0.94 + 0.06 * Math.sin(t * 37) * Math.sin(t * 3.1) - (Math.sin(t * 0.7) > 0.995 ? 0.15 : 0);
     for (const k of this.tokens) k.sprite.position.y = k.base + 0.05 * Math.sin(t * 1.4 + k.phase);
     this.robber.position.lerp(this.robberTarget, 0.12);
     this.robber.rotation.y = t * 0.8;
@@ -525,6 +711,25 @@ export class HoloScene {
       (p.mesh.material as THREE.MeshBasicMaterial).opacity = 1 - a;
       return true;
     });
+    this.renderer.clear();
     this.composer.render();
+    this.renderer.clearDepth();
+    this.renderer.render(this.overlay, this.camera);
+    this.fpsFrames++;
+    if (now - this.fpsT0 > 1000) { this.fps = (this.fpsFrames * 1000) / (now - this.fpsT0); this.fpsFrames = 0; this.fpsT0 = now; }
   };
+
+  /** Camera close-up on the first tile of a resource (screenshots/tests). */
+  focusResource(res: string, dist = 2.4): boolean {
+    for (const [id, r] of this.tileRes) {
+      if (r !== res) continue;
+      const p = this.tilePos.get(id)!;
+      this.controls.minDistance = 0.5;
+      this.controls.target.set(p.x, TILE_Y + 0.2, p.z);
+      this.camera.position.set(p.x, TILE_Y + dist * 0.75, p.z + dist * 0.66);
+      this.controls.update();
+      return true;
+    }
+    return false;
+  }
 }
