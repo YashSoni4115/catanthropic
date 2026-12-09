@@ -1,5 +1,8 @@
-// Procedural hologram board. All geometry is generated here; no external assets.
+// Hologram board. Ground fields are procedural; props, mountains, trees, animals, wheat and port
+// boats are real CC0 models (web/public/assets/models, credits in web/ASSETS.md) drawn with the
+// shared hologram shader.
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
@@ -141,37 +144,83 @@ const GEO: Record<string, THREE.BufferGeometry> = {};
 const MAT: Record<string, THREE.Material> = {};
 function cached<T>(store: Record<string, T>, k: string, make: () => T): T { return (store[k] ??= make()); }
 
-const ni = (g: THREE.BufferGeometry) => (g.index ? g.toNonIndexed() : g);
-function pineGeo() {
-  return cached(GEO, "pine", () => {
-    const parts: THREE.BufferGeometry[] = [0, 1, 2].map((i) => new THREE.ConeGeometry(0.5 - i * 0.12, 0.55, 7).translate(0, 0.35 + i * 0.28, 0));
-    parts.push(new THREE.CylinderGeometry(0.06, 0.08, 0.3, 5).translate(0, 0.15, 0));
-    return mergeGeometries(parts.map(ni))!;
+// ------------------------------------------------------------------ CC0 models
+const MODEL_BASE = "/assets/models/";
+const MODEL_FILES = {
+  mountainA: "mountain_A.gltf", mountainB: "mountain_B.gltf", mountainC: "mountain_C.gltf",
+  treesA: "trees_A_medium.gltf", treesB: "trees_B_medium.gltf",
+  treeA: "tree_single_A.gltf", treeB: "tree_single_B.gltf",
+  rockA: "rock_single_A.gltf", rockB: "rock_single_B.gltf", rockC: "rock_single_C.gltf", rockE: "rock_single_E.gltf",
+  hillsA: "hills_A.gltf", hillsB: "hills_B.gltf", hillsC: "hills_C.gltf",
+  hillA: "hill_single_A.gltf", hillB: "hill_single_B.gltf",
+  sheep: "Alpaca.glb", ship: "Sail_ship.glb", wheatB: "Wheat.glb",
+} as const;
+type ModelName = keyof typeof MODEL_FILES;
+/** geo: centred on x/z, base at y=0, largest horizontal extent 1. h: height in those units. */
+interface Model { geo: THREE.BufferGeometry; h: number }
+type Models = Record<ModelName, Model>;
+
+/** One position+normal geometry per file, every node transform baked in, then normalised. */
+function flattenModel(root: THREE.Object3D): Model {
+  root.updateMatrixWorld(true);
+  const parts: THREE.BufferGeometry[] = [];
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.geometry) return;
+    let g = m.geometry.clone();
+    for (const k of Object.keys(g.attributes)) if (k !== "position" && k !== "normal") g.deleteAttribute(k);
+    g.morphAttributes = {};
+    if (g.index) g = g.toNonIndexed();
+    g.applyMatrix4(m.matrixWorld);
+    if (!g.attributes.normal) g.computeVertexNormals();
+    parts.push(g);
   });
-}
-function broadGeo() {
-  return cached(GEO, "broad", () => {
-    const crown = new THREE.IcosahedronGeometry(0.42, 1).scale(1, 0.85, 1).translate(0, 0.72, 0);
-    const crown2 = new THREE.IcosahedronGeometry(0.28, 1).translate(0.18, 0.95, 0.05);
-    const trunk = new THREE.CylinderGeometry(0.05, 0.08, 0.45, 5).translate(0, 0.22, 0);
-    return mergeGeometries([crown, crown2, trunk].map(ni))!;
-  });
-}
-function sheepGeo() {
-  return cached(GEO, "sheep", () => {
-    const body = new THREE.IcosahedronGeometry(0.5, 1).scale(1.3, 0.85, 0.9).translate(0, 0.65, 0);
-    const head = new THREE.SphereGeometry(0.22, 8, 6).translate(0.72, 0.8, 0);
-    const legs = [[-0.35, -0.25], [-0.35, 0.25], [0.35, -0.25], [0.35, 0.25]].map(([x, z]) =>
-      new THREE.CylinderGeometry(0.07, 0.07, 0.35, 4).translate(x, 0.17, z));
-    return mergeGeometries([body, head, ...legs].map(ni))!;
-  });
+  const g = mergeGeometries(parts)!;
+  g.computeBoundingBox();
+  const b = g.boundingBox!;
+  const w = Math.max(b.max.x - b.min.x, b.max.z - b.min.z) || 1;
+  g.translate(-(b.min.x + b.max.x) / 2, -b.min.y, -(b.min.z + b.max.z) / 2);
+  g.scale(1 / w, 1 / w, 1 / w);
+  g.computeBoundingBox(); g.computeBoundingSphere();
+  return { geo: g, h: g.boundingBox!.max.y };
 }
 
-function makeHologram(res: string, seed: number): THREE.Object3D {
+let modelsPromise: Promise<Models> | null = null;
+function loadModels(): Promise<Models> {
+  return (modelsPromise ??= (async () => {
+    const loader = new GLTFLoader();
+    const names = Object.keys(MODEL_FILES) as ModelName[];
+    const out = await Promise.all(names.map(async (n) => flattenModel((await loader.loadAsync(MODEL_BASE + MODEL_FILES[n])).scene)));
+    const ms = Object.fromEntries(names.map((n, i) => [n, out[i]])) as Models;
+    for (const n of names) GEO[`model:${n}`] = ms[n].geo; // shared: never disposed with a board
+    return ms;
+  })());
+}
+
+/** Instanced hologram copies of a model. mats come from trs(...) with scale = footprint in board units. */
+function modelMesh(M: Models, name: ModelName, mat: THREE.Material, mats: THREE.Matrix4[]): THREE.InstancedMesh {
+  return instanced(M[name].geo, mat, mats);
+}
+
+function makeHologram(res: string, seed: number, M: Models | null): THREE.Object3D {
   const g = new THREE.Group();
   const c = RES_COLORS[res] || "#7ff";
   const R = rng(seed * 7919 + 17);
   const surf = (k: string, o: Parameters<typeof holoSurface>[1] = {}) => cached(MAT, k, () => holoSurface(c, o));
+  /** Scatter n instances of a few models at random spots inside the hex, sitting on the ground h. */
+  const scatter = (names: ModelName[], n: number, r: number, size: [number, number], h: (x: number, z: number) => number, mat: THREE.Material, ok: (x: number, z: number) => boolean = () => true) => {
+    if (!M) return;
+    const by = new Map<ModelName, THREE.Matrix4[]>();
+    for (let i = 0, tries = 0; i < n && tries < n * 30; tries++) {
+      const [x, z] = inHex(R, r);
+      if (!ok(x, z)) continue;
+      const nm = names[Math.floor(R() * names.length)];
+      const s = size[0] + R() * (size[1] - size[0]);
+      (by.get(nm) ?? by.set(nm, []).get(nm)!).push(trs(x, h(x, z) - 0.005, z, R() * Math.PI * 2, s));
+      i++;
+    }
+    for (const [nm, mats] of by) g.add(modelMesh(M, nm, mat, mats));
+  };
   if (res === "brick") {
     // Terraced clay canyon: meandering axis, narrow floor, 4 steep steps up to a plateau.
     const ph = R() * 6, ang = R() * Math.PI;
@@ -186,49 +235,46 @@ function makeHologram(res: string, seed: number): THREE.Object3D {
       return 0.02 + 0.36 * Math.min(1, terr) + (u > 0.02 ? n : 0);
     };
     g.add(new THREE.Mesh(hexField(110, h), surf("brick", { strata: 1, contour: 0.15, opacity: 0.9 })));
-    const rocks: THREE.Matrix4[] = [];
-    for (let i = 0; i < 10; i++) {
-      const z0 = (R() * 2 - 1) * 0.55, x0 = 0.12 * Math.sin(z0 * 4.2 + ph) + (R() - 0.5) * 0.08;
-      const x = x0 * ca + z0 * sa, z = -x0 * sa + z0 * ca;
-      rocks.push(trs(x, 0.03, z, R() * 6, 0.025 + R() * 0.02));
-    }
-    g.add(instanced(cached(GEO, "rock", () => new THREE.DodecahedronGeometry(1, 0)), surf("brick"), rocks));
-  } else if (res === "ore") {
-    const peaks: [number, number, number, number][] = [[0, 0, 0.62 + R() * 0.12, 0.5]];
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2 + R() * 0.8, r = 0.3 + R() * 0.15;
-      peaks.push([Math.cos(a) * r, Math.sin(a) * r, 0.25 + R() * 0.22, 0.32 + R() * 0.1]);
-    }
-    const h = (x: number, z: number) => {
-      let m = 0.02;
-      for (const [px, pz, ph, pr] of peaks) {
-        const dx = x - px, dz = z - pz, d = Math.hypot(dx, dz);
-        if (d >= pr) continue;
-        const a = Math.atan2(dz, dx);
-        const ridge = 0.8 + 0.2 * Math.abs(Math.sin(a * 3 + ph * 10)) + 0.06 * Math.abs(Math.sin(a * 11 + d * 30));
-        m = Math.max(m, ph * (1 - d / pr) ** 1.35 * ridge);
-      }
-      return m + 0.01 * Math.abs(Math.sin(x * 40) * Math.sin(z * 37));
+    const axisD = (x0: number, z0: number) => {
+      const x = x0 * ca - z0 * sa, z = x0 * sa + z0 * ca;
+      return Math.abs(x - 0.12 * Math.sin(z * 4.2 + ph));
     };
-    g.add(new THREE.Mesh(hexField(96, h), surf("ore", { contour: 0.5, opacity: 0.88 })));
+    // boulders on the canyon floor, clay hills on the plateau rims
+    scatter(["rockA", "rockB", "rockC", "rockE"], 9, 0.6, [0.07, 0.13], h, surf("brickrock", { strata: 0.5, contour: 0 }), (x, z) => axisD(x, z) < 0.09);
+    scatter(["hillA", "hillB"], 3, 0.6, [0.22, 0.3], h, surf("brickhill", { strata: 1, contour: 0.2 }), (x, z) => axisD(x, z) > 0.5);
+  } else if (res === "ore") {
+    // Real mountain models: one tall massif in the middle, two smaller peaks, scree around them.
+    const h = (x: number, z: number) => 0.02 + 0.015 * Math.abs(Math.sin(x * 13 + seed) * Math.sin(z * 11));
+    g.add(new THREE.Mesh(hexField(48, h), surf("oreground", { contour: 0.4, opacity: 0.7 })));
+    if (M) {
+      const big: ModelName = (["mountainA", "mountainB", "mountainC"] as ModelName[])[seed % 3];
+      g.add(modelMesh(M, big, surf("ore", { contour: 0.5, opacity: 0.9 }), [trs(0.02, 0.01, 0, R() * 6, 0.9, 0.9 * 1.15)]));
+      const small: ModelName = (["mountainC", "mountainA", "mountainB"] as ModelName[])[seed % 3];
+      const a0 = R() * Math.PI * 2;
+      g.add(modelMesh(M, small, surf("ore"), [0, 1].map((i) => {
+        const a = a0 + i * 2.6;
+        return trs(Math.cos(a) * 0.4, 0.01, Math.sin(a) * 0.4, R() * 6, 0.42);
+      })));
+    }
+    scatter(["rockB", "rockC", "rockE"], 6, 0.62, [0.06, 0.1], h, surf("orerock", { contour: 0 }), (x, z) => Math.hypot(x, z) > 0.42);
     const cr: THREE.Matrix4[] = [];
-    for (let i = 0; i < 4; i++) {
-      const [x, z] = inHex(R, 0.5);
-      cr.push(trs(x, h(x, z) - 0.01, z, R() * 6, 0.035, 0.1 + R() * 0.06, 0.035, (R() - 0.5) * 0.6));
+    for (let i = 0; i < 3; i++) {
+      const [x, z] = inHex(R, 0.6);
+      if (Math.hypot(x, z) < 0.45) continue;
+      cr.push(trs(x, h(x, z) - 0.01, z, R() * 6, 0.03, 0.08 + R() * 0.05, 0.03, (R() - 0.5) * 0.6));
     }
     const crystal = cached(GEO, "crystal", () => new THREE.OctahedronGeometry(1, 0).translate(0, 0.6, 0));
     g.add(instanced(crystal, cached(MAT, "crystal", () => holoSurface("#d9f4ff", { opacity: 0.95, contour: 0, shade: 0.6 })), cr));
   } else if (res === "wood") {
     const h = (x: number, z: number) => 0.02 + 0.025 * (Math.sin(x * 5 + seed) * Math.cos(z * 4) + 1);
     g.add(new THREE.Mesh(hexField(40, h), surf("woodground", { opacity: 0.6, contour: 0.2 })));
-    const pine: THREE.Matrix4[] = [], broad: THREE.Matrix4[] = [];
-    for (let i = 0; i < 34; i++) {
-      const [x, z] = inHex(R, 0.64);
-      const s = 0.12 + R() * 0.1, tall = 0.8 + R() * 0.7;
-      (R() < 0.6 ? pine : broad).push(trs(x, h(x, z) - 0.01, z, R() * 6, s, s * tall, s * (0.85 + R() * 0.3)));
+    if (M) { // two dense groves plus scattered single trees
+      const a0 = R() * Math.PI * 2;
+      g.add(modelMesh(M, "treesA", surf("wood", { contour: 0.3 }), [trs(Math.cos(a0) * 0.28, h(0, 0), Math.sin(a0) * 0.28, R() * 6, 0.62)]));
+      g.add(modelMesh(M, "treesB", cached(MAT, "woodbroad", () => holoSurface("#7dffb8", { contour: 0.3 })),
+        [trs(Math.cos(a0 + 2.8) * 0.3, h(0, 0), Math.sin(a0 + 2.8) * 0.3, R() * 6, 0.58)]));
     }
-    g.add(instanced(pineGeo(), surf("wood", { contour: 0.3 }), pine));
-    g.add(instanced(broadGeo(), cached(MAT, "woodbroad", () => holoSurface("#7dffb8", { contour: 0.3 })), broad));
+    scatter(["treeA", "treeB"], 9, 0.64, [0.13, 0.2], h, surf("wood", { contour: 0.3 }));
   } else if (res === "wheat") {
     const ang = R() * Math.PI;
     const ca = Math.cos(ang), sa = Math.sin(ang);
@@ -238,27 +284,23 @@ function makeHologram(res: string, seed: number): THREE.Object3D {
     };
     g.add(new THREE.Mesh(hexField(120, h), surf("wheatfield", { contour: 0.1, opacity: 0.75, wave: 0.004 })));
     const st: THREE.Matrix4[] = [];
-    for (let row = -8; row <= 8; row++) {
+    for (let row = -8; row <= 8; row += 2) {
       const u = (Math.PI / 2 + row * 2 * Math.PI) / 42;
-      for (let v = -0.65; v <= 0.65; v += 0.06) {
+      for (let v = -0.65; v <= 0.65; v += 0.075) {
         const x = u * ca - v * sa, z = u * sa + v * ca;
-        const [cx, cz] = clampToHex(x, z, 0.7);
+        const [cx, cz] = clampToHex(x, z, 0.66);
         if (cx !== x || cz !== z) continue;
-        st.push(trs(x + (R() - 0.5) * 0.01, h(x, z), z, R() * 6, 0.012, 0.09 + R() * 0.04, 0.012));
+        st.push(trs(x + (R() - 0.5) * 0.02, h(x, z) - 0.01, z, R() * 6, 0.05 + R() * 0.015));
       }
     }
-    const stalk = cached(GEO, "stalk", () => new THREE.ConeGeometry(1, 1, 4).translate(0, 0.5, 0));
-    g.add(instanced(stalk, surf("wheat", { contour: 0, wave: 0.02 }), st));
+    if (M) g.add(modelMesh(M, "wheatB", surf("wheat", { contour: 0, wave: 0.02 }), st));
   } else if (res === "sheep") {
     const ph = R() * 6;
     const h = (x: number, z: number) => 0.06 + 0.06 * Math.sin(x * 4.2 + ph) * Math.cos(z * 3.6 - ph) + 0.025 * Math.sin(x * 9 + z * 7);
     g.add(new THREE.Mesh(hexField(72, h), surf("sheephills", { contour: 0.45, opacity: 0.7 })));
-    const sh: THREE.Matrix4[] = [];
-    for (let i = 0; i < 5; i++) {
-      const [x, z] = inHex(R, 0.5);
-      sh.push(trs(x, h(x, z) - 0.005, z, R() * 6, 0.07));
-    }
-    g.add(instanced(sheepGeo(), cached(MAT, "sheep", () => holoSurface("#f2fff0", { contour: 0, opacity: 0.95 })), sh));
+    scatter(["sheep"], 5, 0.5, [0.15, 0.19], h, cached(MAT, "sheep", () => holoSurface("#f2fff0", { contour: 0, opacity: 0.95 })));
+    scatter(["treeA"], 2, 0.62, [0.13, 0.17], h, surf("sheeptree", { contour: 0.2 }), (x, z) => Math.hypot(x, z) > 0.45);
+    scatter(["rockA", "rockB"], 3, 0.6, [0.06, 0.09], h, surf("sheeprock", { contour: 0 }));
   } else {
     const ph = R() * 6;
     const h = (x: number, z: number) => {
@@ -266,6 +308,7 @@ function makeHologram(res: string, seed: number): THREE.Object3D {
       return 0.02 + 0.13 * dune ** 2 + 0.007 * Math.sin((x * 0.8 + z * 0.6) * 70 + dune * 4);
     };
     g.add(new THREE.Mesh(hexField(100, h), surf("desert", { contour: 0.2, opacity: 0.8 })));
+    scatter(["rockC", "rockE"], 4, 0.6, [0.08, 0.14], h, surf("desertrock", { strata: 0.6, contour: 0 }));
   }
   return g;
 }
@@ -301,29 +344,27 @@ function tokenTexture(n: number): THREE.CanvasTexture {
   return crispTexture(cv);
 }
 
-function labelTexture(lines: string[], color: string, ring: boolean, size = 256): THREE.CanvasTexture {
-  const cv = document.createElement("canvas");
-  cv.width = cv.height = size;
+function pips(n: number) { return 6 - Math.abs(7 - n); }
+
+const RES_ICON: Record<string, string> = { wood: "🌲", brick: "🧱", sheep: "🐑", wheat: "🌾", ore: "⛰️" };
+/** Port hologram: resource icon over the trade ratio, on a dark disc with a resource-coloured rim. */
+function portTexture(resource: string | null, ratio: number): THREE.CanvasTexture {
+  const S = 512, cv = document.createElement("canvas");
+  cv.width = cv.height = S;
   const ctx = cv.getContext("2d")!;
-  if (ring) {
-    ctx.beginPath();
-    ctx.arc(size / 2, size / 2, size * 0.4, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(4,8,16,0.92)";
-    ctx.fill();
-    ctx.lineWidth = size * 0.025;
-    ctx.strokeStyle = color;
-    ctx.stroke();
-  }
-  ctx.fillStyle = color;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  const fs = lines.length > 1 ? size * 0.22 : size * 0.34;
-  ctx.font = `700 ${fs}px "Helvetica Neue", Arial, system-ui, sans-serif`;
-  lines.forEach((l, i) => ctx.fillText(l, size / 2, size / 2 + (i - (lines.length - 1) / 2) * fs * 1.05));
+  const col = resource ? RES_COLORS[resource] : "#c77dff";
+  ctx.beginPath(); ctx.arc(S / 2, S / 2, S * 0.46, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(4,8,16,0.9)"; ctx.fill();
+  ctx.lineWidth = S * 0.025; ctx.strokeStyle = col; ctx.stroke();
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.font = `${S * 0.3}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
+  if (resource) ctx.fillText(RES_ICON[resource] || "?", S / 2, S * 0.36);
+  else { ctx.fillStyle = col; ctx.font = `800 ${S * 0.17}px "Helvetica Neue", Arial, sans-serif`; ctx.fillText("ANY", S / 2, S * 0.37); }
+  ctx.fillStyle = col;
+  ctx.font = `800 ${S * 0.22}px "Helvetica Neue", Arial, system-ui, sans-serif`;
+  ctx.fillText(`${ratio}:1`, S / 2, S * 0.68);
   return crispTexture(cv);
 }
-
-function pips(n: number) { return 6 - Math.abs(7 - n); }
 
 export class HoloScene {
   renderer: THREE.WebGLRenderer;
@@ -346,6 +387,13 @@ export class HoloScene {
   private fpsFrames = 0;
   private fpsT0 = performance.now();
   private tokens: { sprite: THREE.Sprite; base: number; phase: number; tileId: number }[] = [];
+  private portLabels: { sprite: THREE.Sprite; base: number; phase: number }[] = [];
+  private boats: { obj: THREE.Object3D; phase: number }[] = [];
+  private portPos: THREE.Vector3[] = [];
+  /** CC0 models, null until loaded (the board is rebuilt once they arrive). */
+  models: Models | null = null;
+  modelError: string | null = null;
+  private lastBoard: { id: string; b: Board } | null = null;
   private nodePos = new Map<number, THREE.Vector3>();
   private tilePos = new Map<number, THREE.Vector3>();
   private boardKey = "";
@@ -405,6 +453,10 @@ export class HoloScene {
     this.ro.observe(container);
     this.resize();
     this.loop();
+    loadModels().then((m) => {
+      this.models = m;
+      if (this.lastBoard) { this.boardKey = ""; this.setBoard(this.lastBoard.id, this.lastBoard.b); }
+    }, (e) => { this.modelError = String(e); console.warn("3D models unavailable, using bare terrain:", e); });
   }
 
   dispose() {
@@ -458,10 +510,11 @@ export class HoloScene {
   setBoard(id: string, b: Board) {
     if (this.boardKey === id) return;
     this.boardKey = id;
+    this.lastBoard = { id, b };
     this.robber.visible = false; // snap (not glide) to the new game's robber tile
     this.clearGroup(this.boardGroup);
     this.clearGroup(this.tokenGroup);
-    this.tokens = []; this.tileRes.clear();
+    this.tokens = []; this.tileRes.clear(); this.portLabels = []; this.boats = []; this.portPos = [];
     this.nodePos.clear(); this.tilePos.clear();
     for (const n of b.nodes) this.nodePos.set(n.id, new THREE.Vector3(n.x, PIECE_Y, n.y));
     for (const t of b.tiles) {
@@ -477,7 +530,7 @@ export class HoloScene {
       const inner = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.CylinderGeometry(0.86, 0.86, 0.001, 6)),
         new THREE.LineBasicMaterial({ color: "#25e6ff", transparent: true, opacity: 0.18 }));
       inner.position.y = 0.03;
-      const holo = makeHologram(t.resource, t.id + 1);
+      const holo = makeHologram(t.resource, t.id + 1, this.models);
       holo.position.y = 0.04;
       g.add(hex, edge, inner, holo);
       if (t.number) {
@@ -491,21 +544,41 @@ export class HoloScene {
       }
       this.boardGroup.add(g);
     }
-    for (const p of b.ports) {
+    for (const [i, p] of b.ports.entries()) {
       const dir = new THREE.Vector3(p.x, 0, p.y).normalize();
-      const pos = new THREE.Vector3(p.x, 0, p.y).addScaledVector(dir, -0.25);
-      const col = "#c77dff";
+      const pos = new THREE.Vector3(p.x, 0, p.y).addScaledVector(dir, -0.15);
+      const col = p.ratio === 3 || !p.resource ? "#c77dff" : RES_COLORS[p.resource];
+      this.portPos.push(pos.clone());
+      // the boat, broadside to the coast, rocking on the water
+      const boat = new THREE.Group();
+      boat.position.set(pos.x, 0.03, pos.z);
+      boat.rotation.y = -Math.atan2(dir.z, dir.x);
+      if (this.models) {
+        const ship = new THREE.Mesh(this.models.ship.geo, cached(MAT, "boat", () => holoSurface("#9fe9ff", { contour: 0.25, opacity: 0.9 })));
+        ship.scale.setScalar(0.5);
+        boat.add(ship);
+      }
+      const wake = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.33, 48), holoMat(col, 0.35, false));
+      wake.rotation.x = -Math.PI / 2; wake.position.y = -0.02;
+      boat.add(wake);
+      this.boats.push({ obj: boat, phase: i * 1.3 });
+      this.boardGroup.add(boat);
+      // light beam from the deck up to the floating trade hologram
+      const top = 0.5 * ((this.models?.ship.h ?? 0.8) + 0.25) + 0.75;
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.12, top - 0.35, 16, 1, true), holoMat(col, 0.16, false));
+      beam.position.set(pos.x, 0.35 + (top - 0.35) / 2, pos.z);
+      this.boardGroup.add(beam);
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({
-        map: labelTexture(p.ratio === 3 ? ["3:1"] : ["2:1", (p.resource || "").toUpperCase()], p.ratio === 3 ? col : RES_COLORS[p.resource || "desert"], true),
-        transparent: true, depthWrite: false,
+        map: portTexture(p.ratio === 3 ? null : p.resource, p.ratio), transparent: true, depthWrite: false, depthTest: false, toneMapped: false,
       }));
-      sp.scale.setScalar(0.55);
-      sp.position.set(pos.x, 0.55, pos.z);
-      this.boardGroup.add(sp);
+      sp.scale.setScalar(0.48);
+      sp.position.set(pos.x, top, pos.z);
+      this.portLabels.push({ sprite: sp, base: top, phase: i * 0.9 });
+      this.tokenGroup.add(sp);
       const pts: THREE.Vector3[] = [];
       for (const n of p.nodes) {
         const np = this.nodePos.get(n);
-        if (np) pts.push(new THREE.Vector3(pos.x, 0.4, pos.z), np.clone());
+        if (np) pts.push(new THREE.Vector3(pos.x, 0.1, pos.z), np.clone());
       }
       this.boardGroup.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
         new THREE.LineDashedMaterial({ color: col, transparent: true, opacity: 0.8, dashSize: 0.06, gapSize: 0.05 })).computeLineDistances());
@@ -702,6 +775,11 @@ export class HoloScene {
     HOLO_U.uTime.value = t;
     HOLO_U.uFlick.value = 0.94 + 0.06 * Math.sin(t * 37) * Math.sin(t * 3.1) - (Math.sin(t * 0.7) > 0.995 ? 0.15 : 0);
     for (const k of this.tokens) k.sprite.position.y = k.base + 0.05 * Math.sin(t * 1.4 + k.phase);
+    for (const k of this.portLabels) k.sprite.position.y = k.base + 0.04 * Math.sin(t * 1.1 + k.phase);
+    for (const bt of this.boats) {
+      bt.obj.rotation.z = 0.05 * Math.sin(t * 1.3 + bt.phase);
+      bt.obj.position.y = 0.03 + 0.015 * Math.sin(t * 1.7 + bt.phase);
+    }
     this.robber.position.lerp(this.robberTarget, 0.12);
     this.robber.rotation.y = t * 0.8;
     this.pulses = this.pulses.filter((p) => {
@@ -718,6 +796,18 @@ export class HoloScene {
     this.fpsFrames++;
     if (now - this.fpsT0 > 1000) { this.fps = (this.fpsFrames * 1000) / (now - this.fpsT0); this.fpsFrames = 0; this.fpsT0 = now; }
   };
+
+  /** Camera close-up on a port boat (screenshots/tests). */
+  focusPort(i = 0, dist = 2.2): boolean {
+    const p = this.portPos[i];
+    if (!p) return false;
+    this.controls.minDistance = 0.5;
+    this.controls.target.set(p.x, 0.5, p.z);
+    const out = p.clone().setY(0).normalize();
+    this.camera.position.set(p.x + out.x * dist * 0.8, 0.5 + dist * 0.55, p.z + out.z * dist * 0.8);
+    this.controls.update();
+    return true;
+  }
 
   /** Camera close-up on the first tile of a resource (screenshots/tests). */
   focusResource(res: string, dist = 2.4): boolean {

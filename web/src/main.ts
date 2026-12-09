@@ -313,7 +313,7 @@ class App {
     if (!btn || btn.disabled) return;
     const m = btn.dataset.modal;
     if (m === "cancel") this.closeModal();
-    else if (m === "again") { this.closeModal(); this.openSetup(false); }
+    else if (m === "again") { this.modalOpen = null; this.openSetup(false); } // straight to setup, no game-over flash
     else if (m === "start") {
       if (this.busy) return;
       this.busy = true;

@@ -150,6 +150,11 @@ test("refresh resumes; resize refits", async ({ page }) => {
   expect((await appState(page)).version).toBe(s1.version);
   await expect(page.getByTestId("setup-modal")).toHaveCount(0);
   await page.setViewportSize({ width: 900, height: 640 });
+  // ResizeObserver fires on the next frame; software GL in CI can take a few hundred ms per frame
+  await expect.poll(async () => {
+    const b = await page.locator("canvas").boundingBox(), s = await page.locator("#stage").boundingBox();
+    return Math.abs(b!.width - s!.width) + Math.abs(b!.height - s!.height);
+  }, { timeout: 5_000 }).toBeLessThan(2);
   await page.waitForTimeout(300);
   const box = await page.locator("canvas").boundingBox();
   const stage = await page.locator("#stage").boundingBox();
@@ -190,21 +195,27 @@ test("game over screen with New game", async ({ page, request }) => {
   await expect(page.getByTestId("setup-modal")).toBeVisible();
   for (const i of [0, 1, 2]) await page.getByTestId(`opp-${i}`).selectOption("weighted_random");
   await page.getByTestId("start").click();
+  // the old game reports awaiting=over until the new one arrives: wait for the id to change first
+  await expect.poll(async () => (await appState(page)).id, { timeout: 15_000 }).not.toBe(s.id);
+  await expect(page.getByTestId("gameover")).toHaveCount(0);
   await waitHuman(page);
-  expect((await appState(page)).id).not.toBe(s.id);
+  expect((await appState(page)).done).toBeFalsy();
 });
 
-const UI_PRIORITY = ["city", "settlement", "discard", "robber", "play_dev", "buy_dev", "road", "trade", "roll", "end"];
+// Single-option moves are auto-played by the server, so "roll" only reaches the human when a dev card is
+// also playable before the roll. Prefer rolling then (play_dev is still exercised after the roll).
+const UI_PRIORITY = ["city", "settlement", "discard", "robber", "roll", "play_dev", "buy_dev", "road", "trade", "end"];
 
 test("a scripted human plays through the real UI (board clicks, menus, discard, robber)", async ({ page }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(360_000); // ~3.5 min on software GL; headroom for a busy machine
   await startGame(page, 300627, 0);
   const used = new Set<string>();
-  let roads = 0;
+  let roads = 0, offeredRoll = false;
   for (let step = 0; step < 400; step++) {
     await waitHuman(page);
     const s = await page.evaluate(() => (window as any).__catan.app.state);
     if (s.done) break;
+    if (s.legal.some((a: any) => a.group === "roll")) offeredRoll = true;
     let g = UI_PRIORITY.find((p) => s.legal.some((a: any) => a.group === p))!;
     if (g === "road" && s.prompt === "PLAY_TURN" && roads++ % 3 === 2 && s.legal.some((a: any) => a.group === "end")) g = "end";
     const a = s.legal.find((x: any) => x.group === g);
@@ -230,7 +241,8 @@ test("a scripted human plays through the real UI (board clicks, menus, discard, 
     await expect.poll(async () => (await appState(page)).version, { timeout: 20_000 }).toBeGreaterThan(v0);
     if (step === 60) await shot(page, "midgame");
   }
-  for (const g of ["settlement", "road", "roll", "end"]) expect(used.has(g), g).toBeTruthy();
+  for (const g of ["settlement", "road", "end"]) expect(used.has(g), g).toBeTruthy();
+  if (offeredRoll) expect(used.has("roll"), "roll").toBeTruthy();
   console.log("UI groups exercised:", [...used].sort().join(","));
 });
 
