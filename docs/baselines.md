@@ -148,6 +148,7 @@ KL to BC: B2's argmax differs from BC's on 23.6% of its 5,335 decisions.
 - **C1 no-KL continuation from B7:** training `--seed 7`, giving games 8,000,000-8,999,999. Validation 13000-13249 (vs_vf, paired C1 vs B7) and 13000-13124 (vs_ab, vs_wr). Never used before.
 - **L1 alpha_beta league from B7:** training `--seed 7` too, reusing C1's game seeds so that C1 is the matched control. Validation 14000-14249 (vs_vf and vs_ab, paired L1 vs B7 and L1 vs C1) and 14000-14124 (vs_wr). Never used before.
 - **L2 alpha_beta league continuation from L1:** training `--seed 8`, giving games 9,000,000-9,999,999. Validation 15000-15249 (vs_ab and vs_vf, paired L2 vs L1) and 15000-15124 (vs_wr). Never used before.
+- **T0 value-based trading:** eval 17000-17249 (paired trade vs no-trade), reserve 17250-17499 (only for a rerun after a one-time tune); test-only 300500-300599. Never used before.
 - **E1 LLM SFT:** data generation 500000-503999; eval 16000-16099 (vs_vf, paired LLM vs L2) and 16000-16049 (vs_wr); test-only 300400-300499 (smoke used 300400-300411, 300450-300454, 300490). Never used before.
 - **Test-only seeds for L1:** range 300300-300399 (300300 and 300301 are used by `test_league_ab.py`; the speed check before launch uses the rest).
 
@@ -345,6 +346,24 @@ L2 vs 3 weighted_random (15000-15124): 0.998 [0.994, 1.000].
 Paired L2 − L1, 250 seeds: vs alpha_beta +0.018 [−0.016, +0.052]; vs value_function +0.013 [−0.023, +0.049].
 
 **L2 gate: NULL.** The vs_ab CI contains 0. Gains per 600-update round are shrinking (about +0.04 for C1 and L1, about +0.02 and not significant here). The agent is near a plateau at this model size and setup. Action per spec: stop plain continuations. The next lever is capacity or search. L1 stays the reference; L2 is a reasonable pick (point estimate higher, not significant).
+
+### E1: LLM SFT (Qwen2.5-0.5B-Instruct + LoRA, imitate L2), fresh seeds 16000+
+
+Code at `44363cc`. Log `runs/E1_overnight/stdout.log`, outputs `runs/llm/E1/`.
+- Data: 4000 L2 games (seeds 500000-503999), 209,830 train and 10,936 valid examples. Prompt plus answer mean 714 tokens, max 1277, none truncated.
+- SFT: 3000 iters, batch 4 (about 12k examples, about 6% of the data, under one epoch). Train loss 0.33, val loss 0.441 at the end.
+
+| Metric | Value |
+|---|---|
+| Top-1 agreement with L2 (valid, 200 games, game-clustered) | 0.441 [0.414, 0.467] |
+| Invalid outputs | 0.0% (54,001 decisions) |
+| LLM vs 3 value_function (16000-16099) | **0.013** [0.003, 0.025], VP 3.21 |
+| L2 vs 3 value_function (same seeds) | 0.605 [0.552, 0.657] |
+| Paired LLM − L2 | −0.593 |
+| LLM vs 3 weighted_random (16000-16049) | **0.315** [0.245, 0.385] |
+| Prompt tokens per decision / sec per decision | 694 / 0.59 |
+
+**E1 gate: FAIL.** Win 0.013 is below 0.25, and vs_wr 0.315 is below 0.90 (invalid 0%, so the format works). Copying 44% of L2's moves is not enough; the errors compound across about 50 decisions per game. Likely causes, in order: too little training (under 6% of the data seen), a 0.5B model, and a numbered-action interface where the model must map an index to a board location without spatial grounding.
 
 ## Reading the design effect
 

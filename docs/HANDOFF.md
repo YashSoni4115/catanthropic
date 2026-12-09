@@ -20,9 +20,38 @@ Gate-based: every experiment has a pre-written pass/fail threshold and a stated 
 - See `docs/baselines.md` for all gate numbers with CIs, seeds, checkpoint hashes.
 
 ## Immediate next step
-RL loop plateaued (L2 NULL). Roadmap item 5 (LLM stage) started 2026-12-02 by Yash's decision: Spec E1 below, SFT on the Mac overnight; GRPO later on Kaggle (free T4).
+PROJECT CLOSED 2026-12-09 (Yash's decision). Final agent: L2 = `checkpoints/ppo_FINAL.pt` (copy of `runs/rl/L2_ab/final.pt`), file sha256 `f9ad1d597558f470260090afb980bba60338ffd15e02d9c35666175ea7b75716`. Fresh-seed results: 0.533 vs 3 alpha_beta, 0.597 vs 3 value_function, 0.998 vs 3 weighted_random (seeds 15000+, see baselines.md).
+Deferred, not started: Spec T0 (value-based trading; no code exists) and T1 (LLM talk/listen layer). E1 (LLM choosing moves) FAILED and is not being pursued. To resume, start from Spec T0 below; its seed ranges are still reserved and unused.
 
-## Spec E1: LLM SFT warm start, imitate L2 (Mac, MLX, overnight)
+## Spec T0 (DEFERRED): value-based player trading, no LLM yet (2026-12-03)
+Goal: L2 proposes, answers and executes player-to-player trades, with every decision made by L2's value head, and opponents that respond to trades on a marginal-value rule.
+Why now: Yash redefined the LLM stage (decisions.md 2026-12-03). The LLM only talks and listens; the game model decides. T0 checks whether value-based trading is worth anything before the talk layer (T1) is built on it.
+Trade execution (the "best solution"): use the engine's own domestic trade flow, unpatched. The fork's `apply_action` already implements OFFER_TRADE -> ACCEPT_TRADE/REJECT_TRADE -> CONFIRM_TRADE/CANCEL_TRADE; our env just filters it out. A trade happens only when the proposer offers, a responder accepts, and the proposer confirms with that responder. This is the structured form of "two people say yes". Later the LLM layer maps chat to exactly these actions. No fork change. If the engine path proves broken, stop and report to pm; do not patch the fork.
+Scope: new `catan_rl/trade/` (offer model, valuer, proposer, responder, a turn-level trade driver plugged into the match harness for agents that opt in). New eval agent names `ppo_trade:<ckpt>` and `<bot>+resp` (for example `value_function+resp`). Explicitly out of scope: the PPO action space and training (L2 is not retrained), any LLM, lying or bluffing, opponents initiating trades (T0: only the learner proposes; bots only respond).
+Behaviour:
+- Valuer (learner): Δ = V(own view after trade) − V(own view before), where V is L2's value head on the per-viewer observation with only the viewer's own hand and the public card counts changed. No access to opponent hands.
+- Proposer (learner): at most N offers per turn (N=2), during the main phase after the roll and before its first build. Two forms: (a) directed 1-for-1 or 2-for-1 offers, generated from own surplus and need and ranked by Δ; offer only if Δ > margin (0.01). (b) open solicitation, "I give X, what do you want?": every responder may counter with what it would give, and the learner confirms the counter with the best Δ above margin. In the engine, (b) is a sequence of OFFER_TRADE candidates, since the engine has no free-text counters. dev picks the cleanest mapping and documents it.
+- Responder (bots, `+resp`): marginal resource value = need (missing for the cheapest reachable build: city, settlement, dev card, road) weighted by scarcity (1 / (1 + own expected production per roll of that resource)) and a small surplus discount above 7 cards. Accept if value(get) − value(give) > 0, never if it hands the proposer their winning build when the proposer is at >= 8 visible VP. Deterministic, uses only its own hand and public info.
+- Honesty: no lying (deferred feature, see decisions.md). Offers never claim anything; T0 has no text.
+- Logging per game: offers made, accepted, confirmed, resources exchanged, mean Δ of executed trades.
+Tests: resource conservation (bank plus all hands unchanged in total per executed trade); illegal trades are impossible (giving cards you don't hold); valuer leak test (prompt-free: Δ unchanged when opponents' hidden hand composition is redealt with the same counts); determinism across PYTHONHASHSEED; existing agents' behaviour unchanged when trade is off (existing tests).
+Seeds: eval 17000-17249; tests 300500-300599.
+Eval (seed x 4 rotations, paired, clustered CI): arm A = `ppo_trade:L2` vs 3 `value_function+resp`; arm B = `ppo:L2` vs 3 `value_function+resp` (same seeds; the responders never get offers). Both 250 seeds. Also report trades per game and acceptance rate.
+Gates:
+- PASS if paired A − B CI lower bound > 0 AND executed trades >= 0.5 per game.
+  - Action: value-based trading helps. Build T1 (LLM talk/listen layer mapping chat to these actions).
+- NULL if the CI contains 0 (with >= 0.5 trades/game).
+  - Action: trading is neutral to the win rate. Still build T1 (the talk feature is the product goal), but state that it does not add strength.
+- FAIL if the CI upper bound < 0.
+  - Action: the valuer is exploitable or wrong. Raise the margin or fix the valuer before T1.
+- INVALID if < 0.5 trades/game: the responder is too strict or the proposer too timid. Tune once (margin, responder rule) on test seeds only, then rerun on fresh seeds 17250-17499.
+Runtime: L2 evals are about 2 games/s; the valuer adds a few value-head calls per offer. Expect well under 1h.
+Risks / leak surface: the valuer must use only the viewer's observation. Trades must update public card counts correctly in per-viewer observations. The belief tracker is not used by L2 (R3 null), but if belief features are enabled later, trade events must be fed to it (out of scope, note in code).
+
+## Spec E1: DONE, FAIL, 2026-12-03 (see baselines.md)
+LLM vs 3 value_function 0.013 [0.003, 0.025]; vs 3 weighted_random 0.315; agreement with L2 0.441; invalid 0%. Next step needs Yash's call (see the E1 report).
+
+### Original spec E1: LLM SFT warm start, imitate L2 (Mac, MLX, overnight)
 Goal: a small LLM that plays legal, competent Catan by imitating L2, as the starting point for GRPO.
 Why now: the RL loop has plateaued (L2 NULL); roadmap item 5. Prerequisites 2-4 in llm-stage.agent.md are waived by Yash (see decisions.md 2026-12-02).
 Scope: new package `catan_rl/llm/` (prompt builder, data generator, MLX agent, SFT/eval driver script); register agent `llm:<adapter dir>` in `catan_rl/eval/agents.py`; `scripts/llm_sft.sh`. Install `mlx-lm` into `.venv-rl` (record versions). Out of scope: GRPO, hints from Phi or beliefs, models > 0.5B, any change to `env/`, `belief/` or the engine fork.

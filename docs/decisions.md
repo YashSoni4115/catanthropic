@@ -19,3 +19,15 @@ Source gate: S1, P1.
 Evidence: L2 NULL. Paired L2 − L1 vs alpha_beta +0.018 [−0.016, +0.052], down from about +0.04 per round (C1, L1). L1/L2 are well above the engine bots (about 0.53 vs 3 alpha_beta, about 0.60 vs 3 value_function).
 Alternatives rejected: bigger network or decision-time search for the small policy (deferred). Analytic helpers and the ISMCTS baseline (llm-stage prerequisites 3-4) are waived by Yash; the LLM's gates are against L2, value_function and weighted_random for now.
 Source gate: L2.
+
+## 2026-12-03: Redefine the LLM stage. L2 decides everything; the LLM only talks and listens. Add player trading first (T0, no LLM). No lying for now.
+Evidence: E1 FAIL. A 0.5B LLM imitating L2 won 0.013 vs 3 value_function and 0.315 vs 3 weighted_random (L2 0.605). Yash wants the LLM to talk and listen to opponents, with everything it says or agrees to grounded in the game model's values.
+Design: trades use the engine's own OFFER/ACCEPT/CONFIRM flow (no fork patch). A trade executes when one side proposes and the other accepts, the structured form of both saying yes. Open solicitations ("I have wheat, what do you want?") are supported. Opponent bots get a marginal-value trade responder.
+Alternatives rejected: an LLM choosing moves (E1 path: longer SFT, 1.5B on Kaggle); a resource-swap wrapper outside the engine (the engine already supports domestic trades).
+Lying: deferred. Starting with it risks the agent overfitting to deceiving fixed bots. Planned later as an explicit, gated feature.
+Source gate: E1.
+
+## 2026-12-09: Close the project with L2 as the final agent. Defer T0 (trading) and T1 (LLM talk layer).
+Evidence: L2 NULL vs L1 (plateau); L2 is 0.533 vs 3 alpha_beta and 0.597 vs 3 value_function on fresh seeds 15000+. E1 FAIL. T0 had no code yet.
+Alternatives rejected: a cut-down E1 rerun (would reuse eval seeds 16000+ and repeat a failed approach); building T0 now (several hours of dev work).
+Source gate: L2, E1.
