@@ -94,11 +94,11 @@ def _midgame(seed=300505, turn=24):
 def test_valuer_and_rule_use_only_public_information():
     g = _midgame()
     me = ValueTrader(Color.RED, A.get(L2).trader(Color.RED).valuer.net)
-    trades = candidates(R.own_hand(g.state, Color.RED)) + [((0, 0, 0, 1, 0), (0, 0, 0, 0, 1))]
+    trades = candidates(R.own_hand(g.state, Color.RED), ask_two=True) + [((0, 0, 0, 1, 0), (0, 0, 0, 0, 1))]
     others = [c for c in g.state.colors if c != Color.RED]
 
     def red_view(game):
-        return me.valuer.scores(game, Color.RED, trades, others)
+        return np.concatenate(me.valuer.parts(game, Color.RED, trades, others))
     base = red_view(g)
     assert np.isfinite(base).any()
     h2 = g.copy()
@@ -136,7 +136,8 @@ def test_candidates_and_estimates_are_well_formed():
     rng = random.Random(300520)
     for _ in range(200):
         h = tuple(rng.randint(0, 3) for _ in range(5))
-        for give, get in candidates(h):
+        assert all(sum(get) == 1 for _, get in candidates(h))
+        for give, get in candidates(h, ask_two=True):
             assert all(g <= x for g, x in zip(give, h)) and sum(give) >= 1 and sum(get) >= 1
             assert not any(a and b for a, b in zip(give, get)) and sum(give) + sum(get) <= 3
     st = _midgame().state

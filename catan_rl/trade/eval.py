@@ -15,7 +15,7 @@ from typing import List
 from catan_rl.eval.match import metrics, paired_comparison, provenance, run_match, save
 from catan_rl.eval.stats import bootstrap_mean_ci
 
-ARMS = {"A": "ppo_trade:{ckpt}", "B": "ppo:{ckpt}", "C": "ppo_trade_naive:{ckpt}"}
+ARMS = {"A": "ppo_trade:{ckpt}", "B": "ppo:{ckpt}", "C": "ppo_trade_naive:{ckpt}", "G": "ppo_trade_greedy:{ckpt}"}
 MIN_TRADES = 0.5  # executed L2 trades per game, else INVALID
 
 
@@ -69,7 +69,7 @@ def main(argv=None):
               f"L2 trades/g {t['l2_trades_per_game']:.2f}  offers/g {t['l2_offers_per_game']:.2f}  "
               f"accept {t['l2_offer_acceptance'] if t['l2_offer_acceptance'] is None else round(t['l2_offer_acceptance'], 3)}  "
               f"bot-bot/g {t['bot_bot_trades_per_game']:.2f}", flush=True)
-    for x, y in (("A", "B"), ("A", "C")):
+    for x, y in (("A", "B"), ("A", "C"), ("A", "G")):
         if x in res and y in res:
             d = summary[f"paired_{x}_minus_{y}"] = paired_comparison(res[x], res[y], slot=0)
             print(f"paired {x} - {y}: {d['mean_diff']:+.3f} [{d['ci95'][0]:+.3f}, {d['ci95'][1]:+.3f}]", flush=True)

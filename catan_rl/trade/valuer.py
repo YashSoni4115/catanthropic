@@ -25,8 +25,9 @@ HAND_TOTAL = [_IDX[f"p{i}_hand_total"] for i in range(4)]
 MARGIN = 0.01
 
 
-def candidates(hand: Sequence[int]) -> List[Tuple[R.Hand, R.Hand]]:
-    """(give, get) offers: 1:1, 2:1 (same or two different cards given) and 1:2 (same card asked)."""
+def candidates(hand: Sequence[int], ask_two: bool = False) -> List[Tuple[R.Hand, R.Hand]]:
+    """(give, get) offers: 1:1 and 2:1 (same or two different cards given); 1:2 (same card asked)
+    only with ``ask_two``: partners almost never hold two of it, so those offers fail."""
     e = [tuple(int(i == j) for i in range(5)) for j in range(5)]
     out = []
     for i in range(5):
@@ -36,7 +37,8 @@ def candidates(hand: Sequence[int]) -> List[Tuple[R.Hand, R.Hand]]:
             if j == i:
                 continue
             out.append((e[i], e[j]))
-            out.append((e[i], R.plus(e[j], e[j])))
+            if ask_two:
+                out.append((e[i], R.plus(e[j], e[j])))
             if hand[i] >= 2:
                 out.append((R.plus(e[i], e[i]), e[j]))
         for k in range(i + 1, 5):
@@ -58,9 +60,11 @@ class Valuer:
             v = self.net.v(self.net.pi.state(torch.from_numpy(Xn.astype(np.float32))))
         return v.squeeze(-1).numpy().astype(np.float64)
 
-    def scores(self, game, me, trades: Sequence[Tuple[R.Hand, R.Hand]], partners: Sequence) -> np.ndarray:
-        """[trade, partner] score for ``me`` giving trade[0] and getting trade[1] from that partner.
-        -inf where the partner cannot hold what it would give (public count too small)."""
+    def parts(self, game, me, trades: Sequence[Tuple[R.Hand, R.Hand]], partners: Sequence,
+              partner_view: bool = True) -> Tuple[np.ndarray, np.ndarray]:
+        """(dV_self, dV_partner), each [trade, partner], for ``me`` giving trade[0] and getting trade[1].
+        dV_self is -inf where the partner cannot hold what it would give (public count too small);
+        dV_partner is NaN when ``partner_view`` is False."""
         st = game.state
         colors = list(st.colors)
         T, P = len(trades), len(partners)
@@ -75,7 +79,7 @@ class Valuer:
                 x[HAND_TOTAL[0]] += sum(d)
                 x[HAND_TOTAL[k_p]] -= sum(d)
                 rows.append(x)
-        if self.lam:
+        if partner_view:
             for p in partners:  # the partner's view, hidden columns replaced by public estimates
                 xp = public_features(game, p)
                 xp[OWN_DEV] = R.dev_estimate(st, p, me)
@@ -91,16 +95,22 @@ class Valuer:
                     after[HAND_TOTAL[k_me]] -= sum(d)
                     rows += [before, after]
         v = self.values(np.stack(rows))
-        out = (v[1: 1 + P * T] - v[0]).reshape(P, T).T
-        if self.lam:
+        d_self = (v[1: 1 + P * T] - v[0]).reshape(P, T).T
+        d_part = np.full((T, P), np.nan)
+        if partner_view:
             pv = v[1 + P * T:].reshape(P, T, 2)
-            out = out - self.lam * (pv[:, :, 1] - pv[:, :, 0]).T
+            d_part = (pv[:, :, 1] - pv[:, :, 0]).T
         for j, p in enumerate(partners):
             n = R.card_count(st, p)
             for t, (_, get) in enumerate(trades):
                 if n < sum(get):
-                    out[t, j] = -np.inf
-        return out
+                    d_self[t, j] = -np.inf
+        return d_self, d_part
+
+    def scores(self, game, me, trades: Sequence[Tuple[R.Hand, R.Hand]], partners: Sequence) -> np.ndarray:
+        """[trade, partner] score dV_self - lam * dV_partner."""
+        d_self, d_part = self.parts(game, me, trades, partners, partner_view=bool(self.lam))
+        return d_self - self.lam * d_part if self.lam else d_self
 
     def score_one(self, game, me, partner, give, get) -> float:
         return float(self.scores(game, me, [(tuple(give), tuple(get))], [partner])[0, 0])
@@ -108,10 +118,14 @@ class Valuer:
 
 class ValueTrader:
     """L2 seat trader: up to ``max_offers`` offers per turn, ranked by its best partner's score;
-    accepts and confirms only above MARGIN and never with a near-winning partner."""
+    accepts and confirms only above MARGIN and never with a near-winning partner. ``fair``: offer only
+    1:1 and 2:1 deals the value head estimates the partner also gains from. ``fair=False`` is the
+    T1-evaluated greedy version (also asks 1 for 2), whose offers were 97% 1:2 and 98% refused."""
 
-    def __init__(self, color, net, lam: float = 1.0, margin: float = MARGIN, max_offers: int = 2):
+    def __init__(self, color, net, lam: float = 1.0, margin: float = MARGIN, max_offers: int = 2,
+                 fair: bool = True):
         self.color, self.valuer, self.margin, self.max_offers = color, Valuer(net, lam), margin, max_offers
+        self.fair = fair
 
     def _others(self, st):
         return [c for c in st.colors if c != self.color]
@@ -119,11 +133,15 @@ class ValueTrader:
     def proposals(self, env) -> List[Tuple[R.Hand, R.Hand]]:
         """Offers above the margin, best first (by the best partner's score); the driver skips tried ones."""
         g, st = env.game, env.game.state
-        trades = candidates(R.own_hand(st, self.color))
+        trades = candidates(R.own_hand(st, self.color), ask_two=not self.fair)
         if not trades:
             return []
         partners = self._others(st)
-        S = self.valuer.scores(g, self.color, trades, partners)
+        lam = self.valuer.lam
+        d_self, d_part = self.valuer.parts(g, self.color, trades, partners, partner_view=bool(lam) or self.fair)
+        S = d_self - lam * d_part if lam else d_self.copy()
+        if self.fair:
+            S[~(d_part > 0)] = -np.inf
         for j, p in enumerate(partners):
             if R.visible_vp(st, p) >= R.NEAR_WIN_VP:
                 for t, (give, get) in enumerate(trades):

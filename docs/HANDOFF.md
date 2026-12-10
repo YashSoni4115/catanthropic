@@ -109,6 +109,16 @@ Gates:
 - Secondary (reported, no gate): A - C, which says whether partner awareness matters.
 Runtime: under 1h for the eval; implementation is the bulk.
 
+## Spec T1b: fair offers (one-time tune of T1, 2026-12-09)
+Why: Yash saw L2 bots offering "1 for 2" that nobody takes. Measured (`catan_rl/trade/offer_stats.py`): 100% of L2's 44 offers in his web games and 97% in 40 simulated games were 1:2 asks, 2% accepted. Cause: proposals were ranked by L2's own gain plus the partner's loss, which favours lopsided asks.
+Change: `ppo_trade` now proposes only 1:1 and 2:1 deals that the value head estimates the partner also gains from (partner's public view, as before). Answering and confirming are unchanged. The evaluated T1 behaviour is kept as `ppo_trade_greedy`. On test seeds 300560-300569: 24.6 offers per game, 0% 1:2, 44-52% accepted (was 35.6, 97%, 2%).
+Run: `python -m catan_rl.trade.eval --seeds 17250-17499 --arms A,B,G --out runs/T1b_eval` (A fair, B no trading, G greedy; all vs 3 value_function+resp). Seeds 17250-17499 are T1's reserved one-time-tune rerun range, never used.
+Gates (A - B, paired, clustered):
+- PASS if the CI lower bound > 0 and >= 0.5 L2 trades per game. Action: ship fair offers in the web app (already wired).
+- NULL if the CI contains 0. Action: ship anyway for the user experience; record that fair offers add no proven strength.
+- FAIL if the CI upper bound < 0. Action: do not ship; report to Yash with A - G.
+Also report (no gate): A - G, offer acceptance rate, offers per game.
+
 ## Spec T0 (SUPERSEDED by T1): value-based player trading, no LLM yet (2026-12-03)
 Goal: L2 proposes, answers and executes player-to-player trades, with every decision made by L2's value head, and opponents that respond to trades on a marginal-value rule.
 Why now: Yash redefined the LLM stage (decisions.md 2026-12-03). The LLM only talks and listens; the game model decides. T0 checks whether value-based trading is worth anything before the talk layer (T1) is built on it.

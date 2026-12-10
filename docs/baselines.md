@@ -148,7 +148,7 @@ KL to BC: B2's argmax differs from BC's on 23.6% of its 5,335 decisions.
 - **C1 no-KL continuation from B7:** training `--seed 7`, giving games 8,000,000-8,999,999. Validation 13000-13249 (vs_vf, paired C1 vs B7) and 13000-13124 (vs_ab, vs_wr). Never used before.
 - **L1 alpha_beta league from B7:** training `--seed 7` too, reusing C1's game seeds so that C1 is the matched control. Validation 14000-14249 (vs_vf and vs_ab, paired L1 vs B7 and L1 vs C1) and 14000-14124 (vs_wr). Never used before.
 - **L2 alpha_beta league continuation from L1:** training `--seed 8`, giving games 9,000,000-9,999,999. Validation 15000-15249 (vs_ab and vs_vf, paired L2 vs L1) and 15000-15124 (vs_wr). Never used before.
-- **T0 value-based trading:** eval 17000-17249 (paired trade vs no-trade), reserve 17250-17499 (only for a rerun after a one-time tune); test-only 300500-300599. Never used before. T0 was superseded by T1 on 2026-12-09; T1 owns these ranges.
+- **T0 value-based trading:** eval 17000-17249 (paired trade vs no-trade), reserve 17250-17499 (only for a rerun after a one-time tune); test-only 300500-300599. Never used before. T0 was superseded by T1 on 2026-12-09; T1 owns these ranges. 17250-17499 is used by T1b (the one-time tune: fair offers).
 - **D0 dead-end road audit:** seeds 18000-18249 (L2, alpha_beta, value_function each vs 3 value_function). Never used before.
 - **Web UI tests (U0-U3):** test-only 300600-300699 (Playwright and test_web.py).
 - **E1 LLM SFT:** data generation 500000-503999; eval 16000-16099 (vs_vf, paired LLM vs L2) and 16000-16049 (vs_wr); test-only 300400-300499 (smoke used 300400-300411, 300450-300454, 300490). Never used before.

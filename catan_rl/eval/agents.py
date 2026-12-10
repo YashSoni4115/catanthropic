@@ -26,7 +26,10 @@ class AgentSpec:
 
 
 REGISTRY: Dict[str, AgentSpec] = {}
-TRADE_LAMBDA = {"ppo_trade": 1.0, "ppo_trade_half": 0.5, "ppo_trade_naive": 0.0}  # Spec T1 lambda per name
+TRADE_AGENTS = {  # Spec T1 name -> (lambda, fair proposals)
+    "ppo_trade": (1.0, True), "ppo_trade_half": (0.5, True), "ppo_trade_naive": (0.0, True),
+    "ppo_trade_greedy": (1.0, False),  # the T1 eval version (19887ad): proposals ignore whether the partner gains
+}
 
 
 def register(name: str, factory: Callable, peeking: bool = False, needs_belief: bool = False,
@@ -65,14 +68,14 @@ def get(name: str) -> AgentSpec:
         from catan_rl.trade.rules import RuleTrader
         register(name, base.factory, base.peeking, base.needs_belief, trader=RuleTrader)
     prefix = name.split(":", 1)[0]
-    if name not in REGISTRY and prefix in TRADE_LAMBDA:  # ppo_trade[_naive|_half]:<checkpoint>
-        path, lam = name[len(prefix) + 1:], TRADE_LAMBDA[prefix]
+    if name not in REGISTRY and prefix in TRADE_AGENTS:  # ppo_trade[_half|_naive|_greedy]:<checkpoint>
+        path, (lam, fair) = name[len(prefix) + 1:], TRADE_AGENTS[prefix]
         base = get(f"ppo:{path}")
 
-        def trader(c, path=path, lam=lam):
+        def trader(c, path=path, lam=lam, fair=fair):
             from catan_rl.rl.agent import load_net
             from catan_rl.trade.valuer import ValueTrader
-            return ValueTrader(c, load_net(path), lam)
+            return ValueTrader(c, load_net(path), lam, fair=fair)
         register(name, base.factory, base.peeking, base.needs_belief, trader=trader)
     if name not in REGISTRY and name.startswith("ppo:"):  # ppo:<checkpoint path>, argmax, non-peeking
         path = name[4:]
