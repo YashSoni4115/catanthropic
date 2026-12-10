@@ -100,6 +100,31 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
             store.save(s)
             return jsonify(s.payload())
 
+    @app.post("/api/games/<gid>/trade")
+    def trade(gid):
+        """Player trades: {kind: offer (give, get, to?) | accept | reject | confirm (partner) | cancel}."""
+        s = session_or_404(gid)
+        body = request.get_json(silent=True) or {}
+        kind = body.get("kind")
+        with s.lock:
+            if not _check_version(s, body):
+                return err(409, "stale version")
+            try:
+                if kind == "offer":
+                    s.offer_human(body.get("give"), body.get("get"), body.get("to"))
+                elif kind in ("accept", "reject"):
+                    s.respond_human(kind == "accept")
+                elif kind in ("confirm", "cancel"):
+                    s.confirm_human(body.get("partner") if kind == "confirm" else None)
+                else:
+                    return err(400, "kind must be offer, accept, reject, confirm or cancel")
+            except PermissionError as e:
+                return err(409, str(e))
+            except (ValueError, TypeError) as e:
+                return err(400, str(e))
+            store.save(s)
+            return jsonify(s.payload())
+
     @app.get("/")
     def _index():
         if not (dist / "index.html").exists():

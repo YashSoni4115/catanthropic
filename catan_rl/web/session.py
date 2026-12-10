@@ -1,13 +1,16 @@
 """One browser game: a human seat plus three AI seats, advanced one decision at a time.
 
-State is fully determined by (seed, seat assignment, list of applied action indices), so a
+State is fully determined by (seed, seat assignment, list of applied action entries), so a
 session is saved as a tiny JSON file and restored by replaying the actions (the engine's RNG
-streams are seeded; no agent is consulted during replay).
+streams are seeded; no agent is consulted during replay). An entry is an action index, or a
+player-trade step (engine domestic flow): ["offer", give5, get5, to|None], ["accept"], ["reject"],
+["confirm", color], ["cancel"].
 
 Information policy: ``payload()`` is the ONLY thing sent to the browser. It contains the
 human's per-viewer observation (env/observation.py), the public static board, the human's
-own legal actions (only when it is the human's turn) and a log built from the human's
-per-viewer events. Nothing about opponents' hands, dev identities, actual VP or deck order.
+own legal actions (only when it is the human's turn), the open trade offer and answers
+(public in Catan) and a log built from the human's per-viewer events. Nothing about
+opponents' hands, dev identities, actual VP, deck order or why a bot accepted.
 """
 from __future__ import annotations
 
@@ -15,15 +18,17 @@ import json
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from catanatron.game import Game
-from catanatron.models.enums import ActionType
+from catanatron.models.enums import Action, ActionPrompt, ActionType
 from catanatron.models.player import Color, Player, RandomPlayer
+from catanatron.state_functions import player_has_rolled
 
 from catan_rl.belief import events as ev
 from catan_rl.env.actions import COLORS, DOMESTIC, to_index
 from catan_rl.env.env import CatanEnv
+from catan_rl.trade import rules as TR
 from catan_rl.web.board import RES_NAME, describe_action, static_board
 
 _ckpt = Path(os.environ.get("CATAN_WEB_CHECKPOINT", "checkpoints/ppo_FINAL.pt"))
@@ -57,6 +62,28 @@ def _cards(d: Optional[Dict[str, int]]) -> str:
     return ", ".join(f"{n} {EV_RES.get(r, r.lower())}" for r, n in sorted(d.items()) if n)
 
 
+RES5 = ("wood", "brick", "sheep", "wheat", "ore")  # catanatron RESOURCES order
+TRADE_STEP = {"accept": ActionType.ACCEPT_TRADE, "reject": ActionType.REJECT_TRADE,
+              "confirm": ActionType.CONFIRM_TRADE, "cancel": ActionType.CANCEL_TRADE}
+
+
+def _res(vec) -> Dict[str, int]:
+    return {r: int(n) for r, n in zip(RES5, vec) if n}
+
+
+def _res_text(vec) -> str:
+    return " + ".join(f"{n} {r}" for r, n in _res(vec).items())
+
+
+def _vec(d) -> Tuple[int, ...]:
+    """Validate a browser {resource: count} dict."""
+    if not isinstance(d, dict) or any(k not in RES5 for k in d):
+        raise ValueError(f"resources must be among {RES5}")
+    if any(not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= 19 for n in d.values()):
+        raise ValueError("card counts must be integers 0-19")
+    return tuple(int(d.get(r, 0)) for r in RES5)
+
+
 class GameSession:
     def __init__(self, gid: str, seed: int, human_seat: int, opponents: List[str], actions=None):
         if not 0 <= human_seat <= 3:
@@ -70,7 +97,11 @@ class GameSession:
         others = [c for c in order if c != self.human]
         self.seat_kind = {c: k for c, k in zip(others, self.opponents)}
         self.seat_kind[self.human] = "human"
+        self._order = order
         self._agents: Dict[str, Any] = {}
+        self._traders: Dict[str, Any] = {}
+        self.trade: Optional[Dict[str, Any]] = None  # the open offer (public)
+        self._window: Dict[Tuple[int, str], Dict[str, Any]] = {}  # (turn, AI color) -> offers made, tried, closed
         self.env = CatanEnv(auto_forced=False, record_events=False)
         self.env.on_event = self._on_event
         self._pending: List[object] = []
@@ -101,25 +132,68 @@ class GameSession:
     def _current(self) -> str:
         return self.env.current_player().value
 
+    def _main_phase(self, c: str) -> bool:
+        """``c`` is on turn, has rolled and is free to build or trade."""
+        st = self.env.game.state
+        return (st.current_prompt == ActionPrompt.PLAY_TURN and not st.is_initial_build_phase
+                and not st.is_road_building and not st.is_resolving_trade and self._current() == c
+                and player_has_rolled(st, Color(c)))
+
     def awaiting(self) -> str:
         if self.env.done:
             return "over"
-        if self._current() == self.human and len(self.env.game.playable_actions) > 1:
+        st, cur = self.env.game.state, self._current()
+        if cur != self.human:
+            return "ai"
+        if st.current_prompt == ActionPrompt.DECIDE_TRADE and (
+                self.trade is None or self.trade["offerer"] == cur or self.trade["to"] not in (None, cur)):
+            return "ai"  # the engine asks the offerer about its own offer; offers to someone else: auto-reject
+        if len(self.env.game.playable_actions) > 1:
             return "human"
-        return "ai"  # an AI decision, or a forced (single-option) move of anyone
+        if self._main_phase(cur) and TR.card_count(st, Color(cur)) > 0:
+            return "human"  # only END_TURN is legal, but the human may still offer a trade
+        return "ai"  # a forced (single-option) move
 
     def _on_event(self, viewer, e) -> None:
         if viewer == self.human:
             self._pending.append(e)
 
-    def _apply(self, index: int) -> None:
-        g = self.env.game
+    def _action_for(self, entry):
+        if isinstance(entry, int):
+            return self.env._resolve(entry)
+        kind = entry[0]
+        if kind == "offer":
+            return Action(self.env.current_player(), ActionType.OFFER_TRADE, tuple(entry[1]) + tuple(entry[2]))
+        for a in self.env.game.playable_actions:
+            if a.action_type == TRADE_STEP.get(kind) and (kind != "confirm" or a.value[10].value == entry[1]):
+                return a
+        raise ValueError(f"illegal trade step {entry}")
+
+    def _apply(self, entry) -> None:
+        st = self.env.game.state
         actor = self._current()
+        key, main = (st.num_turns, actor), self._main_phase(actor)
+        action = self._action_for(entry)
         self._pending = []
-        self.env._apply(self.env._resolve(index))  # same path as CatanEnv.step, without auto-advance
-        self.actions.append(int(index))
-        rec = g.state.action_records[-1]
+        self.env._apply(action)  # same path as CatanEnv.step, without auto-advance
+        self.actions.append(int(entry) if isinstance(entry, int) else list(entry))
+        rec = st.action_records[-1]
+        t = rec.action.action_type
+        if t == ActionType.OFFER_TRADE:
+            give, get = tuple(entry[1]), tuple(entry[2])
+            w = self._window.setdefault(key, {"offers": 0, "tried": [], "closed": False})
+            w["offers"] += 1
+            w["tried"].append((give, get))
+            self.trade = {"offerer": actor, "give": give, "get": get, "to": entry[3] if len(entry) > 3 else None,
+                          "responses": {c: "pending" for c in self._order if c != actor}}
+        elif t in (ActionType.ACCEPT_TRADE, ActionType.REJECT_TRADE):
+            if self.trade and actor != self.trade["offerer"]:
+                self.trade["responses"][actor] = "accept" if t == ActionType.ACCEPT_TRADE else "reject"
+        elif main and t not in DOMESTIC:
+            self._window.setdefault(key, {"offers": 0, "tried": [], "closed": False})["closed"] = True
         self._log(actor, rec, self._pending)
+        if not st.is_resolving_trade:
+            self.trade = None
 
     def apply_human(self, index: int) -> None:
         if self.awaiting() != "human":
@@ -128,9 +202,82 @@ class GameSession:
             raise ValueError("illegal action")
         self._apply(index)
 
+    # ------------------------------------------------------------ player trades (human side)
+    def offer_human(self, give, get, to: Optional[str] = None) -> None:
+        if self.awaiting() != "human" or not self._main_phase(self.human):
+            raise PermissionError("you can offer a trade on your turn, after rolling")
+        g, r = _vec(give), _vec(get)
+        if not sum(g) or not sum(r):
+            raise ValueError("an offer must give and ask for at least one card")
+        if any(a and b for a, b in zip(g, r)):
+            raise ValueError("you cannot give and ask for the same resource")
+        if any(x > h for x, h in zip(g, TR.own_hand(self.env.game.state, Color(self.human)))):
+            raise ValueError("you don't have those cards")
+        if to is not None and (to not in self._order or to == self.human):
+            raise ValueError("unknown player")
+        self._apply(["offer", list(g), list(r), to])
+
+    def respond_human(self, accept: bool) -> None:
+        if self.awaiting() != "human" or self.env.game.state.current_prompt != ActionPrompt.DECIDE_TRADE:
+            raise PermissionError("no offer to answer")
+        if accept and not any(a.action_type == ActionType.ACCEPT_TRADE for a in self.env.game.playable_actions):
+            raise ValueError("you don't have the cards asked for")
+        self._apply(["accept" if accept else "reject"])
+
+    def confirm_human(self, partner: Optional[str]) -> None:
+        """Trade with ``partner`` (one of the players who accepted), or cancel with None."""
+        if self.awaiting() != "human" or self.env.game.state.current_prompt != ActionPrompt.DECIDE_ACCEPTEES:
+            raise PermissionError("no accepted offer to confirm")
+        if partner is None:
+            self._apply(["cancel"])
+            return
+        if partner not in [a.value[10].value for a in self.env.game.playable_actions
+                           if a.action_type == ActionType.CONFIRM_TRADE]:
+            raise ValueError("that player did not accept")
+        self._apply(["confirm", partner])
+
+    # ------------------------------------------------------------ AI side
+    def _trader(self, c: str):
+        if c not in self._traders:
+            if self.seat_kind[c] == "L2":
+                from catan_rl.rl.agent import load_net
+                from catan_rl.trade.valuer import ValueTrader
+                self._traders[c] = ValueTrader(Color(c), load_net(DEFAULT_CHECKPOINT))
+            else:
+                self._traders[c] = TR.RuleTrader(Color(c))
+        return self._traders[c]
+
+    def _step_trade(self) -> bool:
+        """One AI trade step (answer, confirm, or open an offer in its trade window). False if none."""
+        st, g = self.env.game.state, self.env.game
+        c = self._current()
+        if st.current_prompt == ActionPrompt.DECIDE_TRADE:
+            tr = self.trade
+            yes = (c not in (tr["offerer"], self.human) and tr["to"] in (None, c)
+                   and any(a.action_type == ActionType.ACCEPT_TRADE for a in g.playable_actions)
+                   and self._trader(c).respond(self.env, Color(tr["offerer"]), tr["give"], tr["get"]))
+            self._apply(["accept" if yes else "reject"])
+            return True
+        if st.current_prompt == ActionPrompt.DECIDE_ACCEPTEES:
+            options = [a.value[10] for a in g.playable_actions if a.action_type == ActionType.CONFIRM_TRADE]
+            p = self._trader(c).choose(self.env, options, self.trade["give"], self.trade["get"])
+            self._apply(["confirm", p.value] if p is not None else ["cancel"])
+            return True
+        if c != self.human and self._main_phase(c):
+            w = self._window.get((st.num_turns, c), {"offers": 0, "tried": [], "closed": False})
+            t = self._trader(c)
+            if not w["closed"] and w["offers"] < t.max_offers:
+                props = [p for p in t.proposals(self.env) if p not in w["tried"]]
+                if props:
+                    self._apply(["offer", list(props[0][0]), list(props[0][1]), None])
+                    return True
+        return False
+
     def step_ai(self) -> None:
         if self.awaiting() != "ai":
             raise PermissionError("no AI or forced move pending")
+        if self._step_trade():
+            return
         acts = self.env.game.playable_actions
         cur = self.env.current_player()
         if len(acts) == 1:
@@ -194,6 +341,21 @@ class GameSession:
             lines.append(f"{who} discarded 1 {RES_NAME[a.value]}")
         elif t == ActionType.END_TURN:
             lines.append(f"{who} ended the turn")
+        elif t == ActionType.OFFER_TRADE and self.trade:
+            to = f" to {self._name(self.trade['to'])}" if self.trade["to"] else ""
+            lines.append(f"{who} offered {_res_text(self.trade['give'])} for {_res_text(self.trade['get'])}{to}")
+        elif t == ActionType.ACCEPT_TRADE:
+            lines.append(f"  {who} accepted")
+        elif t == ActionType.REJECT_TRADE and not self.env.game.state.is_resolving_trade and self.trade:
+            lines.append("  No one accepted")
+        elif t == ActionType.CONFIRM_TRADE and self.trade:
+            partner = a.value[10].value
+            last["trade"] = {"offerer": actor, "partner": partner,
+                             "give": _res(self.trade["give"]), "get": _res(self.trade["get"])}
+            lines.append(f"{who} traded {_res_text(self.trade['give'])} for {_res_text(self.trade['get'])}"
+                         f" with {self._name(partner)}")
+        elif t == ActionType.CANCEL_TRADE:
+            lines.append(f"  {who} cancelled the offer")
         if t in (ActionType.ROLL, ActionType.BUILD_SETTLEMENT):
             gains: Dict[str, Dict[str, int]] = {}
             for e in events:
@@ -236,11 +398,21 @@ class GameSession:
                 row["actual_vp"] = p["actual_victory_points"]
             players.append(row)
         winner = self.env.winner
+        trade = None
+        if self.trade:
+            tr = self.trade
+            trade = {"offerer": tr["offerer"], "to": tr["to"], "give": _res(tr["give"]), "get": _res(tr["get"]),
+                     "responses": dict(tr["responses"]),
+                     "stage": "confirming" if st.current_prompt == ActionPrompt.DECIDE_ACCEPTEES else "responding"}
+            if aw == "human" and st.current_prompt == ActionPrompt.DECIDE_TRADE:
+                trade["can_accept"] = any(a.action_type == ActionType.ACCEPT_TRADE for a in self.env.game.playable_actions)
         return {
             "id": self.gid, "version": self.version, "human": self.human,
             "awaiting": aw, "current": obs["current_player"], "prompt": obs["prompt"],
             "turn": obs["turn"], "initial_phase": obs["is_initial_build_phase"],
             "done": self.env.done, "winner": None if winner is None else winner.value,
+            "trade": trade,
+            "can_offer": aw == "human" and self._main_phase(self.human),
             "board": self.board,
             "robber": self._tile_ids[obs["robber"]],
             "buildings": [{"node": n, "color": c, "kind": k.lower()} for n, c, k in obs["buildings"]],

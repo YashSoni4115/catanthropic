@@ -1,6 +1,7 @@
 import "./style.css";
 import { api, ApiError, type GameState, type Legal } from "./api";
 import { HoloScene, PLAYER_COLORS, type MarkerSpec } from "./scene";
+import { TradeUI, cardsText } from "./trade";
 
 const params = new URLSearchParams(location.search);
 const FAST = params.has("fast");
@@ -37,8 +38,10 @@ class App {
   scene: HoloScene;
   modalOpen: "setup" | "over" | null = null;
   setupDismissable = false;
+  trade: TradeUI;
 
   constructor() {
+    this.trade = new TradeUI({ send: (b) => this.tradeSend(b), pname: (c) => this.pname(c), busy: () => this.busy || this.modalOpen !== null });
     this.scene = new HoloScene($("stage"), {
       onPick: (key, x, y) => this.onPick(key, x, y),
       onHover: (label, x, y) => this.tooltip(label, x, y),
@@ -108,6 +111,16 @@ class App {
           for (const [r, n] of Object.entries(g))
             for (let i = 0; i < n; i++) this.flyCard(RES_ICON[r], null, this.playerAnchor(c, r), k++ * 70, `res-${r}`);
       }, FAST ? 0 : 650);
+    } else if (last.trade) {
+      const t = last.trade;
+      this.fxUntil = performance.now() + FX_STEAL;
+      let k = 0;
+      for (const [r, n] of Object.entries(t.give))
+        for (let i = 0; i < n; i++) this.flyCard(RES_ICON[r], this.playerAnchor(t.offerer, r), this.playerAnchor(t.partner, r), k++ * 90, `res-${r}`);
+      for (const [r, n] of Object.entries(t.get))
+        for (let i = 0; i < n; i++) this.flyCard(RES_ICON[r], this.playerAnchor(t.partner, r), this.playerAnchor(t.offerer, r), k++ * 90, `res-${r}`);
+      const mine = s.human === t.offerer || s.human === t.partner;
+      this.banner2(`${this.pname(t.offerer)} traded ${cardsText(t.give)} for ${cardsText(t.get)} with ${this.pname(t.partner)}`, mine ? "good" : "", FX_STEAL);
     } else if (last.steal) {
       const st = last.steal;
       this.fxUntil = performance.now() + FX_STEAL;
@@ -210,7 +223,8 @@ class App {
       while (this.aiLoop === token && this.state && this.state.awaiting === "ai") {
         const s0 = this.state;
         const forced = s0.current === s0.human;
-        await sleep(Math.max(forced ? FORCED_DELAY : AI_DELAY, this.fxUntil - performance.now()));
+        const pace = s0.trade ? (FAST ? 10 : 280) : forced ? FORCED_DELAY : AI_DELAY;
+        await sleep(Math.max(pace, this.fxUntil - performance.now()));
         if (this.aiLoop !== token || this.state !== s0) break;
         try {
           const s = await api.step(s0.id, s0.version);
@@ -329,6 +343,7 @@ class App {
     this.tooltip(null, 0, 0);
     this.scene.clearHover();
     if (!$("popover").hidden) { this.closePopover(); return; }
+    if (this.trade.building) { this.trade.close(); return; }
     if (this.modalOpen === "setup" && this.setupDismissable) { this.closeModal(); return; }
     if (this.filter !== "all") { this.filter = "all"; this.render(); }
   }
@@ -362,10 +377,12 @@ class App {
       case "dev": this.openPopover(btn, "Play a development card", this.legal("play_dev").map((a) => ({
         label: a.label, testid: `dev-${a.index}`, onSelect: () => void this.submit(a.index),
       })), btn); break;
-      case "trade": this.openPopover(btn, "Bank / port trade", this.legal("trade").map((a) => ({
-        label: `${a.target!.n} ${RES_ICON[a.target!.give!]} → 1 ${RES_ICON[a.target!.get!]}  (${a.label})`,
-        testid: `trade-${a.index}`, onSelect: () => void this.submit(a.index),
-      })), btn); break;
+      case "trade": this.openPopover(btn, "Trade", [
+        ...(this.state?.can_offer ? [{ label: "Offer to players…", testid: "trade-players", onSelect: () => this.trade.openBuilder() }] : []),
+        ...this.legal("trade").map((a) => ({
+          label: `Bank: ${a.target!.n} ${RES_ICON[a.target!.give!]} → 1 ${RES_ICON[a.target!.get!]}  (${a.label})`,
+          testid: `trade-${a.index}`, onSelect: () => void this.submit(a.index),
+        }))], btn); break;
     }
   }
 
@@ -379,7 +396,7 @@ class App {
       `<option value="${o}">${o === "L2" ? "L2 (our PPO agent)" : o}</option>`).join("")}</select></label>`;
     $("modal-root").innerHTML = `<div class="modal" data-testid="setup-modal"><div class="modal-box">
       <h1>CATANTHROPIC <span>holo table</span></h1>
-      <p>You vs three AIs. Player-to-player trading is not available; bank and port trades are.</p>
+      <p>You vs three AIs. Trade with the bank, your ports, or the players (Trade > Offer to players); the bots will offer you trades too.</p>
       <label>Your seat (turn order)<select id="seat" data-testid="seat"><option value="r" selected>Random</option>${[0, 1, 2, 3].map((s) => `<option value="${s}">${["1st", "2nd", "3rd", "4th"][s]}</option>`).join("")}</select></label>
       ${[0, 1, 2].map(sel).join("")}
       <div class="modal-actions">${this.setupDismissable ? `<button data-modal="cancel" class="ghost">Cancel</button>` : ""}
@@ -436,6 +453,20 @@ class App {
     }
   }
 
+  async tradeSend(body: Record<string, unknown>) {
+    if (!this.state || this.busy) return;
+    this.busy = true;
+    this.render();
+    try {
+      const s = await api.trade(this.state.id, this.state.version, body);
+      this.busy = false;
+      this.setState(s);
+    } catch (e) {
+      this.busy = false;
+      await this.recover(e);
+    }
+  }
+
   toastTimer = 0;
   toast(msg: string) {
     const t = $("toast");
@@ -459,6 +490,8 @@ class App {
     if (s.done) return s.winner ? `Game over: ${this.pname(s.winner)} won` : "Game over";
     if (s.awaiting !== "human") return s.current === s.human ? "Auto-move..." : `${this.pname(s.current)} is moving...`;
     if (this.busy) return "Sending...";
+    if (s.trade) return s.trade.offerer !== s.human ? `${this.pname(s.trade.offerer)} offers you a trade`
+      : "Pick who to trade with, or cancel";
     switch (s.prompt) {
       case "BUILD_INITIAL_SETTLEMENT": return "Your turn: place a settlement";
       case "BUILD_INITIAL_ROAD": return "Your turn: place a road next to it";
@@ -475,7 +508,7 @@ class App {
     document.body.classList.toggle("busy", this.busy);
     this.scene.enabled = can;
     this.scene.setMarkers(this.markerSpecs());
-    if (!s) { $("turn-banner").textContent = "No game"; $("actionbar").innerHTML = ""; $("panel").innerHTML = ""; return; }
+    if (!s) { $("turn-banner").textContent = "No game"; $("actionbar").innerHTML = ""; $("panel").innerHTML = ""; this.trade.render(null); return; }
     const cur = PLAYER_COLORS[s.current] || "#fff";
     $("turn-banner").innerHTML = `<span class="dot" style="background:${cur};box-shadow:0 0 10px ${cur}"></span>${esc(this.banner())}`;
     $("dice").innerHTML = this.lastDice ? this.lastDice.map((d) => `<span class="die">${d}</span>`).join("") + `<span class="sum">${this.lastDice[0] + this.lastDice[1]}</span>` : "";
@@ -495,7 +528,7 @@ class App {
         + b("build", `⬡ Build${f} ▾`, ["road", "settlement", "city"].some((g) => this.legal(g).length > 0), `aria-haspopup="menu" aria-expanded="false"`)
         + b("buy", "✦ Buy dev", this.legal("buy_dev").length > 0)
         + b("dev", "◈ Play dev ▾", this.legal("play_dev").length > 0, `aria-haspopup="menu" aria-expanded="false"`)
-        + b("trade", "⇄ Trade ▾", this.legal("trade").length > 0, `aria-haspopup="menu" aria-expanded="false"`)
+        + b("trade", "⇄ Trade ▾", this.legal("trade").length > 0 || s.can_offer, `aria-haspopup="menu" aria-expanded="false"`)
         + b("end", "⏭ End turn", this.legal("end").length > 0);
     }
     bar += `<span class="spacer"></span><button data-act="new" data-testid="btn-new" class="ghost" ${this.busy ? "disabled" : ""}>New game</button>`;
@@ -521,6 +554,7 @@ class App {
       <section class="logsec"><h2>Log</h2><ol class="log" data-testid="log">${log}</ol></section>`;
     const lg = $("panel").querySelector(".log");
     if (lg) lg.scrollTop = lg.scrollHeight;
+    this.trade.render(this.modalOpen ? null : s);
   }
 }
 

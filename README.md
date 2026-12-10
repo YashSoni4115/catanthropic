@@ -29,11 +29,12 @@ Pick your seat (turn order) and three opponents from L2, value_function, alpha_b
 ### Controls
 
 - **Board**: left-drag to orbit, wheel/pinch to zoom (limited). Only legal spots are shown; they glow on hover and act on click. The camera drifts slowly when idle and stops as soon as you touch it.
-- **Action bar**: Roll, Build (filter the board to road/settlement/city spots), Buy dev, Play dev (knight, road building, year of plenty, monopoly), Trade (bank 4:1 and your ports 3:1/2:1), End turn. On a 7 you discard one card at a time from the bar; the robber is moved by clicking a glowing tile and, if needed, choosing whom to steal from.
+- **Action bar**: Roll, Build (filter the board to road/settlement/city spots), Buy dev, Play dev (knight, road building, year of plenty, monopoly), Trade (offer to players, bank 4:1 and your ports 3:1/2:1), End turn. On a 7 you discard one card at a time from the bar; the robber is moved by clicking a glowing tile and, if needed, choosing whom to steal from.
+- **Player trades**: after rolling, Trade > Offer to players opens a builder (what you give, what you want, everyone or one player). Each player's answer shows up live; pick who to trade with or cancel. Bots also offer you trades: Accept or Decline (it declines by itself after 15 s). L2 bots judge a trade by their value head (does it help me, and does it help that player more?); the other bots use a simple need rule. Nobody trades with a player at 8+ points if the trade could finish a build for them.
 - **Esc** closes any menu, dialog or tooltip and clears the build filter. Clicking outside a menu closes it.
 - **Side panel**: your hand and dev cards, every player's public VP and card counts, the bank, and the game log.
 
-Not implemented: **player-to-player trading** (the agents were trained without it; bank and port trades work). No accounts, no human-vs-human.
+Not implemented: accounts, human-vs-human.
 
 ## Docker
 

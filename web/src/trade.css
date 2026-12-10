@@ -1,0 +1,26 @@
+/* Player trading (Spec T1). Kept out of style.css on purpose. */
+#trade-root { position: fixed; left: calc((100vw - 340px) / 2); bottom: 84px; transform: translateX(-50%); z-index: 45; }
+#trade-root:empty { display: none; }
+.trade-box { width: min(620px, 94vw); padding: 14px 16px; background: rgba(6, 14, 28, 0.96); border: 1px solid var(--cyan);
+  border-radius: 10px; box-shadow: 0 0 32px rgba(37, 230, 255, 0.3); display: flex; flex-direction: column; gap: 10px;
+  animation: tradeIn .22s cubic-bezier(.2, 1.4, .4, 1); }
+.trade-box.incoming { border-color: #ffd84d; box-shadow: 0 0 36px rgba(255, 216, 77, 0.35); }
+.trade-box.steady { animation: none; }
+.trade-box h3 { margin: 0; font-size: 16px; letter-spacing: .04em; }
+.trade-row { display: flex; align-items: center; gap: 6px; }
+.trade-row .lbl { width: 56px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .12em; }
+.tchip { display: flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; }
+.tchip span { min-width: 38px; text-align: center; font-size: 18px; }
+.tchip b { margin-left: 3px; font-size: 15px; }
+.tchip button { width: 24px; height: 26px; padding: 0; line-height: 1; }
+.tchip.res-wood { border-color: #3dffa2; } .tchip.res-brick { border-color: #ff5a4a; } .tchip.res-sheep { border-color: #a6ff6b; }
+.tchip.res-wheat { border-color: #ffd84d; } .tchip.res-ore { border-color: #9fd8ff; }
+.trade-to select { margin-left: 6px; }
+.trade-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; align-items: center; }
+.resps { list-style: none; margin: 0; padding: 0; display: flex; gap: 14px; flex-wrap: wrap; }
+.resp.accept { color: #3dffa2; } .resp.reject { color: #ff6b7a; } .resp.pending { color: var(--muted); }
+.deal { display: flex; gap: 22px; font-size: 18px; } .deal b { font-size: 22px; }
+.countdown { height: 4px; background: rgba(255, 255, 255, .1); border-radius: 2px; overflow: hidden; }
+.countdown i { display: block; height: 100%; background: #ffd84d; transform-origin: left; animation: countdown linear forwards; }
+@keyframes countdown { from { transform: scaleX(1) } to { transform: scaleX(0) } }
+@keyframes tradeIn { from { opacity: 0; transform: translateY(16px) scale(.96) } }

@@ -12,13 +12,20 @@ export interface PlayerRow {
   hand?: Record<string, number>; dev_hand?: Record<string, number>; actual_vp?: number;
 }
 export interface LogLine { n: number; color: string; text: string }
+export interface TradeOffer {
+  offerer: string; to: string | null; give: Record<string, number>; get: Record<string, number>;
+  responses: Record<string, "pending" | "accept" | "reject">; stage: "responding" | "confirming"; can_accept?: boolean;
+}
+export interface TradeDone { offerer: string; partner: string; give: Record<string, number>; get: Record<string, number> }
 export interface GameState {
   id: string; version: number; human: string; awaiting: "human" | "ai" | "over";
   current: string; prompt: string; turn: number; initial_phase: boolean; done: boolean; winner: string | null;
+  trade: TradeOffer | null; can_offer: boolean;
   board: Board; robber: number; buildings: { node: number; color: string; kind: string }[];
   roads: { edge: string; color: string }[]; bank: Record<string, number>; dev_deck: number;
   players: PlayerRow[]; legal: Legal[]; last: { color: string; type: string; dice?: number[]; target?: number | string;
-    gains?: Record<string, Record<string, number>>; steal?: { thief: string; victim: string; card: string | null } } | null;
+    gains?: Record<string, Record<string, number>>; steal?: { thief: string; victim: string; card: string | null };
+    trade?: TradeDone } | null;
   log: LogLine[]; vp_to_win: number;
 }
 
@@ -44,4 +51,6 @@ export const api = {
   get: (id: string) => call<GameState>("GET", `/api/games/${id}`),
   act: (id: string, version: number, index: number) => call<GameState>("POST", `/api/games/${id}/action`, { version, index }),
   step: (id: string, version: number) => call<GameState>("POST", `/api/games/${id}/step`, { version, n: 1 }),
+  trade: (id: string, version: number, body: Record<string, unknown>) =>
+    call<GameState>("POST", `/api/games/${id}/trade`, { version, ...body }),
 };

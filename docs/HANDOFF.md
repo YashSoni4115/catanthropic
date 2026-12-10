@@ -20,10 +20,96 @@ Gate-based: every experiment has a pre-written pass/fail threshold and a stated 
 - See `docs/baselines.md` for all gate numbers with CIs, seeds, checkpoint hashes.
 
 ## Immediate next step
-PROJECT CLOSED 2026-12-09 (Yash's decision). Final agent: L2 = `checkpoints/ppo_FINAL.pt` (copy of `runs/rl/L2_ab/final.pt`), file sha256 `f9ad1d597558f470260090afb980bba60338ffd15e02d9c35666175ea7b75716`. Fresh-seed results: 0.533 vs 3 alpha_beta, 0.597 vs 3 value_function, 0.998 vs 3 weighted_random (seeds 15000+, see baselines.md).
-Deferred, not started: Spec T0 (value-based trading; no code exists) and T1 (LLM talk/listen layer). E1 (LLM choosing moves) FAILED and is not being pursued. To resume, start from Spec T0 below; its seed ranges are still reserved and unused.
+RL work CLOSED 2026-12-09 (Yash's decision). Final agent: L2 = `checkpoints/ppo_FINAL.pt` (copy of `runs/rl/L2_ab/final.pt`), file sha256 `f9ad1d597558f470260090afb980bba60338ffd15e02d9c35666175ea7b75716`. Fresh-seed results: 0.533 vs 3 alpha_beta, 0.597 vs 3 value_function, 0.998 vs 3 weighted_random (seeds 15000+, see baselines.md).
+Since then (2026-12-09): D0 dead-end road audit REAL (L2 6.9% dead roads vs 1.1% alpha_beta; a fix needs its own spec). T1 player trading built and PASS (L2 +0.059 [+0.033, +0.086] with trading vs without, against trading bots); trading is live in the web app. E1 (LLM choosing moves) FAILED and is not being pursued. The LLM talk/listen layer (old T1 idea, decisions.md 2026-12-03) would now sit on top of `catan_rl/trade`.
+Open decisions for Yash: fix the dead-road habit (reward or action-mask spec); whether L2 bots in the web app should make fewer offers (they make about 2 per turn, 97% declined).
 
-## Spec T0 (DEFERRED): value-based player trading, no LLM yet (2026-12-03)
+## Spec U0: playable, deployable web app vs L2 (2026-12-09, Yash's request)
+Goal: Yash (or anyone) plays Catan in a browser against L2 and the engine bots. One command runs it locally; one Docker command runs it anywhere.
+Scope:
+- Backend: new package `catan_rl/web/` (Flask, already installed). It wraps the catanatron engine (fork unchanged) and the existing agents (`ppo:checkpoints/ppo_FINAL.pt`, value_function, alpha_beta, weighted_random). JSON API: new game (choose 3 opponents and your seat; random seed), get state, legal actions, apply action, then AI turns step by step so the UI can animate them.
+- Frontend: new `web/` (Vite + TypeScript + Three.js). Built assets are served by Flask, so there is one process to run.
+- Out of scope: player-to-player trading (T0 not built; maritime/bank trades are in), accounts, multiplayer between humans, hosting on a public URL.
+Look: futuristic hologram table, Black-Panther-lab mood: black room, glowing cyan and violet neon edges, translucent holographic hexes floating over a dark glass table, faint scanlines and flicker. Each resource is a small hologram on its hex: ore = wireframe mountain peaks, brick = red canyon valleys, wood = spire forest, wheat = rippling field, sheep = rolling hills, desert = dunes. Number tokens float above hexes (6 and 8 glow red). Player pieces are solid neon in player colours. Original assets only; nothing copied from Marvel or other games. Keep the UI chrome minimal: one side panel (hand, dev cards, VP, log), one action bar.
+Interaction requirements:
+- Only legal moves are clickable; legal spots glow on hover.
+- Every menu, popover and tooltip closes on click outside and on Esc. No stuck hover, highlight or selection after an action. No double-submit on double click. Controls are disabled while the AI is moving and re-enabled after.
+- All phases work: initial placement, roll, build road/settlement/city, buy and play dev cards (knight, road building, year of plenty, monopoly), robber move and steal, discard on 7, bank and port trades, game over with a "new game" button.
+- Refreshing the page resumes the game. Window resize keeps the board fitted.
+No information leaks: the API sends only the human seat's per-viewer observation (opponents' hand and dev-card counts, never identities). A test must check this.
+Deploy:
+- `scripts/play.sh`: one command builds the frontend if needed, starts the server and opens the browser.
+- `Dockerfile` + `docker-compose.yml`: installs the engine fork pinned to commit `4732786` and mounts `checkpoints/` at runtime (weights are git-ignored).
+- Root `README.md`: what it is, how to play, how to run with Docker, results table, GPL-3.0, credit to catanatron.
+Tests: backend API tests (new game, legal actions, apply, full game to the end with a scripted human, leak test) on test seeds 300600-300699; frontend Playwright tests for the click-outside/Esc/double-click/disabled-while-AI cases. The existing suite must stay green.
+UI games are not evals: their seeds are random and never recorded as results.
+
+## Spec U1: hologram table polish (2026-12-09, Yash's feedback on U0)
+UI-only changes. No backend, engine, agent or API changes.
+1. Brightness down: overall exposure, bloom strength and emissive intensity lower. Keep the neon look, but it should feel like a dim lab, not a glow bath. Hexes, pieces and text stay readable.
+2. Number tokens are the priority: sharp and high-contrast at any zoom. Use crisp text (SDF/MSDF text or a high-resolution canvas texture with mipmaps and anisotropy, not a blurry sprite), a solid dark disc behind the number, a thin bright rim, no bloom on the digits. Keep 6/8 red. Show probability pips under the number. Tokens always face the camera and are never hidden by terrain.
+3. More hex detail, more geometry: each terrain gets a proper displaced mesh with enough triangles to sell the shape.
+   - Brick: a real clay valley/canyon: steep terraced red walls, a narrow floor, layered strata lines. Not a shallow dip.
+   - Ore: jagged peaks with ridges and a few crystal facets.
+   - Wood: dense varied trees (not identical spires).
+   - Wheat: rows of field with ripple.
+   - Sheep: rolling hills with a few tiny sheep shapes.
+   - Desert: dunes with ripple lines.
+   Keep the hologram treatment (translucent, edge glow, scanlines) on top of the detail.
+4. Free 3D assets are allowed. Licence rule: CC0 preferred (e.g. Kenney, Quaternius, Poly Haven). CC-BY only with an entry in a new `web/ASSETS.md` credits file listing source URL, author and licence. No NC, ND or unclear licences, and nothing ripped from games or films. Keep total added assets small (target under 10 MB) so the app loads fast. Procedural is fine where it looks better.
+5. Performance: keep 60 fps on the M4 MacBook Air at default zoom; use instancing for repeated meshes (trees, sheep, wheat).
+6. Don't regress U0: all Playwright interaction tests still pass; update screenshots.
+Done when: tests pass, screenshots in /tmp show the changes, Yash approves the look.
+
+## Spec U2: real 3D models, boat ports, fix 2 failing UI tests (2026-12-09)
+1. Fix first (code): Playwright "game over screen with New game" (app stays on the old game id after New game) and "a scripted human plays through the real UI" (never rolls). Find the root cause (frontend `main.ts` and/or backend `catan_rl/web/`), fix it, and add a regression check. Backend changes must keep the API leak test and all Python tests green.
+2. Real 3D models replace the procedural terrain props: trees, rocks/mountains, clay/brick canyon pieces, wheat, sheep, desert, plus boats. Licence: CC0 only, from reputable packs (Kenney, Quaternius, Poly Haven or similar). Record each model in `web/ASSETS.md` (file, source URL, author, licence). Total added under 15 MB; use glTF/GLB, compressed if possible.
+3. Keep the hologram look: models get the shared hologram shader (translucent, edge glow, scanlines), tinted per resource. Brick stays a deep clay valley; ore stays tall peaks.
+4. Ports become actual boats on the water beside their port edge, each with a floating hologram above it showing the trade (resource icon and "2:1", or "3:1" for generic). The hologram faces the camera and stays readable.
+5. Keep U1's sharp numbers and dimmer brightness. Keep 60 fps on the M4 Air (instancing, a sensible triangle budget).
+Done when: all Playwright tests pass (including the 2 fixed), all Python tests pass, fresh screenshots in /tmp/catan_u2_*.png, ASSETS.md complete, Yash approves the look.
+
+## Spec D0: DONE, REAL, 2026-12-09 (see baselines.md)
+L2 dead-road share 0.069 [0.059, 0.080] vs alpha_beta 0.011 [0.008, 0.013], value_function 0.009; paired L2 − alpha_beta +0.059 [+0.048, +0.070]. A fix needs its own spec (reward or action mask). The "blocks" column of this run is invalid (bug, fixed afterwards, not gated).
+
+### Original spec D0: dead-end road measurement (2026-12-09)
+Question: does L2 build useless roads more often than the scripted bots? Observation from Yash, web games: 5 of 55 post-setup L2 roads (9%) reached no open settlement spot within one step of either end and did not take longest road (2 games, anecdotal).
+Scope: measurement only, `catan_rl/eval/road_audit.py` plus a test. No agent, env or engine change.
+Definition (fixed before the run): a post-setup road is DEAD if, right after it is placed, no node within distance 1 of either endpoint is a legal settlement spot (unoccupied, distance rule satisfied), it did not raise the builder's longest-road length to a value that takes or keeps the longest-road card, and it does not touch a port node the builder lacks. Also log: hand at build time (spare wood and brick with nothing else affordable), and whether the edge blocked an opponent's shortest path to an open spot (reported, not used in the gate).
+Run: 4 seats of the same agent kind are NOT used; each agent plays seat x 4 rotations vs 3 value_function, seeds 18000-18249: L2, alpha_beta, value_function. Report dead roads per game and dead/total roads with seed-clustered bootstrap CIs, and paired L2 - alpha_beta.
+Gates:
+- REAL if L2 dead share CI lower bound > alpha_beta's upper bound. Action: note it as an L2 weakness; a future fix is a reward or action-mask experiment (needs its own spec).
+- NORMAL if the CIs overlap. Action: it is bot-typical; no follow-up.
+Runtime: about 10-15 min with 8 workers.
+
+## Spec T1: eval DONE, PASS, 2026-12-09 (see baselines.md); web UI trading built
+Paired A − B +0.059 [+0.033, +0.086], 2.33 L2 trades per game; A − C +0.017 [−0.009, +0.043] (partner awareness not shown to matter). Action per gate: trading is on in the web app (human offers via Trade > Offer to players; bots offer to you with Accept/Decline, auto-decline after 15 s). Open: L2 offers are greedy (3% accepted, about 2 per turn), which may feel spammy in the UI.
+
+### Original spec T1: player trading for L2, opponent-aware, playable in the web UI (2026-12-09, supersedes T0)
+Goal: trading back in the game. L2 proposes trades and answers offers, judging both whether IT needs the trade and whether giving it to THAT player is a good idea. Bots and the human can trade with each other in the web app.
+Execution: the engine's own domestic flow, unpatched (OFFER_TRADE -> ACCEPT/REJECT -> CONFIRM/CANCEL), as in T0. If the engine path is broken, stop and report; do not patch the fork.
+Valuer (L2): score(trade, partner) = dV_self - lambda * dV_partner.
+- dV_self = V(own view after) - V(own view before), using L2's value head on the per-viewer observation with only own hand and public counts changed.
+- dV_partner = the same value head evaluated from the partner's seat on a PUBLIC-ONLY view: the partner's known card count, visible VP, buildings, production, dev count; their hand composition is NOT known, so their hand is filled from the public-information estimate (counts only, resource mix from the belief tracker's public estimate, never true identities). This is "should I help this player": a leader near 10 VP gets a large dV_partner and is refused.
+- Hard rule: never trade with a player at >= 8 visible VP if the trade can complete a build for them (any build affordable after the trade, using the public estimate).
+- lambda = 1.0 by default (zero-sum against one opponent); tune once on test seeds only, in {0.5, 1.0}.
+Proposer: after the roll, before the first build, at most 2 offers per turn. Directed 1:1 and 2:1 offers to a named player, candidates generated from own surplus and need, ranked by score; offer only if score > margin (0.01). Open offers ("I give X") go to all; each responder may accept; L2 confirms the accepting partner with the best score.
+Responder: L2 accepts iff score > margin. Scripted bots get `+resp` (T0's marginal-value rule, plus the same >= 8 VP refusal). Bots that use `+resp` also PROPOSE with the same rule (at most 1 offer per turn), so offers flow in both directions.
+Web UI: the human can (a) make offers (give/get pickers, to one player or all), see accept/reject per player and confirm one; (b) receive bot offers in a popup with Accept / Decline, timing out to Decline. Trade log lines and a card-swap animation in the U3 style. Bots playing the human use the same valuer (L2) or `+resp` rule. The human's choices are never visible to bots beyond what the engine makes public.
+Out of scope: retraining L2, LLM text, lying or bluffing.
+Tests: resource conservation; no trading cards you don't hold; valuer leak test (dV_self and dV_partner unchanged when opponents' hidden hands are redealt with the same counts); PYTHONHASHSEED determinism; trade off means identical behaviour to today; web API leak test extended to trade payloads; Playwright: human offer accepted and declined, bot offer accepted and declined.
+Seeds: eval 17000-17249 (T0's reserved, never-used range, now owned by T1); rerun 17250-17499; tests 300500-300599.
+Eval (seed x 4 rotations, paired, clustered CI), all vs 3 `value_function+resp`:
+- arm A `ppo_trade:L2` (opponent-aware, lambda tuned), arm B `ppo:L2` (no trading; bots still trade among themselves), arm C `ppo_trade_naive:L2` (lambda = 0, dV_self only).
+Gates:
+- PASS if A - B CI lower bound > 0 AND >= 0.5 executed L2 trades per game. Action: ship trading on in the web app by default.
+- NULL if A - B CI contains 0 (trades >= 0.5/game). Action: ship trading in the web app anyway (it is a product feature), document that it adds no strength.
+- FAIL if A - B CI upper bound < 0. Action: L2 is being exploited; raise margin or lambda, do not ship L2 trading until fixed.
+- INVALID if < 0.5 trades/game. Action: tune once on test seeds, rerun on 17250-17499.
+- Secondary (reported, no gate): A - C, which says whether partner awareness matters.
+Runtime: under 1h for the eval; implementation is the bulk.
+
+## Spec T0 (SUPERSEDED by T1): value-based player trading, no LLM yet (2026-12-03)
 Goal: L2 proposes, answers and executes player-to-player trades, with every decision made by L2's value head, and opponents that respond to trades on a marginal-value rule.
 Why now: Yash redefined the LLM stage (decisions.md 2026-12-03). The LLM only talks and listens; the game model decides. T0 checks whether value-based trading is worth anything before the talk layer (T1) is built on it.
 Trade execution (the "best solution"): use the engine's own domestic trade flow, unpatched. The fork's `apply_action` already implements OFFER_TRADE -> ACCEPT_TRADE/REJECT_TRADE -> CONFIRM_TRADE/CANCEL_TRADE; our env just filters it out. A trade happens only when the proposer offers, a responder accepts, and the proposer confirms with that responder. This is the structured form of "two people say yes". Later the LLM layer maps chat to exactly these actions. No fork change. If the engine path proves broken, stop and report to pm; do not patch the fork.

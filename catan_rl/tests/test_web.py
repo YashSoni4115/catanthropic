@@ -41,13 +41,21 @@ def new(client, seed=300600, seat=0, opp=OPP):
     return r.get_json()
 
 
+def human_move(client, p, rng):
+    """One scripted human decision. Trade prompts (empty legal list) are declined / cancelled."""
+    if not p["legal"]:
+        kind = "reject" if p["trade"]["stage"] == "responding" else "cancel"
+        return client.post(f"/api/games/{p['id']}/trade", json={"version": p["version"], "kind": kind})
+    a = scripted(p["legal"], rng)
+    return client.post(f"/api/games/{p['id']}/action", json={"version": p["version"], "index": a["index"]})
+
+
 def advance(client, p, rng, until_version=None):
     while not p["done"] and (until_version is None or p["version"] < until_version):
         if p["awaiting"] == "ai":
             r = client.post(f"/api/games/{p['id']}/step", json={"version": p["version"]})
         else:
-            a = scripted(p["legal"], rng)
-            r = client.post(f"/api/games/{p['id']}/action", json={"version": p["version"], "index": a["index"]})
+            r = human_move(client, p, rng)
         assert r.status_code == 200, r.get_json()
         p = r.get_json()
     return p
@@ -135,8 +143,7 @@ def test_all_phases_reachable(client):
                 continue
             seen.update(a["group"] for a in p["legal"])
             seen.add(p["prompt"])
-            a = scripted(p["legal"], rng)
-            p = client.post(f"/api/games/{p['id']}/action", json={"version": p["version"], "index": a["index"]}).get_json()
+            p = human_move(client, p, rng).get_json()
     need = {"BUILD_INITIAL_SETTLEMENT", "BUILD_INITIAL_ROAD", "PLAY_TURN", "MOVE_ROBBER",
             "roll", "road", "settlement", "city", "buy_dev", "play_dev", "robber", "trade", "end"}
     assert need <= seen, need - seen
@@ -148,6 +155,101 @@ def test_resume_after_restart(tmp_path):
     b = create_app(tmp_path / "s", tmp_path / "d").test_client()  # fresh process state, same store
     q = b.get(f"/api/games/{p['id']}").get_json()
     assert json.dumps(q, sort_keys=True) == json.dumps(p, sort_keys=True)
+
+
+# ---------------------------------------------------------------- player trades (Spec T1)
+RES5 = ("wood", "brick", "sheep", "wheat", "ore")
+
+
+def hoard(client, p, rng, stop):
+    """Scripted human that never builds after setup (so it holds cards), until ``stop(p)``."""
+    while not p["done"] and not stop(p):
+        if p["awaiting"] == "ai":
+            p = client.post(f"/api/games/{p['id']}/step", json={"version": p["version"]}).get_json()
+        elif p["initial_phase"] or not p["legal"]:
+            p = human_move(client, p, rng).get_json()
+        else:
+            g = next(x for x in ("discard", "robber", "roll", "end") if any(a["group"] == x for a in p["legal"]))
+            a = rng.choice([a for a in p["legal"] if a["group"] == g])
+            p = client.post(f"/api/games/{p['id']}/action", json={"version": p["version"], "index": a["index"]}).get_json()
+    return p
+
+
+def trade(client, p, **body):
+    return client.post(f"/api/games/{p['id']}/trade", json={"version": p["version"], **body})
+
+
+def settle(client, p):
+    """Step the AIs until the human must act again."""
+    while p["awaiting"] == "ai":
+        p = client.post(f"/api/games/{p['id']}/step", json={"version": p["version"]}).get_json()
+    return p
+
+
+def test_human_offers_validated_answered_and_confirmed(client):
+    rng = random.Random(300612)
+    p = hoard(client, new(client, 300612, 0, OPP), rng,
+              lambda q: q["can_offer"] and sum(q["players"][0]["hand"].values()) >= 6 if q["awaiting"] == "human" else False)
+    me = next(x for x in p["players"] if x["is_human"])
+    have = [r for r in RES5 if me["hand"][r]]
+    lack = [r for r in RES5 if r not in have] or [r for r in RES5 if r != have[0]]
+    assert trade(client, p, kind="offer", give={have[0]: 99}, get={lack[0]: 1}).status_code == 400
+    assert trade(client, p, kind="offer", give={have[0]: 1}, get={have[0]: 1}).status_code == 400
+    assert trade(client, p, kind="offer", give={have[0]: 1}, get={}).status_code == 400
+    assert trade(client, p, kind="offer", give={"gold": 1}, get={lack[0]: 1}).status_code == 400
+    assert trade(client, p, kind="offer", give={have[0]: 1}, get={lack[0]: 1}, to=p["human"]).status_code == 400
+    assert trade(client, p, kind="accept").status_code == 409
+    assert client.post(f"/api/games/{p['id']}/trade", json={"version": p["version"] - 1, "kind": "cancel"}).status_code == 409
+    target = next(c for c in p["players"] if not c["is_human"])["color"]
+    q = trade(client, p, kind="offer", give={have[0]: 1}, get={lack[0]: 1}, to=target).get_json()
+    assert q["trade"]["offerer"] == p["human"] and q["trade"]["to"] == target and q["awaiting"] == "ai"
+    q = settle(client, q)
+    said_yes = [c["color"] for c in q["log"][-4:] if c["text"].strip().endswith(" accepted")
+                and not c["text"].strip().startswith("No one")]
+    assert all(c == target for c in said_yes), "only the addressed player may accept"
+    if q["trade"]:
+        assert {c for c, v in q["trade"]["responses"].items() if v == "accept"} == {target}
+        q = trade(client, q, kind="cancel").get_json()
+        assert q["trade"] is None and q["can_offer"] and "cancelled" in q["log"][-1]["text"]
+    # open offers, more generous each time, until someone accepts; then confirm
+    done = False
+    for k, (r_give, r_get) in enumerate([(g, x) for g in have for x in RES5 if x != g]):
+        n = min(me["hand"][r_give], 1 + k % 3)
+        q = settle(client, trade(client, q, kind="offer", give={r_give: n}, get={r_get: 1}).get_json())
+        if q["trade"] and q["trade"]["stage"] == "confirming":
+            assert q["awaiting"] == "human" and q["legal"] == []
+            who = next(c for c, v in q["trade"]["responses"].items() if v == "accept")
+            before = next(x for x in q["players"] if x["is_human"])["hand"]
+            assert trade(client, q, kind="confirm", partner=p["human"]).status_code == 400
+            q = trade(client, q, kind="confirm", partner=who).get_json()
+            after = next(x for x in q["players"] if x["is_human"])["hand"]
+            assert after[r_give] == before[r_give] - n and after[r_get] == before[r_get] + 1
+            assert q["trade"] is None and q["last"]["trade"]["partner"] == who and "You traded" in q["log"][-1]["text"]
+            done = True
+            break
+        assert q["trade"] is None and q["can_offer"], "no acceptee: back to the human's turn"
+        me = next(x for x in q["players"] if x["is_human"])
+    assert done, "expected at least one bot to accept an open offer"
+
+
+def test_bot_offers_reach_the_human_and_resume(tmp_path):
+    a = create_app(tmp_path / "s", tmp_path / "d").test_client()
+    rng = random.Random(300613)
+    incoming = lambda q: q["awaiting"] == "human" and bool(q["trade"]) and q["trade"]["offerer"] != q["human"]
+    p = hoard(a, new(a, 300613, 1, ["L2", "value_function", "weighted_random"]), rng, incoming)
+    assert incoming(p) and p["trade"]["can_accept"] and p["legal"] == []
+    assert p["trade"]["responses"][p["human"]] == "pending"
+    assert trade(a, p, kind="offer", give={"wood": 1}, get={"ore": 1}).status_code == 409
+    q = trade(a, p, kind="accept").get_json()
+    assert q["trade"] is None or q["trade"]["responses"][p["human"]] == "accept"
+    q = settle(a, q)
+    p = hoard(a, q, rng, incoming)
+    q = trade(a, p, kind="reject").get_json()
+    assert q["trade"] is None or q["trade"]["responses"][p["human"]] == "reject"
+    q = settle(a, q)
+    assert any(isinstance(x, list) for x in a.application.config["store"].get(q["id"]).actions)
+    b = create_app(tmp_path / "s", tmp_path / "d").test_client()  # replay from the saved entries
+    assert json.dumps(b.get(f"/api/games/{q['id']}").get_json(), sort_keys=True) == json.dumps(q, sort_keys=True)
 
 
 # ---------------------------------------------------------------- leak test
@@ -194,8 +296,7 @@ def test_roll_and_steal_effects_respect_viewer(client):
         if p["awaiting"] == "ai":
             p = client.post(f"/api/games/{p['id']}/step", json={"version": p["version"]}).get_json()
         else:
-            a = scripted(p["legal"], rng)
-            p = client.post(f"/api/games/{p['id']}/action", json={"version": p["version"], "index": a["index"]}).get_json()
+            p = human_move(client, p, rng).get_json()
         last = p["last"] or {}
         if last.get("type") == "ROLL":
             rolls += 1

@@ -148,7 +148,9 @@ KL to BC: B2's argmax differs from BC's on 23.6% of its 5,335 decisions.
 - **C1 no-KL continuation from B7:** training `--seed 7`, giving games 8,000,000-8,999,999. Validation 13000-13249 (vs_vf, paired C1 vs B7) and 13000-13124 (vs_ab, vs_wr). Never used before.
 - **L1 alpha_beta league from B7:** training `--seed 7` too, reusing C1's game seeds so that C1 is the matched control. Validation 14000-14249 (vs_vf and vs_ab, paired L1 vs B7 and L1 vs C1) and 14000-14124 (vs_wr). Never used before.
 - **L2 alpha_beta league continuation from L1:** training `--seed 8`, giving games 9,000,000-9,999,999. Validation 15000-15249 (vs_ab and vs_vf, paired L2 vs L1) and 15000-15124 (vs_wr). Never used before.
-- **T0 value-based trading:** eval 17000-17249 (paired trade vs no-trade), reserve 17250-17499 (only for a rerun after a one-time tune); test-only 300500-300599. Never used before.
+- **T0 value-based trading:** eval 17000-17249 (paired trade vs no-trade), reserve 17250-17499 (only for a rerun after a one-time tune); test-only 300500-300599. Never used before. T0 was superseded by T1 on 2026-12-09; T1 owns these ranges.
+- **D0 dead-end road audit:** seeds 18000-18249 (L2, alpha_beta, value_function each vs 3 value_function). Never used before.
+- **Web UI tests (U0-U3):** test-only 300600-300699 (Playwright and test_web.py).
 - **E1 LLM SFT:** data generation 500000-503999; eval 16000-16099 (vs_vf, paired LLM vs L2) and 16000-16049 (vs_wr); test-only 300400-300499 (smoke used 300400-300411, 300450-300454, 300490). Never used before.
 - **Test-only seeds for L1:** range 300300-300399 (300300 and 300301 are used by `test_league_ab.py`; the speed check before launch uses the rest).
 
@@ -364,6 +366,35 @@ Code at `44363cc`. Log `runs/E1_overnight/stdout.log`, outputs `runs/llm/E1/`.
 | Prompt tokens per decision / sec per decision | 694 / 0.59 |
 
 **E1 gate: FAIL.** Win 0.013 is below 0.25, and vs_wr 0.315 is below 0.90 (invalid 0%, so the format works). Copying 44% of L2's moves is not enough; the errors compound across about 50 decisions per game. Likely causes, in order: too little training (under 6% of the data seen), a 0.5B model, and a numbered-action interface where the model must map an index to a board location without spatial grounding.
+
+### D0: dead-end road audit (each subject vs 3 value_function), fresh seeds 18000-18249
+
+Code at `de969c3`, log `runs/D0_audit/stdout.log`, wall 9301 s (the spec guessed 10-15 min; value_function opponents are slow). Dead = post-setup road with no open settlement spot within one step of either end, no longest-road gain, no new port.
+
+| Subject | Roads/game | Dead/game | Dead share | Win |
+|---|---|---|---|---|
+| L2 (`ppo_FINAL.pt`) | 4.78 [4.59, 4.98] | 0.33 [0.28, 0.39] | **0.069** [0.059, 0.080] (330/4781) | 0.621 |
+| alpha_beta | 7.80 [7.59, 8.01] | 0.08 [0.06, 0.10] | 0.011 [0.008, 0.013] (82/7803) | 0.321 |
+| value_function | 6.58 [6.38, 6.79] | 0.06 [0.03, 0.09] | 0.009 [0.005, 0.013] (56/6584) | 0.250 |
+
+Paired L2 − alpha_beta dead share: **+0.059 [+0.048, +0.070]**. Of L2's 330 dead roads, 183 were paid with spare wood and brick and nothing else affordable, 29 were free (road building), and 118 were paid while a settlement, city or dev card was also affordable by resources.
+
+**D0 gate: REAL.** L2's lower bound 0.059 is above alpha_beta's upper bound 0.013: L2 builds dead-end roads about 6 times as often as the scripted bots. Many look like card dumping (spare wood and brick), which may partly be 7-discard protection. A fix would be a reward or action-mask experiment with its own spec.
+Caveat: the "blocks" column (dead road that lengthened an opponent's path to an open spot) read 0 for every agent because of a bug (the before-distance was computed with the edge already blocked). Fixed after the run; it is not part of the gate, and the run was not repeated.
+
+### T1: player trading for L2 (each arm in slot 0 vs 3 value_function+resp), fresh seeds 17000-17249
+
+Code at `19887ad`, log `runs/T1_eval/stdout.log`, outputs `runs/T1_eval/{A,B,C}`. lambda = 1.0 (spec default, not tuned), margin 0.01, at most 2 offers per L2 turn; the +resp bots trade among themselves in every arm (at most 1 offer per turn).
+
+| Arm | L2 win | L2 trades/game | L2 offers/game | Offers accepted | Bot-bot trades/game |
+|---|---|---|---|---|---|
+| A `ppo_trade` (partner-aware) | **0.622** [0.590, 0.654] | 2.33 | 37.3 | 3.0% | 4.27 |
+| B `ppo` (no trading) | 0.563 [0.530, 0.596] | 0 | 0 | - | 4.88 |
+| C `ppo_trade_naive` (lambda 0) | 0.605 [0.574, 0.636] | 3.24 | 36.5 | 4.8% | 4.09 |
+
+Paired A − B: **+0.059 [+0.033, +0.086]**. Paired A − C (secondary, no gate): +0.017 [−0.009, +0.043].
+
+**T1 gate: PASS** (A − B lower bound > 0, 2.33 L2 trades per game ≥ 0.5). Notes: (1) without trading, L2 drops from about 0.60 (vs plain value_function, E1/L2 evals) to 0.563 because the bots now trade with each other; trading wins that back and more. (2) Partner awareness is not shown to matter yet (A − C CI contains 0). (3) L2's offers are mostly greedy: 97% are declined, so it makes about 2 offers every turn.
 
 ## Reading the design effect
 

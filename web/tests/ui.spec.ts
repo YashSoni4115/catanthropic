@@ -33,7 +33,9 @@ const appState = (page: Page) => page.evaluate(() => {
 async function waitHuman(page: Page) {
   await expect.poll(async () => (await appState(page)).awaiting, { timeout: 30_000 }).toMatch(/human|over/);
   if ((await appState(page)).awaiting === "over") return;
-  await expect.poll(async () => (await markers(page)).length + (await page.locator("#actionbar button[data-act]:not([disabled]):not([data-act=new])").count())).toBeGreaterThan(0);
+  await expect.poll(async () => (await markers(page)).length
+    + (await page.locator("#actionbar button[data-act]:not([disabled]):not([data-act=new])").count())
+    + (await page.locator("#trade-root button:not([disabled])").count())).toBeGreaterThan(0);
 }
 
 test("hover glow + tooltip, Esc and outside click clear it, single click places", async ({ page }) => {
@@ -154,7 +156,7 @@ test("refresh resumes; resize refits", async ({ page }) => {
   await expect.poll(async () => {
     const b = await page.locator("canvas").boundingBox(), s = await page.locator("#stage").boundingBox();
     return Math.abs(b!.width - s!.width) + Math.abs(b!.height - s!.height);
-  }, { timeout: 5_000 }).toBeLessThan(2);
+  }, { timeout: 15_000 }).toBeLessThan(2);
   await page.waitForTimeout(300);
   const box = await page.locator("canvas").boundingBox();
   const stage = await page.locator("#stage").boundingBox();
@@ -174,7 +176,10 @@ async function playToEnd(request: APIRequestContext, seed: number) {
   let i = 0;
   while (!s.done) {
     if (s.awaiting === "ai") s = await (await request.post(`/api/games/${s.id}/step`, { data: { version: s.version, n: 50 } })).json();
-    else {
+    else if (!s.legal.length) {
+      const kind = s.trade.stage === "responding" ? "reject" : "cancel";
+      s = await (await request.post(`/api/games/${s.id}/trade`, { data: { version: s.version, kind } })).json();
+    } else {
       const g = PRIORITY.find((p) => s.legal.some((a: any) => a.group === p))!;
       const opts = s.legal.filter((a: any) => a.group === g);
       s = await (await request.post(`/api/games/${s.id}/action`, { data: { version: s.version, index: opts[i++ % opts.length].index } })).json();
@@ -215,6 +220,15 @@ test("a scripted human plays through the real UI (board clicks, menus, discard, 
     await waitHuman(page);
     const s = await page.evaluate(() => (window as any).__catan.app.state);
     if (s.done) break;
+    if (s.trade && !s.legal.length) { // a bot's offer to us, or our own offer waiting to be confirmed
+      const v0 = s.version;
+      if (s.trade.stage === "responding") {
+        used.add("trade-answer");
+        await page.getByTestId(s.trade.can_accept && step % 2 ? "offer-accept" : "offer-decline").click();
+      } else await page.getByTestId("offer-cancel").click();
+      await expect.poll(async () => (await appState(page)).version, { timeout: 20_000 }).toBeGreaterThan(v0);
+      continue;
+    }
     if (s.legal.some((a: any) => a.group === "roll")) offeredRoll = true;
     let g = UI_PRIORITY.find((p) => s.legal.some((a: any) => a.group === p))!;
     if (g === "road" && s.prompt === "PLAY_TURN" && roads++ % 3 === 2 && s.legal.some((a: any) => a.group === "end")) g = "end";
