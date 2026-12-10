@@ -31,3 +31,9 @@ Source gate: E1.
 Evidence: L2 NULL vs L1 (plateau); L2 is 0.533 vs 3 alpha_beta and 0.597 vs 3 value_function on fresh seeds 15000+. E1 FAIL. T0 had no code yet.
 Alternatives rejected: a cut-down E1 rerun (would reuse eval seeds 16000+ and repeat a failed approach); building T0 now (several hours of dev work).
 Source gate: L2, E1.
+
+## 2026-12-09: Start voice agents (VA0 groundwork, VA1 LLM voice training) on branch voice/va0-groundwork. Lying allowed in talk.
+Evidence: Yash's request 2026-12-09: the bots should talk to him in different, random voices; text now, local TTS and STT later. L2 and trading are live in the web app (T1, T1b PASS). The talk layer deferred on 2026-12-09 now has a concrete product goal.
+Design: talk is output only and never changes moves. A line is a function of the speaker-listener shared view, a random per-game voice profile (bimodal US/UK accent) and a voice RNG separate from the game. Lying is allowed in talk as bluffs about the speaker itself, generated without reading its hidden state (this replaces "No lying for now" from 2026-12-03 for talk only; trades stay binding through the engine). Natural profanity is allowed; personal insults are not. Templates are the offline fallback; a local 7B teacher writes lines that are LoRA-distilled into Qwen2.5-0.5B.
+Alternatives rejected: running the 7B teacher at play time (about 2 s per line and 4.5 GB of RAM next to the game); a cloud LLM (game text leaves the Mac, API cost); audio now (Yash: text first; later TTS and STT use off-the-shelf local models with no training); Colab or Kaggle for tonight (only the teacher step would speed up; kept as an optional script).
+Source gate: VA0, VA1 (docs/voice.md).

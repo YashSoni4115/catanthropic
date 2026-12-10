@@ -24,6 +24,9 @@ RL work CLOSED 2026-12-09 (Yash's decision). Final agent: L2 = `checkpoints/ppo_
 Since then (2026-12-09): D0 dead-end road audit REAL (L2 6.9% dead roads vs 1.1% alpha_beta; a fix needs its own spec). T1 player trading built and PASS (L2 +0.059 [+0.033, +0.086] with trading vs without, against trading bots); trading is live in the web app. E1 (LLM choosing moves) FAILED and is not being pursued. The LLM talk/listen layer (old T1 idea, decisions.md 2026-12-03) would now sit on top of `catan_rl/trade`.
 Open decisions for Yash: fix the dead-road habit (reward or action-mask spec); whether L2 bots in the web app should make fewer offers (they make about 2 per turn, 97% declined).
 
+## Spec VA0 + VA1: voice agents (2026-12-09, Yash's request) [branch `voice/va0-groundwork`, not merged]
+Bots talk to you in text, each with a random per-game voice profile (bimodal US/UK accent, tone, speed, trash talk, profanity), built only from what the speaking bot and you both know, never changing moves. The speaking bot's player box glows. VA0 = code groundwork plus TTS/STT interfaces (no audio yet). VA1 = a local 7B teacher writes lines, LoRA-distilled into Qwen2.5-0.5B overnight, with gates written beforehand. Full spec, gates and status: `docs/voice.md`. Worktree `~/Desktop/catanthropic-voice`.
+
 ## Spec U0: playable, deployable web app vs L2 (2026-12-09, Yash's request)
 Goal: Yash (or anyone) plays Catan in a browser against L2 and the engine bots. One command runs it locally; one Docker command runs it anywhere.
 Scope:

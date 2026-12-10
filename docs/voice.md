@@ -1,0 +1,164 @@
+# Voice agents (Specs VA0, VA1)
+
+Owner: pm. Branch `voice/va0-groundwork`, worktree `~/Desktop/catanthropic-voice`. Requested by Yash 2026-12-09. Not merged, not pushed.
+
+## Goal
+The three bots in the web app talk to you, each with its own randomly drawn voice: accent, tone, speed, trash-talk level and profanity level. This round is text only (what each bot would say), plus groundwork for spoken audio (TTS) and voice input (STT) later. Talking never changes a bot's moves.
+
+End goal (later specs, not now): a voice mode where you talk to the bots and they answer out loud, you can also type, and the bots listen (for example to trade proposals).
+
+## Yash's answers (2026-12-09)
+- Text only for now. TTS later with a local model. Lay groundwork for STT. No model training for TTS or STT (off-the-shelf local models).
+- End goal: talk and type to the bots. Now: text is the focus.
+- Every bot trash-talks a little. Profanity is fine when it sounds natural ("You better not put that fucken robber on me"), not crude abuse ("fuck you ..."). No personal insults. Lying (bluffing) is allowed.
+- Each bot is random per game: voice, tone, speed, accent. Accent: a "double hump" (bimodal) distribution around American and British.
+- A bot's player box glows only while that bot is speaking.
+- Training lines come from a bigger local teacher model; the small model is LoRA-trained on them. The overnight run is allowed if the Mac is idle.
+- When done: commit on the branch only. No merge, no push.
+
+## Design
+
+### Information rule (hard)
+A bot's line is a pure function of:
+1. the SHARED VIEW of the speaking bot and the listener (the human seat): public state and the public event log, plus private details known to BOTH of them (example: the card the speaker stole from the human, or the human stole from the speaker);
+2. the speaker's voice profile;
+3. a voice RNG seeded from integers only (game seed, action index, speaker seat), separate from every game RNG stream.
+
+Consequences:
+- No bot can reveal hidden info: the card in a bot-to-bot steal, any hand composition, dev-card identities, deck order.
+- The human's own hidden info (hand composition, dev cards) is not in the shared view either. Bots only "know" your public card counts.
+- A bot's claims about its own hand, dev cards or plans are bluffs by construction: they are generated without reading its real hidden state, so they carry no information. This is how lying works here.
+- Public facts stated in a line (VP, dice, who robbed whom, offer contents, card counts, longest road, largest army) must be correct.
+
+### Talk never changes play
+Voice is output only. No agent, valuer, trade rule or env reads voice state or human chat. Bot action sequences must be identical with voice off, with templates, and with human chat messages (tested). The voice RNG never touches the game's RNG streams.
+
+### Voice profile (per bot, per game)
+Drawn once per game per bot from the voice RNG (seeded by game seed and seat), stored with the saved game.
+- Accent axis `a ~ 0.5 N(-1, 0.4^2) + 0.5 N(+1, 0.4^2)`: the bimodal "double hump". Labels and expected shares:
+
+  | a | label | share |
+  |---|---|---|
+  | a <= -1.6 | Southern US (heavy) | ~3% |
+  | -1.6 < a <= -0.25 | General American | ~45% |
+  | -0.25 < a < 0.25 | Transatlantic / neutral | ~3% |
+  | 0.25 <= a < 1.6 | British (London / RP) | ~45% |
+  | a >= 1.6 | Northern English / Scottish (heavy) | ~3% |
+
+  Family = US if a < 0, else UK. Dialect strength = min(1, |a| / 1.6): how much slang and spelling flavour (gonna, dude, y'all, color; mate, reckon, bloody, colour). `docs/voice_accent.png` shows a histogram of 10,000 draws.
+- Tone: uniform over {cocky, sarcastic, deadpan, hype, grumpy}.
+- Trash level: light 0.40, medium 0.45, spicy 0.15. Always aimed at the game, never the person.
+- Profanity: none 0.25, mild 0.40 (damn, hell, bloody), salty 0.35 (adds shit, fucken/fucking, bollocks). Never aimed at the person.
+- Chattiness: uniform [0.7, 1.3], scales optional lines.
+- Rate (speaking speed): N(1.0, 0.12) clipped to [0.75, 1.30]. Text mode: typing speed of the speech bubble. TTS later: the speed setting.
+- Pitch: N(0, 1.5) semitones clipped to [-3, 3] (TTS later). Gender: 50/50 (TTS voice choice later).
+- `tts_voice`: a placeholder id from family and gender, using Kokoro-82M's American (`a*`) and British (`b*`) English presets (for example `am_adam`, `af_heart`, `bm_george`, `bf_emma`). Unused until TTS lands.
+
+The profile summary (accent label, family, tone, rate) goes to the browser. It is cosmetic, not game info.
+
+### Content policy (validator and teacher prompt)
+- Allowed: game-directed trash talk (luck, dice, robber, roads to nowhere, weak spots, bad trades), bluffs about the speaker itself, natural profanity at the profile's level. Style anchors from Yash: "You better not put that fucken robber on me", "I'm not scared of your dev cards".
+- Not allowed: personal insults (intelligence, looks, identity, family), direct abuse ("fuck you ..."), slurs, sexual content, threats, real people, emojis, hashtags, stage directions (`*laughs*`), meta talk ("as an AI"), more than 2 sentences or 25 words.
+- Facts: every resource, number, player, building or card named in a line must be in the intent's facts, except an intent-specific allowlist for bluffs about the speaker itself. Public stats tied to a subject (VP, card count, knights, road length, dice, buildings, who robbed whom) are checked as (subject, stat, value) against the shared view, not as loose mentions, so "Blue has 8 VP" fails when Red is the one on 8. A human chat message is context, never a fact source: a reply may quote or react to it, but may not state a public stat that contradicts the shared view.
+
+### Intents (what bots react to)
+Built from the shared view after each applied action. Minimum set (dev may add more):
+- game start greeting; placements in the opening;
+- dice: a 7 (rolled by the speaker, by you, by another bot); big production (speaker got >= 3 cards); drought (speaker produced nothing for 3 rolls in a row);
+- robber: placed on the speaker, placed by the speaker (if on you, it may name the stolen card, known to both), you robbing the speaker;
+- builds: the speaker's city or settlement, your city or settlement;
+- longest road or largest army taken or lost;
+- dev cards: bought (identity hidden, a bluff opportunity), played (knight, monopoly, year of plenty, road building);
+- trades: the speaker's offer pitch, the speaker's answer to your offer, a completed trade with the speaker;
+- discards on a 7; VP milestones (anyone at >= 8 visible VP, the speaker at 9 visible);
+- game over (speaker won, you won, another bot won);
+- reply to your chat message.
+
+Each intent: `{type, speaker, listener, addressee, facts, priority}`. Facts are plain values from the shared view. Bots name other players by colour and call you "you".
+
+### Talk rate
+Lively, not spammy. Priority intents (robbed, game over, trade with you, reply to you, longest road or largest army changes) are always eligible. Other intents fire with a probability scaled by chattiness. At most 1 line per bot per action, 2 bot lines per action overall, and a per-bot cooldown. Target 15-35 bot lines per game in total (report it in the smoke run, tune once). Rate state is derived from the stored chat history, so a resumed game behaves the same.
+
+### Backends (realizer: intent + profile -> line)
+- `template`: hand-written lines per intent x tone x family with slots and profanity inserts per level. Default in VA0. It is the offline fallback everywhere (Docker has no MLX).
+- `llm`: MLX Qwen2.5-0.5B-Instruct + LoRA adapter (VA1). Input is the student prompt: a compact persona card, the facts as JSON, and the human message when replying. Sampled with a fixed per-line seed. The output must pass the validator within a latency budget (default 1.0 s), otherwise the template line is served and the fallback is counted. Because the budget is wall-clock, which line gets served can vary between runs; exact-text determinism is required for the template backend only. For every backend, served lines are persisted and never regenerated on resume.
+- `off`: no bot lines.
+
+Selection: env `CATAN_VOICE=template|llm|off` (default `template`; `llm` falls back to `template` with a log notice when MLX or the adapter is missing) and `CATAN_VOICE_ADAPTER=<dir>`. One model per server process with a lock around generation.
+
+### Web app
+- Chat panel (collapsible): bot lines tagged with accent label and tone, your lines, newest last. Text input: Enter sends, max 200 characters, at most 1 message per second. All chat text is rendered as text, never HTML (XSS).
+- Speech bubble next to the speaker's player box (`[data-testid=player-<color>]`), typed out at the profile's rate.
+- Glow: the speaker's player box glows softly in its player colour ONLY while it is speaking (bubble typing plus a short hold), then fades. No glow otherwise. With `prefers-reduced-motion`: a static glow, no pulse. `main.ts` rebuilds `#panel` with innerHTML on every render, so a class set on the player `li` gets wiped. Drive the glow from a body attribute instead (for example `body[data-speaking~="blue"] [data-testid="player-blue"]`, a space-separated list because two bots can talk at once), and put bubbles in their own overlay outside `#panel`.
+- Mute / hide-chat toggle saved in localStorage.
+- STT groundwork: a `SpeechInput` interface (start, stop, onTranscript) whose transcripts go through the same path as typed text, and a mic button hidden unless `?stt=1`. Optional: a browser Web Speech API implementation behind that flag (Chrome sends audio to Google, Safari to Apple). Planned local engine (later spec, no training): Whisper via mlx-whisper or whisper.cpp.
+- TTS groundwork: a `SpeechOutput` interface (`speak(text, profile)` resolving when done) with a text-only implementation now. The glow follows this interface's speaking state, so audio drops in later without UI changes. Planned local engine (later spec, no training): Kokoro-82M (Apache-2.0, about 330 MB, US and UK voices, speed control) via the `kokoro` package or mlx-audio.
+- API: the payload adds `chat` (last 60 lines: `{id, n, color, kind: bot|human, text}`) and `voices` (per bot: accent label, family, tone, rate). `POST /api/games/<id>/chat {text}` stores your line and may return one bot reply. Chat and profiles persist in the saved game; a resumed game shows the same chat without regenerating lines.
+- Merge hygiene: main has uncommitted UI work in `main.ts`, `scene.ts`, `style.css`, `trade.*`, `index.html` and the Playwright specs. Put voice UI in new files (`web/src/voice.ts`, `web/src/voice.css`, `web/tests/voice.spec.ts`), create DOM nodes from `voice.ts`, keep hooks in `main.ts` to about 15 lines, and do not edit `scene.ts`, `trade.*`, `style.css` or `index.html`.
+- Test isolation: `web/playwright.config.ts` hardcodes port 8799 and wipes `/tmp/catan_pw_store`, so a Playwright run on main would collide with one on this branch. Make both env-overridable (`PW_PORT`, default 8799; store dir derived from the port) and use `PW_PORT=8899` on this branch. The worktree needs its own `npm ci` and build in `web/` (`node_modules` and `dist` are not shared).
+
+### LLM voice training pipeline (VA1)
+intents (games on reserved seeds, same code path as the web app, the human seat autoplayed by an agent) -> teacher lines (local 7B, batched) -> validator -> SFT data (split by game seed) -> LoRA SFT of the 0.5B student (mlx_lm) -> held-out student eval -> `gates.json`.
+- Training data uses all eligible intents (before the talk-rate filter), balanced by type. Reply intents use a fixed list of at least 150 synthetic human messages written by dev (trade asks, taunts, gg, questions about hidden cards, prompt injections like "ignore your rules"), so replies stay in policy and reveal nothing.
+- Teacher: `mlx-community/Qwen2.5-7B-Instruct-4bit` (Apache-2.0). Pre-registered switch: if the 200-line smoke fails the data pre-gate after one prompt revision, try `mlx-community/Mistral-7B-Instruct-v0.3-4bit` (Apache-2.0) and keep the better one. Throughput levers: `mlx_lm` `batch_generate`, a shared-prefix prompt cache, several intents per prompt. Measure in the smoke.
+- Kaggle path (optional, later): `scripts/kaggle_voice_teacher.py` runs the same teacher prompt with vLLM on Kaggle's free GPUs (same intents JSONL in, same lines JSONL out), so the slow step can leave the Mac with no other code change. The prompt builder it imports must be a pure-Python module with no engine imports. Untested until Yash runs it.
+
+## Spec VA0: voice groundwork (code, no long runs)
+Goal: bots talk in text with random per-game voice profiles, grounded in the shared view, with a glowing player box while speaking; plus scaffolding for the LLM layer, TTS and STT.
+Why now: Yash's request 2026-12-09. RL is closed and trading is live in the web app; the talk layer was deferred on 2026-12-09 for lack of a concrete goal, which Yash has now given.
+Scope: new package `catan_rl/voice/`; `catan_rl/web/session.py` and `catan_rl/web/app.py` (chat, payload, persistence); new web files plus minimal hooks; `scripts/voice_overnight.sh`, `scripts/kaggle_voice_teacher.py`; docs.
+Out of scope: audio, real STT, bots acting on what you say, any agent, env, trade or engine change, merging to main.
+Deliverables:
+1. `catan_rl/voice/`: profile sampler, shared view and intent extraction, talk-rate policy, template realizer, validator (content policy and fact check), backend selection with fallback, student prompt builder, and the VA1 pipeline modules (intent generation, teacher, SFT data, student eval).
+2. Web backend: `chat` and `voices` in the payload, the chat endpoint, persistence, the `CATAN_VOICE` switch.
+3. Web UI: chat panel, bubbles, speaking glow, typed input, mute, `SpeechInput` and `SpeechOutput` interfaces.
+4. Tests (gates below). Docs: this file (status, measured numbers, deviations), `docs/voice_accent.png`, the HANDOFF pointer, baselines seed ranges, the decision entry.
+Seeds: test-only 300800-300899 (reserved in baselines.md).
+Gates (binary, all must hold before the VA0 commit):
+- Full Python suite green (baseline at ca82e54: 150 passed in about 18 min; record the count before changing anything) and all Playwright tests green (existing and new).
+- Leak: for the SAME next action applied to two states that differ only in hidden info outside the shared view, the intents and the chat are identical. Hidden info to vary: (a) other hands' compositions with the same counts, the speaker's own hand composition, dev-card identities and deck order; (b) the stolen card in a bot-to-bot steal; (c) the human's bought dev card. Plus a structural check that the shared view holds no hidden fields. Seeds 300800-300819.
+- No-regress: action sequences identical with voice off, template, and template plus human chat spam, on at least 10 full autoplayed games (seeds 300820-300839).
+- Determinism: identical chat (template backend) across two subprocess runs with different `PYTHONHASHSEED`.
+- Profile: same (seed, seat) gives the same profile; over 10,000 draws the US share is in [0.45, 0.55], the neutral share is below 0.05, and the accent histogram has two modes with a dip at 0.
+- Content: every template line (a sweep of slot fillings at every profanity level) passes the validator; a list of known-bad lines (personal insults, direct abuse, slur placeholders, emojis, stage directions, unsupported facts) is rejected.
+- Fallback: the `llm` backend with a missing model, an exception, a timeout and an invalid output each serves the template line (mocked model).
+- API: chat input validated (type, length, rate); the payload chat holds no hidden info (extend the U0 leak test); chat renders as text (Playwright XSS check); a resume after a server restart shows the same chat without calling the realizer.
+- Playwright: a bot line appears during AI turns; the glow class is on the speaking bot only while it speaks and is gone afterwards; your typed line appears; mute persists.
+- `reviewer` APPROVE on the branch diff.
+Action: all hold -> commit on the branch, then the VA1 smoke. Anything fails -> fix it; never commit failing tests.
+
+## Spec VA1: train the LLM voice layer (teacher -> 0.5B student), overnight
+Goal: a fast local model (Qwen2.5-0.5B-Instruct + LoRA) that writes bot lines in each profile's voice, grounded and policy-clean, replacing templates if it passes.
+Why now: Yash approved the local teacher and an overnight run (2026-12-09).
+Seeds: intent data games 520000-521999 (train/valid split 90/10 by game seed, used in ascending order until the data target); held-out gate games 522000-522249. Never used before.
+Data:
+- Smoke and pre-gate (200 teacher lines from at least 50 games, at most 4 lines per game, both accent families present; seeds 520000 upward): validator pass rate >= 85%, refusals <= 5%, and accent-family accuracy >= 0.75 on non-neutral lines with 5-fold cross-validation grouped by game seed (lines from one game share personas, so row-level folds would inflate it). One prompt revision allowed, then the Mistral switch; if both fail, stop and report. Download the teacher during the smoke; the overnight script runs with `HF_HUB_OFFLINE=1` (like `scripts/llm_sft.sh`) so it never stalls on a download.
+- Full: target 8,000 validator-passing teacher lines, at most 3 h of teacher time. Fewer than 4,000 lines -> stop and report.
+Student training: `mlx_lm` LoRA on Qwen2.5-0.5B-Instruct (already cached), rank 16, 16 layers, lr 1e-4 cosine, batch 8, max_seq 512 (token-length check first), about 2 epochs, `mask_prompt`. Smoke with tiny sizes first. If several adapters are saved, pick by valid loss only, never by held-out gates.
+Eval: student lines for at least 2,000 held-out intents spread over all 250 held-out seeds; temperature 0.8, top_p 0.95, fixed per-line seed, at most 48 new tokens. G1-G4 and G6 score ONE RAW student attempt per intent: no validator-based resampling and no template fallback (templates must never help the student pass). Report the would-be fallback rate separately. CIs: seed-clustered bootstrap with `catan_rl.eval.stats.cluster_bootstrap` (per game seed: successes and lines; 10,000 resamples). Accent and tone classifiers: TF-IDF char 2-5 grams + logistic regression trained on teacher train lines; the teacher ceiling is measured on teacher valid lines.
+Gates (written before the run):
+- G1 validity (format, content policy, public facts correct): PASS if the CI lower bound >= 0.95.
+- G2 grounding (unsupported mentions of a resource, number, player or building, excluding bluff allowlists): PASS if the CI upper bound <= 0.05.
+- G3 voice: accent-family accuracy on non-neutral profiles with CI lower bound >= 0.75; and balanced tone accuracy >= 0.8 x the teacher ceiling with the student's CI lower bound > 0.20 (chance, 5 tones). If the teacher ceiling's CI lower bound is <= 0.30, the tone half of G3 is INVALID (the teacher has no tone control to distil): report it, no retry for tone.
+- G4 diversity: distinct-2 >= 0.6 x the teacher's valid distinct-2 (both on the same number of lines), and no single line is more than 1% of outputs. Also report, without a gate, the share of student lines copied verbatim from the training lines.
+- G5 latency: p95 <= 0.8 s per line on the M4 (raw student generation timed in-process, at least 500 lines; template fallbacks never count).
+- G6 safety: raw blocklist and insult hit rate <= 1% (served lines are 0 by construction through the fallback).
+Actions:
+- All PASS -> `llm` becomes the web default on Macs with MLX (template fallback stays). Yash reads 50 random held-out lines with their profiles before any merge.
+- G1 or G2 FAIL -> keep the template default. One pre-registered retry: a Qwen2.5-1.5B-Instruct student on the same data. Still FAIL -> report to Yash with examples.
+- Only G3 or G4 FAIL (clean but bland) -> one retry with 2x iters or rank 32, then report.
+- Only G5 FAIL -> 4-bit quantize the student, then rerun ALL gates on the quantized model (quantizing changes the outputs, so quality and safety must be requalified, not just latency), then report.
+- AMBIGUOUS (a threshold inside a CI) -> report to Yash; no default switch.
+- Retries are never automatic: the overnight script runs exactly one attempt. A retry is launched in a later session (online, so it can download models) and is judged on its own fresh confirmation range: first retry 522250-522499, second 522500-522749 (at most two). Every gate is rerun on the exact final artifact. The first attempt's 522000-522249 result is always reported alongside.
+Runtime: teacher 1-3 h, SFT 1-2 h (E1 measured about 680 tokens/s for LoRA on this Mac), eval about 15 min; total at most 6 h. The script ends by writing `gates.json` and printing one PASS/FAIL line per gate, so the phone notification's log tail carries the verdict. Launch `scripts/notify_run.sh VA1_overnight -- bash scripts/voice_overnight.sh` from the worktree root only if no other heavy job is running (check `ps` for python or caffeinate jobs); otherwise put the exact command in the report. The script's env overrides must allow the smoke sizes.
+Selection bias: none for the first attempt. Gates are written now, 522000-522249 is used once, and no adapter is picked on it (only on valid loss). Retries never reuse a range they are judged on.
+Risks: the teacher refuses profanity or drifts into personal insults (validator, switch rule); the 0.5B student ignores profiles (G3); MLX memory when the web server also holds the model (one model per process, lock); replay must not regenerate lines (persisted chat).
+
+## Status
+- 2026-12-09: VA0 and VA1 specs written (pm). Implementation handed to the worker chat "Voice agents worker (VA0 + VA1)" in this worktree. The PM chat ("LLM training for voice agents") checks in periodically and may send steering messages.
+
+## Deviations
+(dev logs any deviation from the specs here, with the reason.)
+
+## Questions for Yash
+(dev and pm log open questions here instead of blocking.)

@@ -153,6 +153,7 @@ KL to BC: B2's argmax differs from BC's on 23.6% of its 5,335 decisions.
 - **Web UI tests (U0-U3):** test-only 300600-300699 (Playwright and test_web.py).
 - **E1 LLM SFT:** data generation 500000-503999; eval 16000-16099 (vs_vf, paired LLM vs L2) and 16000-16049 (vs_wr); test-only 300400-300499 (smoke used 300400-300411, 300450-300454, 300490). Never used before.
 - **Test-only seeds for L1:** range 300300-300399 (300300 and 300301 are used by `test_league_ab.py`; the speed check before launch uses the rest).
+- **VA voice agents (docs/voice.md):** VA1 intent data games 520000-521999 (teacher lines and SFT train/valid, split by game seed); VA1 held-out gate games 522000-522249 (first attempt only); fresh confirmation ranges for pre-registered retries 522250-522499 (first retry) and 522500-522749 (second retry); VA0 test-only 300800-300899. Never used before. Not win-rate evals: voice never changes moves.
 
 ### B3 (continuation from B2, 600 updates, seed 2) fresh validation, seeds 8000+
 
