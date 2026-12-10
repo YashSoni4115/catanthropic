@@ -396,6 +396,20 @@ Paired A − B: **+0.059 [+0.033, +0.086]**. Paired A − C (secondary, no gate)
 
 **T1 gate: PASS** (A − B lower bound > 0, 2.33 L2 trades per game ≥ 0.5). Notes: (1) without trading, L2 drops from about 0.60 (vs plain value_function, E1/L2 evals) to 0.563 because the bots now trade with each other; trading wins that back and more. (2) Partner awareness is not shown to matter yet (A − C CI contains 0). (3) L2's offers are mostly greedy: 97% are declined, so it makes about 2 offers every turn.
 
+### T1b: fair offers (one-time tune of T1), fresh seeds 17250-17499
+
+Code at `6b9953c`, log `runs/T1b_eval/stdout.log`. Same setup as T1 (slot 0 vs 3 value_function+resp). The tune was designed on test seeds 300560-300569 only.
+
+| Arm | L2 win | L2 trades/game | L2 offers/game | Offers accepted |
+|---|---|---|---|---|
+| A `ppo_trade` (fair: 1:1/2:1 only, partner must gain) | **0.707** [0.677, 0.736] | 10.78 | 25.9 | 44.2% |
+| B `ppo` (no trading) | 0.569 [0.537, 0.600] | 0 | 0 | - |
+| G `ppo_trade_greedy` (T1 version) | 0.591 [0.557, 0.623] | 2.35 | 38.1 | 2.7% |
+
+Paired A − B: **+0.138 [+0.106, +0.170]**. Paired A − G: **+0.116 [+0.082, +0.151]**.
+
+**T1b gate: PASS.** Fair offers are accepted 16 times as often, execute 4.6 times as many trades, and win about 12 points more than the greedy version. Caveat: the +resp bots accept any trade that gives them a card their cheapest build needs for a spare card, so this measures trading against generous need-based partners; humans may accept less.
+
 ## Reading the design effect
 
 - **deff is at or below 1 here, not above.** Rotation puts each slot in every turn-order position once per seed. This stratifies out the seat and board advantage, so per-seed win counts vary less than independent games would.
