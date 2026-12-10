@@ -26,6 +26,7 @@ Open decisions for Yash: fix the dead-road habit (reward or action-mask spec); w
 
 ## Spec VA0 + VA1: voice agents (2026-12-09, Yash's request) [branch `voice/va0-groundwork`, not merged]
 Bots talk to you in text, each with a random per-game voice profile (bimodal US/UK accent, tone, speed, trash talk, profanity), built only from what the speaking bot and you both know, never changing moves. The speaking bot's player box glows. VA0 = code groundwork plus TTS/STT interfaces (no audio yet). VA1 = a local 7B teacher writes lines, LoRA-distilled into Qwen2.5-0.5B overnight, with gates written beforehand. Full spec, gates and status: `docs/voice.md`. Worktree `~/Desktop/catanthropic-voice`.
+Status 2026-12-10: VA0 DONE (all gates, reviewer APPROVE, `d5bb78a`). VA1 FAIL on G1 only: raw validity 0.920 [0.908, 0.932] vs 0.95; grounding, accent, tone, diversity, latency (p95 0.53 s) and safety PASS. Templates stay the default; the LLM voice is opt-in (`CATAN_VOICE=llm CATAN_VOICE_ADAPTER=runs/VA1/overnight/adapter_best scripts/play.sh --port 8766`). Next step is Yash's call (voice.md, Questions): the pre-registered 1.5B retry, a serving-policy spec, or local TTS. Branch not merged; main has another chat's uncommitted UI work, and the voice UI hooks into `main.ts` with 3 lines.
 
 ## Spec U0: playable, deployable web app vs L2 (2026-12-09, Yash's request)
 Goal: Yash (or anyone) plays Catan in a browser against L2 and the engine bots. One command runs it locally; one Docker command runs it anywhere.

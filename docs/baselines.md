@@ -433,6 +433,16 @@ Code at `26ac242` (validator sha256 prefix `d6b666c4007af4b8`, prompt v2 `703ec7
 
 **VA1 pre-gate attempt 2: PASS**, marginal on the pass rate (CI includes values below 0.85) and on accent (0.754 vs 0.75). Without the trim the pass rate is 0.730 [0.665, 0.795] (ungated). The overnight run was launched with this teacher (`TARGET_INTENTS=8600`); attempt 3 was not run (521850-521899 unused).
 
+### VA1: LLM voice student (Qwen2.5-0.5B-Instruct + LoRA), held-out seeds 522000-522249
+
+Code at `26ac242`, log `runs/VA1_overnight/stdout.log`, outputs `runs/VA1/overnight/`, details in docs/voice.md ("VA1 results"). Teacher Qwen2.5-7B-Instruct-4bit (prompt v2, trim): 7,632 lines, 6,319 kept (0.828), games 520000-520859. Student LoRA rank 16, 16 layers, 1,425 iterations (2 epochs, batch 8), valid loss 1.572; adapter `adapters.safetensors` sha256 `615100c817442cd22558dd28555a806267063c1d0f3d2e3d6ce8d19ce439752e`. 2,000 held-out intents (8 per game), one raw attempt each, seed-clustered 95% CIs over 250 games.
+
+| G1 validity | G2 unsupported | G3 accent (teacher) | G3 tone (teacher) | G4 distinct-2 (teacher) | G5 p95 / p50 | G6 blocklist |
+|---|---|---|---|---|---|---|
+| **0.920** [0.908, 0.932] | 0.040 [0.031, 0.049] | 0.903 [0.890, 0.916] (0.879) | 0.481 [0.459, 0.504] (0.502) | 0.409 (0.507) | 0.533 s / 0.393 s | 0.002 [0.001, 0.004] |
+
+**VA1: FAIL** on G1 (needs CI lo >= 0.95); G2-G6 PASS. Templates stay the default voice; the LLM voice is opt-in (`CATAN_VOICE=llm`). Ungated: would-be fallback rate 0.080; post hoc serving-side trim 0.946. The pre-registered retry range 522250-522499 and 522500-522749 are unused.
+
 ## Reading the design effect
 
 - **deff is at or below 1 here, not above.** Rotation puts each slot in every turn-order position once per seed. This stratifies out the seat and board advantage, so per-seed win counts vary less than independent games would.
