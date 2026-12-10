@@ -1,6 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
-const PORT = 8799;
+// PW_PORT lets two checkouts run Playwright side by side (each gets its own server and store dir)
+const PORT = Number(process.env.PW_PORT || 8799);
+const STORE = `/tmp/catan_pw_store_${PORT}`;
 export default defineConfig({
   testDir: "./tests",
   timeout: 90_000,
@@ -12,7 +14,7 @@ export default defineConfig({
     launchOptions: { args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] },
   },
   webServer: {
-    command: `cd .. && rm -rf /tmp/catan_pw_store && .venv-rl/bin/python -m catan_rl.web.app --port ${PORT} --store /tmp/catan_pw_store`,
+    command: `cd .. && rm -rf ${STORE} && .venv-rl/bin/python -m catan_rl.web.app --port ${PORT} --store ${STORE}`,
     url: `http://127.0.0.1:${PORT}/api/meta`,
     reuseExistingServer: false,
     timeout: 60_000,

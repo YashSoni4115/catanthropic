@@ -10,7 +10,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_from_directory
 
-from catan_rl.web.session import OPPONENTS, TEST_SEEDS, GameSession, Store
+from catan_rl.web.session import OPPONENTS, ChatRateLimited, GameSession, Store, is_test_seed
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -48,8 +48,8 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
         seed = body.get("seed")
         if seed is None:
             seed = int.from_bytes(os.urandom(4), "little")  # UI games are not evals; never recorded
-        elif not (isinstance(seed, int) and seed in TEST_SEEDS):
-            return err(400, "seed is test-only (300600-300699)")
+        elif not is_test_seed(seed):
+            return err(400, "seed is test-only (300600-300699, 300800-300899)")
         try:
             s = GameSession(os.urandom(8).hex(), seed, int(body.get("human_seat", 0)),
                             list(body.get("opponents", ["L2", "L2", "L2"])))
@@ -120,6 +120,23 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
                     return err(400, "kind must be offer, accept, reject, confirm or cancel")
             except PermissionError as e:
                 return err(409, str(e))
+            except (ValueError, TypeError) as e:
+                return err(400, str(e))
+            store.save(s)
+            return jsonify(s.payload())
+
+    @app.post("/api/games/<gid>/chat")
+    def chat(gid):
+        """The human's chat line {text}; may add one bot reply. Chat never changes the game."""
+        s = session_or_404(gid)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return err(400, "JSON body with text required")
+        with s.lock:
+            try:
+                s.chat_human(body.get("text"))
+            except ChatRateLimited as e:
+                return err(429, str(e))
             except (ValueError, TypeError) as e:
                 return err(400, str(e))
             store.save(s)

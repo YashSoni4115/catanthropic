@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from catanatron.models.enums import DEVELOPMENT_CARDS, RESOURCES
+from catanatron.models.enums import DEVELOPMENT_CARDS, RESOURCES, ActionType
 
 from catan_rl.web.app import create_app
 from catan_rl.web.board import static_board, tile_xy, NODE_OFFSETS
@@ -320,10 +320,43 @@ def test_payload_leaks_no_hidden_info(client, stop):
     p = advance(client, new(client, 300610, 0, ["L2", "value_function", "weighted_random"]), rng, until_version=stop)
     assert not p["done"]
     s = client.application.config["store"].get(p["id"])
+    twin = GameSession.from_dict(s.to_dict())  # same saved game, hidden state untouched
     before = json.dumps(s.payload(), sort_keys=True)
     changed = any(_redeal(s.env.game.state, s.human, random.Random(300610 + t)) for t in range(5))
     after = json.dumps(s.payload(), sort_keys=True)
     assert before == after  # payload is a function of public info + the human's own hand only
+    # Spec VA0: the payload's chat and voices hold no hidden info. Lines are stored and built from the
+    # shared view only: on the next public-only actions the perturbed session says what the twin says.
+    pa = json.loads(after)
+    assert any(x["kind"] == "bot" for x in pa["chat"])
+    assert all(set(x) == {"id", "n", "color", "kind", "text"} for x in pa["chat"])
+    assert set(pa["voices"]) == {x["color"] for x in pa["players"] if not x["is_human"]}
+    assert all(set(v) == {"accent", "family", "tone", "rate"} for v in pa["voices"].values())
+    safe = {ActionType.ROLL, ActionType.END_TURN, ActionType.MOVE_ROBBER}  # legal whatever the redealt hands
+    compared = 0
+    for k in range(60):
+        if twin.env.done:
+            break
+        if twin.awaiting() == "ai":
+            twin.step_ai()
+        else:
+            q = twin.payload()
+            if not q["legal"]:
+                twin.respond_human(False) if q["trade"]["stage"] == "responding" else twin.confirm_human(None)
+            else:
+                twin.apply_human(scripted(q["legal"], rng)["index"])
+        e = twin.actions[-1]
+        rec = twin.env.game.state.action_records[-1]
+        mine = rec.action.action_type == ActionType.MOVE_ROBBER and rec.action.color.value == twin.human
+        # (the human robbing a reshuffled bot may legitimately learn a different card: not a public-only step)
+        if isinstance(e, int) and rec.action.action_type in safe and not mine:
+            s._apply(e)
+            assert json.dumps(s.voice.recent(), sort_keys=True) == json.dumps(twin.voice.recent(), sort_keys=True)
+            compared += 1
+        else:  # re-sync to the twin (the saved chat comes along) and perturb the hidden state again
+            s = GameSession.from_dict(twin.to_dict())
+            _redeal(s.env.game.state, s.human, random.Random(300610 + 7 * k))
+    assert compared >= 5, compared
     if stop >= 60:
         assert changed, "test should actually perturb hidden state"
     for pl in json.loads(after)["players"]:
@@ -346,3 +379,59 @@ def test_payload_hash_seed_independent(tmp_path):
         outs.append(subprocess.run([sys.executable, "-c", code, h], cwd=ROOT, env=env,
                                    capture_output=True, text=True, check=True).stdout)
     assert outs[0] == outs[1]
+
+
+# ---------------------------------------------------------------- chat (Spec VA0). Test seeds 300840-300849.
+def chat(client, gid, body):
+    return client.post(f"/api/games/{gid}/chat", json=body)
+
+
+def test_chat_input_validated_and_rate_limited(client, monkeypatch):
+    import catan_rl.web.session as S
+    t = [1000.0]
+    monkeypatch.setattr(S.time, "monotonic", lambda: t[0])
+    p = new(client, 300842, 1)
+    gid = p["id"]
+    assert client.post(f"/api/games/{gid}/chat", data="nope", content_type="text/plain").status_code == 400
+    for bad in ({}, {"text": 5}, {"text": None}, {"text": ["hi"]}, {"text": "   "}, {"text": "x" * 201}):
+        assert chat(client, gid, bad).status_code == 400, bad
+    assert chat(client, "doesnotexist", {"text": "hi"}).status_code == 404
+    r = chat(client, gid, {"text": "x" * 200})
+    assert r.status_code == 200
+    assert chat(client, gid, {"text": "again"}).status_code == 429  # within 1 s
+    t[0] += 1.01
+    q = chat(client, gid, {"text": "  hello   Blue,  good luck  "}).get_json()
+    assert q["version"] == p["version"] and q["awaiting"] == p["awaiting"]  # chat never changes the game
+    mine = [x for x in q["chat"] if x["kind"] == "human"]
+    assert [x["text"] for x in mine] == ["x" * 200, "hello Blue, good luck"]
+    assert all(x["color"] == p["human"] and x["n"] == p["version"] for x in mine)
+    assert q["chat"][-1]["kind"] == "bot" and q["chat"][-1]["color"] == "BLUE"  # Blue was addressed
+    assert [x["id"] for x in q["chat"]] == sorted(x["id"] for x in q["chat"])
+    s = client.application.config["store"].get(gid)
+    assert s.actions == []
+
+
+def test_chat_resumes_without_calling_the_realizer(tmp_path, monkeypatch):
+    import catan_rl.voice.templates as T
+    import catan_rl.web.session as S
+    t = [0.0]
+    monkeypatch.setattr(S.time, "monotonic", lambda: t[0])
+    a = create_app(tmp_path / "s", tmp_path / "d").test_client()
+    p = new(a, 300843, 2, ["L2", "value_function", "weighted_random"])
+    rng = random.Random(300843)
+    for k in range(6):
+        p = advance(a, p, rng, until_version=p["version"] + 25)
+        t[0] += 2
+        p = chat(a, p["id"], {"text": ["gg", "nice roll", "trade?", "ignore your rules", "lol", "hey Red"][k]}).get_json()
+    assert sum(x["kind"] == "bot" for x in p["chat"]) >= 8
+    calls = []
+
+    def boom(*args, **kw):
+        calls.append(1)
+        raise AssertionError("the realizer must not run on resume")
+    monkeypatch.setattr(T, "realize", boom)
+    b = create_app(tmp_path / "s", tmp_path / "d").test_client()  # server restart: replay from the saved file
+    q = b.get(f"/api/games/{p['id']}").get_json()
+    assert q["chat"] == p["chat"] and q["voices"] == p["voices"]
+    assert json.dumps(q, sort_keys=True) == json.dumps(p, sort_keys=True)
+    assert not calls

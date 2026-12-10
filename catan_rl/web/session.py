@@ -11,12 +11,19 @@ human's per-viewer observation (env/observation.py), the public static board, th
 own legal actions (only when it is the human's turn), the open trade offer and answers
 (public in Catan) and a log built from the human's per-viewer events. Nothing about
 opponents' hands, dev identities, actual VP, deck order or why a bot accepted.
+
+Voice (Spec VA0, catan_rl/voice): after every applied action the bots' candidate lines are built from
+the shared view only (public state, public action, the human's events minus dev-buy identities), and
+the payload adds ``chat`` and ``voices`` (profile summaries). Lines are stored in the saved game and
+never regenerated on resume (replay runs the voice trackers with ``live=False``). Voice is output
+only: no agent, trader or env reads it, and it never touches a game RNG stream.
 """
 from __future__ import annotations
 
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -29,6 +36,9 @@ from catan_rl.belief import events as ev
 from catan_rl.env.actions import COLORS, DOMESTIC, to_index
 from catan_rl.env.env import CatanEnv
 from catan_rl.trade import rules as TR
+from catan_rl.voice.backends import get_backend
+from catan_rl.voice.director import VoiceDirector
+from catan_rl.voice.shared import StaticBoard, public_action, public_state, shared_events
 from catan_rl.web.board import RES_NAME, describe_action, static_board
 
 _ckpt = Path(os.environ.get("CATAN_WEB_CHECKPOINT", "checkpoints/ppo_FINAL.pt"))
@@ -39,7 +49,9 @@ OPPONENTS = {  # UI name -> agent factory key in catan_rl.eval.agents
     "alpha_beta": "alpha_beta",
     "weighted_random": "weighted_random",
 }
-TEST_SEEDS = range(300600, 300700)  # test-only fixed seeds (docs/baselines.md: U0 tests)
+TEST_SEEDS = (range(300600, 300700), range(300800, 300900))  # test-only fixed seeds (baselines.md: U0, VA0 tests)
+CHAT_MAX_CHARS = 200
+CHAT_MIN_INTERVAL_S = 1.0
 EV_RES = {"LUMBER": "wood", "BRICK": "brick", "WOOL": "sheep", "GRAIN": "wheat", "ORE": "ore"}
 LOG_MAX = 300
 
@@ -84,8 +96,17 @@ def _vec(d) -> Tuple[int, ...]:
     return tuple(int(d.get(r, 0)) for r in RES5)
 
 
+class ChatRateLimited(Exception):
+    pass
+
+
+def is_test_seed(seed) -> bool:
+    return isinstance(seed, int) and not isinstance(seed, bool) and any(seed in r for r in TEST_SEEDS)
+
+
 class GameSession:
-    def __init__(self, gid: str, seed: int, human_seat: int, opponents: List[str], actions=None):
+    def __init__(self, gid: str, seed: int, human_seat: int, opponents: List[str], actions=None,
+                 voice_state: Optional[Dict[str, Any]] = None, voice_backend=None):
         if not 0 <= human_seat <= 3:
             raise ValueError("human_seat must be 0..3")
         if len(opponents) != 3 or any(o not in OPPONENTS for o in opponents):
@@ -112,17 +133,28 @@ class GameSession:
         self.actions: List[int] = []
         self.log: List[Dict[str, Any]] = []
         self.last: Optional[Dict[str, Any]] = None
+        vs = voice_state or {}
+        self.voice = VoiceDirector(seed, order, self.human, StaticBoard(self.env.game.state.board.map),
+                                   get_backend() if voice_backend is None else voice_backend,
+                                   profiles=vs.get("profiles"), chat=vs.get("chat"))
+        self._vpub = public_state(self.env.game.state, Color(self.human))
+        self._last_chat_t = float("-inf")
+        self._replaying = True
         for a in actions or []:
             self._apply(a)
+        self._replaying = False
+        if voice_state is None and not actions:
+            self.voice.start(self._vpub)
 
     # ------------------------------------------------------------ persistence
     def to_dict(self) -> Dict[str, Any]:
         return {"id": self.gid, "seed": self.seed, "human_seat": self.human_seat,
-                "opponents": self.opponents, "actions": self.actions}
+                "opponents": self.opponents, "actions": self.actions, "voice": self.voice.to_dict()}
 
     @classmethod
-    def from_dict(cls, d: Dict[str, Any]) -> "GameSession":
-        return cls(d["id"], int(d["seed"]), int(d["human_seat"]), list(d["opponents"]), list(d["actions"]))
+    def from_dict(cls, d: Dict[str, Any], voice_backend=None) -> "GameSession":
+        return cls(d["id"], int(d["seed"]), int(d["human_seat"]), list(d["opponents"]), list(d["actions"]),
+                   voice_state=d.get("voice", {}), voice_backend=voice_backend)
 
     # ------------------------------------------------------------ engine
     @property
@@ -192,8 +224,33 @@ class GameSession:
         elif main and t not in DOMESTIC:
             self._window.setdefault(key, {"offers": 0, "tried": [], "closed": False})["closed"] = True
         self._log(actor, rec, self._pending)
+        self._observe_voice(rec)
         if not st.is_resolving_trade:
             self.trade = None
+
+    def _observe_voice(self, rec) -> None:
+        """Shared view only: public state, the public action, the human's events minus hidden cards."""
+        post = public_state(self.env.game.state, Color(self.human))
+        w = self.env.winner
+        self.voice.observe(len(self.actions), self._vpub, post, public_action(rec, self.trade),
+                           shared_events(self._pending, self.human), None if w is None else w.value,
+                           live=not self._replaying)
+        self._vpub = post
+
+    # ------------------------------------------------------------ chat (output only: never read by a bot)
+    def chat_human(self, text, now: Optional[float] = None) -> List[Dict[str, Any]]:
+        if not isinstance(text, str):
+            raise TypeError("text must be a string")
+        text = " ".join(text.split())
+        if not text:
+            raise ValueError("empty message")
+        if len(text) > CHAT_MAX_CHARS:
+            raise ValueError(f"message longer than {CHAT_MAX_CHARS} characters")
+        now = time.monotonic() if now is None else now
+        if now - self._last_chat_t < CHAT_MIN_INTERVAL_S:
+            raise ChatRateLimited("at most one message per second")
+        self._last_chat_t = now
+        return self.voice.human(self.version, text, self._vpub)
 
     def apply_human(self, index: int) -> None:
         if self.awaiting() != "human":
@@ -424,6 +481,8 @@ class GameSession:
             "last": self.last,
             "log": self.log[-80:],
             "vp_to_win": getattr(st, "vps_to_win", 10),
+            "chat": self.voice.recent(60),
+            "voices": self.voice.voices(),
         }
 
 

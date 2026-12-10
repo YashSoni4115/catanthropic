@@ -2,6 +2,7 @@ import "./style.css";
 import { api, ApiError, type GameState, type Legal } from "./api";
 import { HoloScene, PLAYER_COLORS, type MarkerSpec } from "./scene";
 import { TradeUI, cardsText } from "./trade";
+import { VoiceUI } from "./voice";
 
 const params = new URLSearchParams(location.search);
 const FAST = params.has("fast");
@@ -39,6 +40,7 @@ class App {
   modalOpen: "setup" | "over" | null = null;
   setupDismissable = false;
   trade: TradeUI;
+  voice = new VoiceUI({ gameId: () => this.state?.id ?? null });
 
   constructor() {
     this.trade = new TradeUI({ send: (b) => this.tradeSend(b), pname: (c) => this.pname(c), busy: () => this.busy || this.modalOpen !== null });
@@ -85,6 +87,7 @@ class App {
     this.scene.setBoard(s.id, s.board);
     this.scene.update(s);
     this.render();
+    this.voice.update(s);
     if (!newGame && prev && s.version > prev.version && s.last) this.playEffects(s);
     if (s.awaiting === "ai") void this.runAI();
     if (s.done) this.openOver();
