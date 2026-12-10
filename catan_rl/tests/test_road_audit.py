@@ -45,6 +45,21 @@ def test_fully_blocked_road_is_dead():
     assert rec["dead"] and not rec["spot"] and not rec["longest"] and not rec["port"]
 
 
+def test_path_to_open_sees_a_blocking_road():
+    """Regression: D0's "blocks" compared the opponent's distance after the build with a
+    before-distance that already treated the edge as blocked, so it was always False."""
+    class Board:
+        def __init__(self):
+            self.roads, self.buildings = {}, {}
+    adj = {0: [1], 1: [0, 2], 2: [1, 3], 3: [2, 4], 4: [3]}
+    b = Board()
+    b.buildings[0] = (Color.RED, "SETTLEMENT")
+    before = R.path_to_open(b, adj, Color.RED)
+    assert before == 2  # 1 is next to RED's settlement, 2 is the nearest open spot
+    b.roads[(1, 2)] = Color.BLUE
+    assert R.path_to_open(b, adj, Color.RED) > before
+
+
 def test_spare_wood_brick():
     h = dict(WOOD=1, BRICK=1, SHEEP=0, WHEAT=0, ORE=0)
     assert R.spare_wood_brick(h)

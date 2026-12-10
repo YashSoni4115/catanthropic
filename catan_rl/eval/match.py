@@ -42,12 +42,18 @@ def play_one(job) -> dict:
     seat_agents = {c: s.factory(c) for c, s in specs.items()}
     t = time.perf_counter()
     track = [c for c, s in specs.items() if s.needs_belief]
-    env = CatanEnv(track_viewers=track, record_events=False).reset(seed, seat_agents)
+    env = CatanEnv(track_viewers=track, record_events=False)
+    traders = {c: s.trader(c) for c, s in specs.items() if s.trader is not None}
+    driver = None
+    if traders:
+        from catan_rl.trade.driver import TradeDriver
+        driver = env.pre_decision = TradeDriver(traders)
+    env.reset(seed, seat_agents)
     env.play()
     st = env.game.state
     assert list(st.colors) == order, "turn order drifted from seats stream"
     w = env.winner
-    return {
+    out = {
         "seed": seed, "rotation": rot,
         "agents": {c.value: lineup[slot_of[c]] for c in order},
         "slots": {c.value: slot_of[c] for c in order},
@@ -62,6 +68,9 @@ def play_one(job) -> dict:
         "agent_decisions": env.agent_decisions,
         "wall_time": time.perf_counter() - t,
     }
+    if driver is not None:
+        out["trades"] = driver.summary(slot_of)
+    return out
 
 
 def run_match(agent_names: Sequence[str], n_seeds: int, seed_base: int = 0, workers: int = 1) -> List[dict]:

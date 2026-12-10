@@ -59,15 +59,14 @@ def _owner(board, u, v):
     return board.roads.get((u, v), board.roads.get((v, u)))
 
 
-def path_to_open(board, adj, color, blocked_edge=None) -> float:
+def path_to_open(board, adj, color) -> float:
     """0-1 BFS: fewest new roads ``color`` needs to reach an open spot (own roads cost 0).
-    Cannot cross other colors' roads, ``blocked_edge``, or pass through enemy buildings."""
+    Cannot cross other colors' roads or pass through enemy buildings."""
     b = board.buildings
     starts = sorted({n for e, c in board.roads.items() if c == color for n in e}
                     | {n for n, (c, _) in b.items() if c == color})
     dist = {n: 0 for n in starts}
     dq = deque(starts)
-    blk = set(blocked_edge) if blocked_edge else None
     while dq:
         n = dq.popleft()
         d = dist[n]
@@ -76,8 +75,6 @@ def path_to_open(board, adj, color, blocked_edge=None) -> float:
         if n in b and b[n][0] != color:
             continue
         for m in adj[n]:
-            if blk is not None and {n, m} == blk:
-                continue
             o = _owner(board, n, m)
             if o is not None and o != color:
                 continue
@@ -136,8 +133,7 @@ def attach_audit(env, subject_colors) -> List[dict]:
             len_before = b.road_lengths.get(action.color, 0)
             h = hand(st, action.color)
             free = bool(st.is_road_building)
-            opp = {c: path_to_open(b, adj, c, blocked_edge=action.value)
-                   for c in st.colors if c != action.color}
+            opp = {c: path_to_open(b, adj, c) for c in st.colors if c != action.color}
         orig(action)
         if hit:
             rec = classify(st.board, adj, action.color, tuple(action.value), len_before, h, free, opp)

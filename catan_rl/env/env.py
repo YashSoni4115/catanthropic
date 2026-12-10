@@ -31,6 +31,8 @@ class CatanEnv:
         self.track_viewers = frozenset(getattr(c, "value", c) for c in track_viewers)
         self.auto_forced, self.record_events = auto_forced, record_events
         self.on_event: Optional[Callable[[str, object], None]] = None  # hook(viewer, event)
+        # hook(env) before every decision in _advance; may apply actions itself (catan_rl.trade window)
+        self.pre_decision: Optional[Callable[["CatanEnv"], None]] = None
 
     # ------------------------------------------------------------------ lifecycle
     def reset(self, seed: int, seat_agents: Union[Sequence[Agent], Dict[object, Agent]]) -> "CatanEnv":
@@ -107,6 +109,8 @@ class CatanEnv:
 
     def _advance(self) -> None:
         while not self.done:
+            if self.pre_decision is not None:
+                self.pre_decision(self)
             acts = self.game.playable_actions
             if self.auto_forced and len(acts) == 1:
                 self.forced_decisions += 1

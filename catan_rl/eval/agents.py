@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import importlib
 from dataclasses import dataclass
-from typing import Callable, Dict
+from typing import Callable, Dict, Optional
 
 from catanatron.models.player import RandomPlayer
 from catanatron.players.minimax import AlphaBetaPlayer
@@ -22,16 +22,19 @@ class AgentSpec:
     factory: Callable  # color -> seat agent
     peeking: bool = False
     needs_belief: bool = False  # the env must run a BeliefTracker for this seat (callback uses env.determinize)
+    trader: Optional[Callable] = None  # color -> player-trade policy (catan_rl.trade); None = never trades
 
 
 REGISTRY: Dict[str, AgentSpec] = {}
+TRADE_LAMBDA = {"ppo_trade": 1.0, "ppo_trade_half": 0.5, "ppo_trade_naive": 0.0}  # Spec T1 lambda per name
 
 
-def register(name: str, factory: Callable, peeking: bool = False, needs_belief: bool = False) -> None:
+def register(name: str, factory: Callable, peeking: bool = False, needs_belief: bool = False,
+             trader: Optional[Callable] = None) -> None:
     """Register our own agent. ``factory(color)`` returns a callback ``(env, color) -> index``
     (or a catanatron Player). With workers > 1, register at import time of a module the
     workers also import, or pass the agent as "package.module:factory"."""
-    REGISTRY[name] = AgentSpec(name, factory, peeking, needs_belief)
+    REGISTRY[name] = AgentSpec(name, factory, peeking, needs_belief, trader)
 
 
 register("random", RandomPlayer)
@@ -57,6 +60,20 @@ register("bc_policy", _bc_policy)
 
 
 def get(name: str) -> AgentSpec:
+    if name not in REGISTRY and name.endswith("+resp"):  # <bot>+resp: same bot, trades by the scripted rule
+        base = get(name[: -len("+resp")])
+        from catan_rl.trade.rules import RuleTrader
+        register(name, base.factory, base.peeking, base.needs_belief, trader=RuleTrader)
+    prefix = name.split(":", 1)[0]
+    if name not in REGISTRY and prefix in TRADE_LAMBDA:  # ppo_trade[_naive|_half]:<checkpoint>
+        path, lam = name[len(prefix) + 1:], TRADE_LAMBDA[prefix]
+        base = get(f"ppo:{path}")
+
+        def trader(c, path=path, lam=lam):
+            from catan_rl.rl.agent import load_net
+            from catan_rl.trade.valuer import ValueTrader
+            return ValueTrader(c, load_net(path), lam)
+        register(name, base.factory, base.peeking, base.needs_belief, trader=trader)
     if name not in REGISTRY and name.startswith("ppo:"):  # ppo:<checkpoint path>, argmax, non-peeking
         path = name[4:]
         from catan_rl.rl.agent import needs_belief
