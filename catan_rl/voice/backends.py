@@ -82,7 +82,10 @@ class MLXGenerator:
         key = (base, adapter or "")
         with MLXGenerator._lock:
             if key not in MLXGenerator._cache:
-                MLXGenerator._cache[key] = load(base, adapter_path=adapter or None)
+                from catan_rl.voice.teacher import add_stop_tokens
+                model, tok = load(base, adapter_path=adapter or None)
+                add_stop_tokens(tok)  # <|endoftext|> too, exactly as the student eval does
+                MLXGenerator._cache[key] = (model, tok)
         self.model, self.tok = MLXGenerator._cache[key]
 
     def __call__(self, prompt: str, seed: int, max_tokens: int, deadline: float) -> Optional[str]:

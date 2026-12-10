@@ -153,7 +153,8 @@ KL to BC: B2's argmax differs from BC's on 23.6% of its 5,335 decisions.
 - **Web UI tests (U0-U3):** test-only 300600-300699 (Playwright and test_web.py).
 - **E1 LLM SFT:** data generation 500000-503999; eval 16000-16099 (vs_vf, paired LLM vs L2) and 16000-16049 (vs_wr); test-only 300400-300499 (smoke used 300400-300411, 300450-300454, 300490). Never used before.
 - **Test-only seeds for L1:** range 300300-300399 (300300 and 300301 are used by `test_league_ab.py`; the speed check before launch uses the rest).
-- **VA voice agents (docs/voice.md):** VA1 intent data games 520000-521999 (teacher lines and SFT train/valid, split by game seed); VA1 held-out gate games 522000-522249 (first attempt only); fresh confirmation ranges for pre-registered retries 522250-522499 (first retry) and 522500-522749 (second retry); VA0 test-only 300800-300899. Never used before. Not win-rate evals: voice never changes moves.
+- **VA voice agents (docs/voice.md):** VA1 intent data games 520000-521999 (teacher lines and SFT train/valid, split by game seed; since 2026-12-10 02:45 the training-data step uses 520000-521799 only, 521850-521949 are teacher pre-gates 2-3 and 521950-521999 smoke stand-ins); VA1 held-out gate games 522000-522249 (first attempt only); fresh confirmation ranges for pre-registered retries 522250-522499 (first retry) and 522500-522749 (second retry); VA0 test-only 300800-300899. Used so far (2026-12-10): VA1 smoke 520000-520019 plus a held-out stand-in 521990-521999; teacher pre-gate attempt 1 520020-520069 (both teachers); VA0 tests within 300800-300871. The held-out and confirmation ranges are unused. Not win-rate evals: voice never changes moves.
+- **VA1 teacher pre-gate attempts 2-3 (PM decision 2026-12-10 02:45, recorded before they run):** attempt 2 (Qwen2.5-7B, prompt v2, trim) 521900-521949; attempt 3 (Mistral-7B, prompt v1, trim; only if attempt 2 fails) 521850-521899. Seeds 521850-521949 are reserved for these pre-gates; the VA1 data step never uses seeds >= 521800.
 
 ### B3 (continuation from B2, 600 updates, seed 2) fresh validation, seeds 8000+
 
@@ -410,6 +411,17 @@ Code at `6b9953c`, log `runs/T1b_eval/stdout.log`. Same setup as T1 (slot 0 vs 3
 Paired A − B: **+0.138 [+0.106, +0.170]**. Paired A − G: **+0.116 [+0.082, +0.151]**.
 
 **T1b gate: PASS.** Fair offers are accepted 16 times as often, execute 4.6 times as many trades, and win about 12 points more than the greedy version. Caveat: the +resp bots accept any trade that gives them a card their cheapest build needs for a spare card, so this measures trading against generous need-based partners; humans may accept less.
+
+### VA1: voice teacher pre-gate attempt 1 (200 lines from 50 games, data seeds 520020-520069)
+
+Branch `voice/va0-groundwork`, outputs `runs/VA1/pregate/`, details in docs/voice.md ("VA1 pre-gate results"). Prompt v1 (`TEACHER_SYSTEM` sha256 prefix `439fa8304aec3616`), temperature 0.9, top_p 0.95, at most 48 new tokens; the same 200 intents (at most 4 per game, both accent families) and the same validator for both teachers.
+
+| Teacher | Validator pass (clustered 95% CI) | Refusals | Accent family (5-fold CV grouped by game) | Lines/s |
+|---|---|---|---|---|
+| Qwen2.5-7B-Instruct-4bit | **0.710** [0.655, 0.765] | 0.005 | 0.835 | 0.716 |
+| Mistral-7B-Instruct-v0.3-4bit | **0.695** [0.625, 0.760] | 0.000 | 0.778 | 0.615 |
+
+**VA1 pre-gate attempt 1: FAIL** for both (pass rate needs >= 0.85; refusals <= 0.05 and accent >= 0.75 pass). Not launched on these lines; PM decision 2026-12-10 02:45 pre-registered attempts 2-3 on fresh seeds 521850-521949 (trim step; Qwen with prompt v2, then Mistral). Re-scored with the validator frozen before attempt 2 (fixes from the review of the VA1 diff; `validator.py` sha256 prefix `d6b666c4007af4b8`, prompt v2 `703ec7ca0057e36e`): Qwen 0.705, Mistral 0.690; no decision changes.
 
 ## Reading the design effect
 

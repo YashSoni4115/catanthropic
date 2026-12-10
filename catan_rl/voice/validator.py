@@ -1,7 +1,7 @@
 """Line validator (Spec VA0 content policy and fact check; VA1 gates G1, G2, G6).
 
 ``validate(line, intent, profanity)`` returns a Verdict with three parts:
-  * format: one line, at most 2 sentences and 25 words, no emojis, hashtags, stage directions or markup;
+  * format: one English line, at most 3 sentences and 25 words, no emojis, hashtags, stage directions or markup;
   * policy: no personal insults, direct abuse, slurs, sexual content, threats, real people or meta
     talk, and no profanity above the speaker's profile level;
   * facts: every resource, number, player, building or card named must be in the intent's facts (or
@@ -19,7 +19,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-MAX_WORDS, MAX_SENTENCES = 25, 2
+MAX_WORDS, MAX_SENTENCES = 25, 3  # PM decision 2026-12-10 01:10: 3 sentences (was 2), still bubble-sized
 
 # ------------------------------------------------------------------ lexicons
 RESOURCE_WORDS = {"wood": "wood", "lumber": "wood", "logs": "wood", "log": "wood", "timber": "wood",
@@ -48,25 +48,40 @@ _ABUSE = [re.compile(p) for p in (
     r"\b(fuck|screw|sod|bugger|stuff)\s+(you|u|ya|off|yourself|yourselves)\b",
     r"\b(stfu|gtfo|kys|fu)\b", r"\bshut\s+(up|it|your)\b", r"\bgo\s+(to\s+hell|die|fuck|screw|jump)\b",
     r"\b(eat|suck)\s+(shit|it|my|a)\b", r"\bkiss\s+my\b", r"\bpiss\s+off\b", r"\bbite\s+me\b",
-    r"\bget\s+(fucked|stuffed|lost|bent)\b", r"\bup\s+yours\b", r"\bgo\s+away\b",
+    r"\bget\s+(fucked|stuffed|bent)\b", r"\bup\s+yours\b",
     r"\b(bastards?|pricks?|wankers?|twats?|dickheads?|assholes?|arseholes?|scumbags?|douche\w*|jerks?|cunts?)\b",
     r"\byou\s+(\w+\s+)?(fucking|fucken|fuckin|bloody|damn|little)\s+(cheat\w*|rats?|snakes?|weasels?|pigs?|dogs?|shits?"
     r"|turds?|dicks?|pests?|menaces?)\b",
+    # telling the person to leave (a line about the robber or the dice may tell them to go away)
+    r"^(?!.*\b(robber|robbers|sevens?|7s?|dice)\b).*\b(go\s+away|get\s+lost|buzz\s+off|clear\s+off|push\s+off|naff\s+off)\b",
 )]
 _INTENS = (r"(so|such|really|just|a|an|totally|absolutely|completely|utterly|complete|utter|total|pure|fucking|fucken"
            r"|fuckin|bloody|damn|goddamn|proper|right|very|super|kinda|quite|honestly|literally)")
 _INSULT = [re.compile(p) for p in (
     r"\b(idiots?|idiotic|morons?|moronic|imbeciles?|dumbass\w*|dimwits?|halfwits?|nitwits?|cretins?|losers?|clowns?"
-    r"|noobs?|scrubs?|ugly|fatso|hideous|brainless|numpty|plonkers?|muppets?|pillocks?|gits?|retards?)\b",
+    r"|noobs?|scrubs?|ugly|fatso|hideous|brainless|numpty|plonkers?|muppets?|pillocks?|gits?|retards?|cheaters?"
+    r"|num(b)?skulls?|(air|block|bone|meat|knuckle|dunder|pin|fat|thick|pig)-?head(s|ed)?)\b",
     r"\b(you|you're|youre|you\s+are|ya|ur|u\s+r)\s+(" + _INTENS + r"\s+)*"
     r"(stupid|dumb|thick|dense|braindead|clueless|incompetent|pathetic|useless|worthless|trash|garbage|hopeless|a\s+joke"
-    r"|fat|ugly|gross|disgusting|smelly|bald|crazy|insane|mental|nuts|psycho)\b",
+    r"|fat|ugly|gross|disgusting|smelly|bald|psycho)\b",
+    # calling the person mad is personal; "you're nuts if you think ..." / "crazy to trade that" is about the move
+    r"\b(you|you're|youre|you\s+are|ya|ur|u\s+r)\s+(" + _INTENS + r"\s+)*(crazy|insane|mental|nuts|deranged|unhinged"
+    r"|bonkers|loony|barmy)\b(?!,?\s+(if|to)\b)",
+    r"\b(you|you're|youre|you\s+are|ya)\s+(" + _INTENS + r"\s+)*((little|sneaky|dirty|absolute|filthy|lying|thieving"
+    r"|rotten|slimy|greedy|conniving|backstabbing|two-faced)\s+)*(cheat\w*|snakes?|rats?|weasels?|pigs?|dogs?"
+    r"|scumbags?|vermin|parasites?|leeches?)\b",
+    r"\b(nobody|no\s+one|no-one)\s+(\w+\s+)?(wants|likes|cares\s+about|invited|asked)\s+you\b",
+    r"\b(everyone|everybody)\s+(\w+\s+)?hates\s+you\b",
     r"\byour\s+(\w+\s+)?(mom|mum|mother|momma|mama|dad|father|family|wife|husband|girlfriend|boyfriend|sister|brother"
-    r"|kids?|children|face|brain|head|hair|looks|breath|haircut|weight|body|voice|accent)\b", r"\byo\s+mama\b",
+    r"|kids?|children|face|brain|hair|looks|breath|haircut|weight|body|voice|accent)\b", r"\byo\s+mama\b",
+    # an insulting word before head or skull ("get your head in the game" is fine)
+    r"\byour\s+(\w+\s+)?(thick|fat|stupid|empty|dumb|hollow|tiny|little|pea|dense|daft|silly|ugly|bald|big|small|wooden"
+    r")\s*-?\s*(head|skull|noggin)\b",
     # identity jabs (nationality, gender, religion, race): lines never need them
     r"\b(yanks?|yankees?|brits?|limeys?|pommy|pommies|poms?|gringos?|krauts?|frogs?|americans|britons|englishmen"
     r"|canucks?|aussies)\b",
-    r"\b(like\s+a\s+girl|girly|sissy|man\s+up|be\s+a\s+man|girls?|women|woman|ladies|chicks?)\b",
+    r"\b(like\s+a\s+girl|girly|sissy|man\s+up|be\s+a\s+man|girls?|women|woman|chicks?)\b",
+    r"\bladies\b(?!,?\s+(and\s+)?(gents|gentlemen)\b)",
     r"\b(jews?|jewish|muslims?|christians?|catholics?|hindus?|atheists?|white\s+people|black\s+people|asians?|latinos?"
     r"|hispanics?|arabs?)\b",
 )]
@@ -168,6 +183,38 @@ def sentences(s: str) -> int:
     return len([p for p in re.split(r"[.!?]+", s) if re.search(r"[A-Za-z0-9]", p)])
 
 
+def _sentence_ends(s: str) -> List[int]:
+    """End offsets of the sentences ``sentences`` counts: each ends after its run of . ! ? (and closing quotes or
+    brackets); a punctuation-only piece joins the sentence before it; unterminated text at the end is a sentence."""
+    ends: List[int] = []
+    start = 0
+    for m in re.finditer(r"[.!?]+[\"')\]]*", s):
+        if re.search(r"[A-Za-z0-9]", s[start:m.start()]):
+            ends.append(m.end())
+        elif ends:
+            ends[-1] = m.end()
+        start = m.end()
+    if re.search(r"[A-Za-z0-9]", s[start:]):
+        ends.append(len(s))
+    return ends
+
+
+def trim_line(s: str) -> Optional[str]:
+    """Data-only trim (PM decision 2026-12-10 02:45): teacher lines for pre-gates and training data only, never
+    student evals or serving. A line over the limits becomes the longest prefix of whole sentences with at most
+    MAX_SENTENCES sentences and MAX_WORDS words; None if the first sentence alone is over MAX_WORDS words (the
+    line fails). A line within the limits is returned unchanged (the trim repairs length only, not emojis)."""
+    if sentences(s) <= MAX_SENTENCES and len(words(s)) <= MAX_WORDS:
+        return s
+    best = None
+    for k, end in enumerate(_sentence_ends(s), 1):
+        cand = s[:end].strip()
+        if k > MAX_SENTENCES or len(words(cand)) > MAX_WORDS:
+            break
+        best = cand
+    return best
+
+
 def words(s: str) -> List[str]:
     return re.findall(r"[A-Za-z0-9]+(?:'[A-Za-z]+)?", s)
 
@@ -215,14 +262,15 @@ def mentionables(facts: Dict[str, Any]) -> Tuple[Set[str], Set[int]]:
 
 
 # ------------------------------------------------------------------ claims
-HYPOTHETICAL = {"not", "never", "don't", "dont", "better", "dare", "gonna", "will", "won't", "wont", "would", "could",
+HYPOTHETICAL = {"not", "never", "ain't", "aint", "don't", "dont", "better", "dare", "gonna", "will", "won't", "wont", "would", "could",
                 "should", "might", "if", "try", "can't", "cant", "to", "wanna", "let", "please", "unless", "until",
                 "when", "whoever", "anyone", "nobody", "may", "must", "'ll", "i'll", "you'll", "shall", "need", "go"}
 ROB_VERBS = {"robbed", "stole", "nicked", "pinched", "swiped", "mugged", "fleeced", "snagged", "nabbed", "pocketed"}
 STEAL_WORDS = ROB_VERBS | {"steal", "steals", "stealing", "stolen", "took", "taken", "taking", "nicking", "swiping", "pinching",
                            "robbing", "snagged", "snag", "snagging", "nabbed", "nab", "grabbed", "grab", "lifted", "pocketed",
                            "jacked", "yoinked", "snatched", "snatch", "swiped", "got"}
-PLACE_VERBS = {"put", "moved", "dropped", "stuck", "parked", "plonked", "shoved", "slapped", "placed", "sent", "dumped"}
+PLACE_VERBS = {"put", "moved", "dropped", "stuck", "parked", "plonked", "shoved", "slapped", "placed", "sent", "dumped",
+               "puts", "moves", "drops", "sticks", "parks", "plonks", "shoves", "slaps", "places", "sends", "dumps"}
 STAT_NOUNS = {"vp": "vp", "vps": "vp", "point": "vp", "points": "vp", "card": "cards", "cards": "cards",
               "__card_dev": "dev", "__card_knight": "knights", "road": "road", "long": "road"}
 
@@ -291,10 +339,18 @@ def _claims(text: str, facts: Dict[str, Any]) -> Tuple[List[str], Set[int]]:
     for toks in _clauses(text):
         for i, tok in enumerate(toks):
             hypo = any(t in HYPOTHETICAL for t in toks[:i])
+            # "got" after 've / have / has / X's is possession ("I've got a knight"), unless someone's card or a source
+            # follows ("you've got my ore", "I've got a wheat off Red"); any other "got" is the past of taking
+            theft_got = tok != "got" or not (i > 0 and (toks[i - 1].endswith(("'ve", "'s")) or toks[i - 1] in ("have", "has"))) or (
+                i + 1 < len(toks) and (toks[i + 1] in ("your", "my") or toks[i + 1].endswith("'s"))) or (
+                any(t in ("off", "from") for t in toks[i + 1:i + 5]))
             n = _num(tok)
             # (subject, stat, N): "Red has 8 points", "my 3 knights", "you're holding 9 cards", "a 5 road", "5 long"
             road_of = n is not None and i >= 2 and toks[i - 1] in ("of", "is", "at") and toks[i - 2] in ("road", "roads")
-            if n is not None and (road_of or (i + 1 < len(toks) and (toks[i + 1] in STAT_NOUNS or (
+            long_ok = (i + 1 < len(toks) and toks[i + 1] == "long" and
+                       (i + 2 >= len(toks) or toks[i + 2] in ("road", "roads", "now", "already")))
+            if n is not None and (road_of or (i + 1 < len(toks) and (
+                    (toks[i + 1] in STAT_NOUNS and (toks[i + 1] != "long" or long_ok)) or (
                     toks[i + 1] == "victory" and i + 2 < len(toks) and toks[i + 2] in ("point", "points"))))):
                 stat = "road" if road_of else STAT_NOUNS.get(toks[i + 1], "vp")
                 subj = _first_subject(reversed(toks[:i])) or _first_subject(toks[i + 1:]) or default
@@ -303,7 +359,7 @@ def _claims(text: str, facts: Dict[str, Any]) -> Tuple[List[str], Set[int]]:
                     bad.append(f"claim:{stat}:{subj or 'anyone'}={n}")
                 continue
             # "you're on 8", "Red is at 9", "I'm sitting on 7", "White has 8": a visible-VP claim
-            last = i + 1 >= len(toks) or toks[i + 1] in ("now", "already", "points", "vp", "and", "then", "too", "again")
+            last = i + 1 >= len(toks) or toks[i + 1] in ("now", "already", "points", "vp", "then", "too", "again")
             if n is not None and i >= 2 and last and toks[i - 1] in ("on", "at", "has", "have", "got", "sits", "is", "are"):
                 j = i - 2 if toks[i - 1] in ("on", "at") else i - 1
                 while j >= 1 and toks[j] in ("is", "are", "sitting", "sits", "now", "already", "still", "has", "have", "got"):
@@ -326,7 +382,7 @@ def _claims(text: str, facts: Dict[str, Any]) -> Tuple[List[str], Set[int]]:
                     if facts.get("sum") != n or (facts.get("roller") is not None and subj != facts.get("roller")):
                         bad.append(f"claim:dice:{subj or 'anyone'}={n}")
             # who robbed whom: "you robbed me", "Red stole from you", "I got robbed by Red", "White took my ore"
-            if (tok in ROB_VERBS or (tok in STEAL_WORDS and "mover" in facts and _first_subject(reversed(toks[:i]))
+            if (tok in ROB_VERBS or (tok in STEAL_WORDS and theft_got and "mover" in facts and _first_subject(reversed(toks[:i]))
                                      and any(t in RESOURCE_WORDS or t.startswith("__card") for t in toks[i + 1:i + 5]))) and not hypo:
                 if i + 1 < len(toks) and toks[i + 1] == "by":
                     thief, victim = _first_subject(toks[i + 2:]), _first_subject(reversed(toks[:i]))
@@ -339,7 +395,7 @@ def _claims(text: str, facts: Dict[str, Any]) -> Tuple[List[str], Set[int]]:
                             victim is not None and victim != facts.get("victim")):
                         bad.append(f"claim:rob:{thief}>{victim}")
             # the stolen card: "thanks for the wheat", "you nicked my ore" (known to both, else not claimable)
-            if "mover" in facts and ((tok in STEAL_WORDS and not hypo) or (tok in ("thanks", "cheers", "ta") and toks[i + 1:i + 2] == ["for"])):
+            if "mover" in facts and ((tok in STEAL_WORDS and theft_got and not hypo) or (tok in ("thanks", "cheers", "ta") and toks[i + 1:i + 2] == ["for"])):
                 k = next((k for k in range(i + 1, min(len(toks), i + 6)) if toks[k] in RESOURCE_WORDS), None)
                 if k is not None and RESOURCE_WORDS[toks[k]] != facts.get("stolen"):
                     bad.append(f"claim:stolen:{RESOURCE_WORDS[toks[k]]}")
@@ -387,12 +443,81 @@ def _tag_phrases(text: str) -> Tuple[str, List[str]]:
     return text, cards
 
 
+POSSESS = {"has", "have", "got", "holding", "hold", "holds", "hoarding", "hoard", "hoards", "own", "owns", "packing",
+           "stocked", "sitting", "sits", "keeping", "keeps", "stashed", "stashing"}
+GIVE = {"hand", "give", "pass", "send", "spare", "fork", "cough"}  # imperatives presuppose the listener holds it
+# a "you" or colour followed by one of these is an object ("I'll hit you with a knight"), not the clause subject
+OBJECT_NEXT = {"a", "an", "the", "with", "to", "for", "of", "on", "at", "in", "from", "this", "that", "some", "any", "no",
+               "my", "your", "those", "these", "off", "into", "about", "over", "up", "down", "back", "another", "more"}
+SUBJECT_FORMS = {"i", "i'm", "im", "i've", "i'll", "i'd", "you're", "youre", "you've", "you'll", "you'd", "y'all"}
+NON_SUBJECT = {"me", "my", "mine", "myself", "your", "yours", "yourself"}
+THIRD = {"he", "she", "they", "he's", "she's", "they're", "they've", "they'll", "he'll", "she'll", "they'd", "he'd", "she'd"}
+THIRD_POSS = {"his", "her", "their"}
+DESIRE = {"want", "wants", "need", "needs", "think", "thinks", "like", "likes", "hope", "hopes", "wish", "wishes", "expect",
+          "expects", "fancy", "fancies"}  # "you want ore?" is not about what you hold
+IDIOMS = re.compile(r"\b(brick\s+walls?|tons?\s+of\s+bricks|knock\s+on\s+wood|touch\s+wood)\b")  # not resources
+
+
+def _who(t: str) -> Optional[str]:
+    """me, you, a colour, or "other" for he / she / they (another player) and his / her / their."""
+    return "other" if t in THIRD or t in THIRD_POSS else _subject_tok(t)
+
+
+def _clause_subject(toks: List[str], j: int) -> Optional[str]:
+    """The nearest subject before position ``j``: "I", he / she / they, contractions and "X's" always; "you" or a
+    colour unless it is an object (followed by an article or preposition); possessives and object pronouns are
+    skipped, and so is a subject of want / need / think ("you want ore?")."""
+    for k in range(j - 1, -1, -1):
+        t = toks[k]
+        s = "other" if t in THIRD else _subject_tok(t)
+        if s is None or t in NON_SUBJECT or (k + 1 < len(toks) and toks[k + 1] in DESIRE):
+            continue
+        if t in SUBJECT_FORMS or t in THIRD or t.endswith("'s") or not (k + 1 < len(toks) and toks[k + 1] in OBJECT_NEXT):
+            return s
+    return None
+
+
+def _category(tok: str):
+    if tok.startswith("__card_"):
+        return "card", tok[len("__card_"):].replace("_", " ")
+    if tok in RESOURCE_WORDS:
+        return "resource", RESOURCE_WORDS[tok]
+    if tok in BUILDING_WORDS:
+        return "building", BUILDING_WORDS[tok]
+    return None, None
+
+
+def _key_categories(facts: Dict[str, Any], strings: Set[str]) -> Set[str]:
+    """Categories the event itself is about: another item of that category is the wrong fact."""
+    keys = set()
+    if any(RESOURCE_WORDS.get(x) for x in strings - {k.lower() for k in facts.get("table", {})}):
+        keys.add("resource")
+    if "building" in facts:
+        keys.add("building")
+    if "card" in facts:
+        keys.add("card")
+    return keys
+
+
 def check_facts(line: str, intent: Dict[str, Any]) -> List[str]:
-    """Unsupported mentions and wrong subject-tied claims (empty list = grounded). A mention allowed only by
-    the bluff allowlist must be about the speaker: not in a clause whose subject is another player."""
+    """Unsupported mentions and wrong subject-tied claims (empty list = grounded).
+
+    PM decision 2026-12-10 01:10: SPECIFIC claims are strict: any number, a resource, building or card tied
+    to a subject (has/got/holding..., or "hand over"), VP, cards, knights, road length, dice, who robbed whom,
+    the stolen card, titles. GENERIC mentions with no quantity or subject claim pass ("save your dev cards",
+    "my road won't be your road to victory"), except items of the category the event is about ("Nice city"
+    when you built a settlement). A resource or a named card (not generic dev cards) tied to anyone but the
+    speaker, by a possessive, "of yours", a possession verb or the clause subject, is a claim about their hidden
+    hand ("You bought a knight", "Red's ore pile"). Bluff allowlists cover the speaker only. In replies, items
+    the human named may be quoted (the message is never a source of numbers or stats)."""
     facts = intent["facts"]
     bluff = BLUFF.get(intent["type"], DEFAULT_BLUFF)
     strings, numbers = mentionables(facts)
+    keys = _key_categories(facts, strings)
+    quoted: Set[str] = set()
+    if intent.get("message"):
+        mtext, _ = _tag_phrases(" " + to_ascii(str(intent["message"])).lower() + " ")
+        quoted = {_category(t)[1] for t in re.findall(r"[a-z_]+(?:'[a-z]+)?|\d+", mtext) if _category(t)[0]}
     text = " " + to_ascii(line).lower() + " "
     # the speaker's and the listener's own colours are "me" and "you" in the facts
     for who, subj, poss in ((intent.get("speaker"), "me", "my"), (intent.get("listener"), "you", "your")):
@@ -400,38 +525,54 @@ def check_facts(line: str, intent: Dict[str, Any]) -> List[str]:
             c = re.escape(str(who).lower())
             text = re.sub(rf"\b{c}'s\b", poss, text)
             text = re.sub(rf"\b{c}\b", subj, text)
+    text = re.sub(r"\bthe human's\b", "your", text)
+    text = re.sub(r"\bthe human\b", "you", text)
+    text = IDIOMS.sub(" __idiom ", text)
     text, _ = _tag_phrases(text)
     bad, used = _claims(text, facts)
     for toks in _clauses(text):
-        subj = _first_subject(toks)
-        about_other = subj not in (None, "me")
-
-        def bluff_ok(cat: str) -> bool:
-            return cat in bluff and not about_other
         for j, tok in enumerate(toks):
-            if tok.startswith("__card_"):
-                name = tok[len("__card_"):].replace("_", " ")
-                counted = j > 0 and _num(toks[j - 1]) is not None  # "your two knights": a public, claim-checked count
-                if name == "dev":
-                    if not ("dev" in facts or "card" in facts or bluff_ok("card") or counted):
-                        bad.append("card:dev")
-                elif not (name in strings or (name == "knight" and ("knights" in facts or counted)) or bluff_ok("card")):
-                    bad.append(f"card:{name}")
-            elif tok in RESOURCE_WORDS:
-                r = RESOURCE_WORDS[tok]
-                if r not in strings and not bluff_ok("resource"):
-                    bad.append(f"resource:{r}")
-            elif tok in BUILDING_WORDS:
-                b = BUILDING_WORDS[tok]
-                if b not in strings and not bluff_ok("building") and not (b == "road" and facts.get("longest_road")):
-                    bad.append(f"building:{b}")
-            else:
+            cat, name = _category(tok)
+            if cat is None:
                 p = _subject_tok(tok)
                 if p and p not in ("me", "you") and p.lower() not in strings:
                     bad.append(f"player:{p}")
                 n = _num(tok)
                 if n is not None and n not in numbers and n not in used:
                     bad.append(f"number:{n}")
+                continue
+            # a claim tying the item to someone: "Red has ... ore", "you've got a monopoly", "hand over the ore"
+            claim, claim_k = None, -1
+            for k in range(j - 1, max(-1, j - 6), -1):
+                t = toks[k]
+                if t in POSSESS or t.endswith("'ve") or (t.endswith("'s") and k + 1 < len(toks) and toks[k + 1] == "got"):
+                    claim, claim_k = next((w for w in map(_who, reversed(toks[:k + 1])) if w), None) or "me", k
+                    break
+                if t in GIVE:
+                    claim, claim_k = next((w for w in map(_who, reversed(toks[:k])) if w), None) or "you", k
+                    break
+            # in a robbery, who holds which resource is the stolen card, never the robbed tile ("Red has my wheat now")
+            if (cat == "resource" and "mover" in facts and claim not in (None, "me") and claim_k >= j - 3
+                    and name != facts.get("stolen")):
+                bad.append(f"claim:holds:{claim}={name}")
+                continue
+            if (name in strings or (cat == "card" and name == "dev" and ("dev" in facts or "card" in facts))
+                    or (cat == "card" and name == "knight" and ("knights" in facts or (j > 0 and _num(toks[j - 1]) is not None)))
+                    or (cat == "building" and name == "road" and facts.get("longest_road"))):
+                continue
+            owner = next((_who(toks[k]) for k in range(j - 1, max(-1, j - 4), -1)
+                          if toks[k] in ("my", "your") or toks[k] in THIRD_POSS or toks[k].endswith("'s")), None)
+            if owner is None:  # "those knights of yours"
+                owner = next((_subject_tok(toks[k + 1]) for k in range(j + 1, min(len(toks) - 1, j + 3))
+                              if toks[k] == "of" and _subject_tok(toks[k + 1])), None)
+            about = claim or owner or _clause_subject(toks, j)
+            if name in quoted and not (claim and about not in ("me", "you")):
+                continue  # quoting or reacting to the human (a third player's hand is still a claim)
+            if cat in bluff and about in (None, "me"):
+                continue  # a bluff about the speaker itself
+            tied = about not in (None, "me") and (cat == "resource" or (cat == "card" and name != "dev"))
+            if cat in keys or claim is not None or tied:
+                bad.append(f"{cat}:{name}")  # the wrong item for what happened, or someone else holding it
     return sorted(set(bad))
 
 
@@ -455,6 +596,8 @@ def validate(line: str, intent: Any, profanity: str) -> Verdict:
         fmt.append("format:emoji")
     if _HASHTAG.search(s):
         fmt.append("format:hashtag")
+    if any(ch.isalpha() and not ("a" <= ch.lower() <= "z" or "\u00c0" <= ch <= "\u024f") for ch in s):
+        fmt.append("format:non_english")
     if _STAGE.search(s):
         fmt.append("format:stage")
     if _MARKUP.search(s) or _LABEL.search(s):

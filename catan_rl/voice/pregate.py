@@ -51,6 +51,13 @@ def evaluate(rows: List[Dict]) -> Dict:
                                   [r["seed"] for r in nn_ok]) if len({r["seed"] for r in nn_ok}) >= 5 else None)
     design_ok = n >= 200 and len(games) >= 50 and per_game <= 4 and fams == ["UK", "US"]
     gates = {"pass_rate": ok >= PASS_MIN, "refusals": refusal <= REFUSAL_MAX, "accent_family": acc >= ACCENT_MIN}
+    # informational, not gated: what the data-only trim did (teacher --trim rows keep the untrimmed verdict)
+    trim_info = {"trimmed_share": float(np.mean(["untrimmed" in r for r in rows])),
+                 "pass_rate_without_trim": float(np.mean([r.get("untrimmed_ok", r["ok"]) for r in rows])),
+                 "refusal_rate_without_trim": float(np.mean([r.get("untrimmed_refusal", r["refusal"]) for r in rows])),
+                 "policy_only_in_trimmed_tail": int(sum(
+                     1 for r in rows if "untrimmed" in r and any(x.startswith("policy:") for x in r["untrimmed_reasons"])
+                     and not any(x.startswith("policy:") for x in r["reasons"])))}
     reasons: Dict[str, int] = {}
     for r in rows:
         for x in r["reasons"]:
@@ -59,7 +66,7 @@ def evaluate(rows: List[Dict]) -> Dict:
     return {"lines": n, "games": len(games), "max_lines_per_game": per_game, "families": fams, "design_ok": design_ok,
             "pass_rate": ok, "refusal_rate": refusal, "accent_family_cv5_grouped": acc,
             "accent_family_cv5_grouped_ok_lines": acc_ok, "non_neutral_lines": len(nn),
-            "gates": gates, "PASS": design_ok and all(gates.values()),
+            "gates": gates, "PASS": design_ok and all(gates.values()), "trim_info_ungated": trim_info,
             "fail_reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1]))}
 
 

@@ -11,9 +11,10 @@ REPO="$PWD"
 PY="$REPO/.venv-rl/bin/python"
 OUT="${OUT:-$REPO/runs/VA1/overnight}"
 TEACHER="${TEACHER:-mlx-community/Qwen2.5-7B-Instruct-4bit}"
-TEACHER_SYSTEM_FILE="${TEACHER_SYSTEM_FILE:-}"     # the pre-gate's chosen prompt revision, if any
+TEACHER_PROMPT="${TEACHER_PROMPT:-v2}"             # prompt revision that passed the pre-gate (Mistral: v1)
+TEACHER_SYSTEM_FILE="${TEACHER_SYSTEM_FILE:-}"     # overrides TEACHER_PROMPT
 BASE="${CATAN_LLM_BASE:-Qwen/Qwen2.5-0.5B-Instruct}"
-DATA_SEED_BASE="${DATA_SEED_BASE:-520000}"         # VA1 data range 520000-521999 (ascending until the target)
+DATA_SEED_BASE="${DATA_SEED_BASE:-520000}"         # VA1 data games 520000-521799 (ascending until the target)
 DATA_GAMES="${DATA_GAMES:-1200}"
 HELD_SEED_BASE="${HELD_SEED_BASE:-522000}"         # held-out gate range 522000-522249, used once
 HELD_GAMES="${HELD_GAMES:-250}"
@@ -40,18 +41,20 @@ SMOKE="${SMOKE:-0}"                                # 1 = smoke: its held-out sta
 mkdir -p "$OUT"
 stamp() { echo "== $(date '+%F %T') $*"; }
 
-# reserved seed ranges (docs/baselines.md): data 520000-521999; held-out 522000-522249 (first attempt only,
-# 522250-522499 and 522500-522749 for the pre-registered retries, never automatic)
-if (( DATA_SEED_BASE < 520000 || DATA_SEED_BASE + DATA_GAMES > 522000 )); then
-  echo "seed guard: data games must stay in 520000-521999"; exit 2
+# reserved seed ranges (docs/baselines.md): data 520000-521799 (521850-521949: teacher pre-gates 2-3, PM decision
+# 2026-12-10 02:45); held-out 522000-522249 (first attempt only, 522250-522499 and 522500-522749 for the
+# pre-registered retries, never automatic)
+if (( DATA_SEED_BASE < 520000 || DATA_SEED_BASE + DATA_GAMES > 521800 )); then
+  echo "seed guard: data games must stay in 520000-521799"; exit 2
 fi
 if [[ "$SMOKE" == 1 ]]; then
-  if (( HELD_SEED_BASE < 520000 || HELD_SEED_BASE + HELD_GAMES > 522000 )); then
-    echo "seed guard: a smoke must not touch the held-out ranges (use data seeds, e.g. 521990)"; exit 2
+  if (( HELD_SEED_BASE < 521950 || HELD_SEED_BASE + HELD_GAMES > 522000 )); then
+    echo "seed guard: a smoke's held-out stand-in must stay in 521950-521999 (never the held-out or pre-gate ranges)"; exit 2
   fi
 elif ! { (( HELD_SEED_BASE == 522000 && HELD_GAMES == 250 && HELD_PER_GAME == 8 && EVAL_LIMIT == 0 )); }; then
   echo "seed guard: the first attempt is judged on all of 522000-522249 (8 intents per game, no EVAL_LIMIT); retries are launched by hand"; exit 2
 fi
+if [[ "${GUARDS_ONLY:-0}" == 1 ]]; then echo "seed guards ok"; exit 0; fi   # tests: check the guards, run nothing
 
 stamp "versions"
 "$PY" -c "import mlx.core as mx, mlx_lm, sklearn; print('mlx', mx.__version__, 'mlx_lm', mlx_lm.__version__, 'sklearn', sklearn.__version__)"
@@ -63,12 +66,13 @@ stamp "(a) intents: data seeds $DATA_SEED_BASE.. ($DATA_GAMES games), held-out $
 "$PY" -m catan_rl.voice.gen_intents --select "$OUT/pool_data.jsonl" --target "$TARGET_INTENTS" --per-game "$PER_GAME" --out "$OUT/intents_data.jsonl"
 "$PY" -m catan_rl.voice.gen_intents --select "$OUT/pool_heldout.jsonl" --per-game "$HELD_PER_GAME" --out "$OUT/intents_heldout.jsonl"
 
-stamp "(b) teacher $TEACHER (batch $TEACHER_BATCH, at most ${TEACHER_MAX_S}s, stop at $TARGET_OK passing lines)"
-SYS_ARGS=()
+stamp "(b) teacher $TEACHER prompt $TEACHER_PROMPT + trim (batch $TEACHER_BATCH, at most ${TEACHER_MAX_S}s, stop at $TARGET_OK passing lines)"
+SYS_ARGS=(--prompt "$TEACHER_PROMPT")
 if [[ -n "$TEACHER_SYSTEM_FILE" ]]; then SYS_ARGS=(--system-file "$TEACHER_SYSTEM_FILE"); fi
+# --trim: training data only (PM decision 2026-12-10 02:45); the student eval below scores raw outputs
 "$PY" -m catan_rl.voice.teacher --intents "$OUT/intents_data.jsonl" --out "$OUT/teacher_lines.jsonl" --model "$TEACHER" \
     --batch "$TEACHER_BATCH" --max-seconds "$TEACHER_MAX_S" --target-ok "$TARGET_OK" --stats "$OUT/teacher_stats.json" \
-    ${SYS_ARGS[@]+"${SYS_ARGS[@]}"}
+    --trim "${SYS_ARGS[@]}"
 
 stamp "(c) SFT data (validator-passing lines, split by game seed)"
 "$PY" -m catan_rl.voice.sft_data --lines "$OUT/teacher_lines.jsonl" --out "$OUT/sft" --seed-base "$DATA_SEED_BASE"

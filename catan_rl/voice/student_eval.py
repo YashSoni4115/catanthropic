@@ -98,7 +98,9 @@ def generate_all(rows: List[Dict], adapter: Optional[str], base: str, out_path: 
     import mlx.core as mx
     from mlx_lm import generate, load
     from mlx_lm.sample_utils import make_sampler
+    from catan_rl.voice.teacher import add_stop_tokens
     model, tok = load(base, adapter_path=adapter or None)
+    add_stop_tokens(tok)  # same stop tokens as serving (backends.MLXGenerator)
     sampler = make_sampler(TEMP, TOP_P)
     warm = student_prompt({"type": "greeting", "speaker": "RED", "facts": {}}, rows[0]["profile"])
     for _ in range(3):  # warm-up on a prompt that is not a held-out intent (timings discarded)

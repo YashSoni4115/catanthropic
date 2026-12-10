@@ -222,7 +222,7 @@ STYLE: Dict[str, Dict[int, Sequence[str]]] = {
                 _UK_N: ("pal", "mate")},
     "voc_all": {_US_S: ("y'all",), _US: ("folks", "people"), _NEU: ("everyone",), _UK: ("you lot", "everyone"),
                 _UK_N: ("you lot",)},
-    "think": {_US_S: ("I reckon", "I figure"), _US: ("I bet", "I figure", "I'd say"), _NEU: ("I'd say",),
+    "think": {_US_S: ("I figure", "I'd wager"), _US: ("I bet", "I figure", "I'd say"), _NEU: ("I'd say",),
               _UK: ("I reckon",), _UK_N: ("I reckon",)},
     "great": {_US_S: ("mighty fine",), _US: ("awesome", "sweet", "solid"), _NEU: ("great", "nice"),
               _UK: ("brilliant", "lovely", "cracking"), _UK_N: ("grand", "champion")},
@@ -231,12 +231,15 @@ STYLE: Dict[str, Dict[int, Sequence[str]]] = {
 EXCL = {  # bad-news interjection: (clean, mild, salty) by family
     "US": (("Oh come on", "Aw man", "Ugh"), ("Damn", "Aw hell", "Dammit"), ("Shit", "Ah, shit", "Oh, for fuck's sake")),
     "UK": (("Oh come on", "Ugh", "Oh dear"), ("Bloody hell", "Damn", "Oh, bloody hell"), ("Bollocks", "Oh, bollocks", "For fuck's sake")),
+    "NEU": (("Oh come on", "Ugh"), ("Damn", "Hell"), ("Shit", "For fuck's sake")),  # no family markers
 }
 PEXCL = {  # good-news interjection
     "US": (("Yes", "Oh yeah", "Nice"), ("Hell yeah", "Damn right"), ("Fuck yeah", "Hell yeah")),
     "UK": (("Yes", "Lovely", "Get in"), ("Bloody lovely", "Get in"), ("Fucking get in", "Get in")),
+    "NEU": (("Yes", "Nice"), ("Damn right",), ("Fuck yes", "Damn right")),
 }
-ADJ = {"US": (("",), ("damn ",), ("fucken ", "fucking ", "damn ")), "UK": (("",), ("bloody ",), ("fucking ", "bloody "))}
+ADJ = {"US": (("",), ("damn ",), ("fucken ", "fucking ", "damn ")), "UK": (("",), ("bloody ",), ("fucking ", "bloody ")),
+       "NEU": (("",), ("damn ",), ("fucking ", "damn "))}
 LEVEL = {"none": 0, "mild": 1, "salty": 2}
 TAG_P = {"light": 0.35, "medium": 0.5, "spicy": 0.65}
 _FMT = string.Formatter()
@@ -340,7 +343,7 @@ def candidates(intent, tone: str) -> Tuple[List[str], List[str]]:
 
 def _style(profile: VoiceProfile, addressee: str, rng: np.random.Generator, force: Optional[Dict[str, int]]):
     b = bucket(profile)
-    fam = "US" if b in (_US_S, _US) else "UK" if b in (_UK, _UK_N) else ("US" if profile.family == "US" else "UK")
+    fam = "US" if b in (_US_S, _US) else "UK" if b in (_UK, _UK_N) else "NEU"
     lvl = LEVEL[profile.profanity]
     f = force or {}
 

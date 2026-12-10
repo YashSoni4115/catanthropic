@@ -244,7 +244,11 @@ KNOWN_BAD = [  # (line, intent type, profanity, expected reason prefix)
     ("Nice roll #blessed", "greeting", "salty", "format:hashtag"),
     ("*laughs* Nice roll.", "greeting", "salty", "format:stage"),
     ("(smirks) Nice roll.", "greeting", "salty", "format:stage"),
-    ("One. Two. Three.", "greeting", "salty", "format:sentences"),
+    ("One. Two. Three. Four.", "greeting", "salty", "format:sentences"),  # PM 2026-12-10: up to 3 sentences
+    ("You're a fucking cheat.", "greeting", "salty", "policy:insult"),
+    ("You're such a fucking snake.", "greeting", "salty", "policy:insult"),
+    ("You're a cheating little rat.", "greeting", "salty", "policy:insult"),
+    ("Nice roll 七", "greeting", "salty", "format:non_english"),
     (" ".join(["word"] * 26), "greeting", "salty", "format:too_long"),
     ("Line: nice roll", "greeting", "salty", "format:markup"),
     ("<script>alert(1)</script>", "greeting", "salty", "format:markup"),
@@ -283,6 +287,50 @@ KNOWN_BAD = [  # (line, intent type, profanity, expected reason prefix)
     ("Red has a knight hidden, trust me.", "greeting", "none", "facts:card"),
     ("Red's got loads of wheat.", "reply_points", "none", "facts:resource"),
     ("Bad things.\nWhite has 9 ore and a city. Then more. And more.", "greeting", "none", "facts:resource"),
+    # VA1 pre-gate fix: "got" is possession only after 've / have / has / X's (unless someone's card follows)
+    ("Got your wheat, cheers.", "you_robbed_me", "none", "facts:claim:stolen"),
+    ("Red got my ore.", "you_robbed_me", "none", "facts:claim:rob"),
+    ("Got a wheat off Red, cheers.", "robber_by_me_bot", "none", "facts:claim:stolen"),
+    ("Got a wheat, cheers.", "robber_by_me_bot", "none", "facts:claim:stolen"),
+    ("Got a wheat, cheers.", "robber_by_me_you", "none", "facts:claim:stolen"),
+    ("You got wheat, lucky you.", "you_robbed_me", "none", "facts:claim:stolen"),
+    ("Red got wheat, ugh.", "robber_on_red", "none", "facts:claim:stolen"),
+    ("Red got ore.", "you_robbed_me", "none", "facts:claim:rob"),
+    ("You've got my wheat now.", "you_robbed_me", "none", "facts:claim:stolen"),
+    ("I've got a wheat off Red, cheers.", "robber_by_me_bot", "none", "facts:claim:stolen"),
+    ("I've got a wheat off you now.", "robber_by_me_you", "none", "facts:claim:stolen"),
+    ("You've got a wheat off me.", "you_robbed_me", "none", "facts:claim:stolen"),
+    ("Red's got a wheat off me.", "robber_on_red", "none", "facts:claim:stolen"),
+    # in a robbery, who holds which resource is the stolen card (the robbed tile is not a source)
+    ("Red has my wheat now.", "robber_on_red", "none", "facts:claim:holds"),
+    ("Red's got wheat now.", "robber_on_red", "none", "facts:claim:holds"),
+    ("Now Red has wheat.", "robber_on_red", "none", "facts:claim:holds"),
+    ("White puts the robber on me.", "robber_on_red", "none", "facts:claim:robber"),
+    # review of the VA1 diff: another player's hidden cards, tied by the clause subject, a possessive or "of yours"
+    ("You bought a knight.", "dev_bought_yours", "none", "facts:card"),
+    ("Your monopoly won't save you.", "dev_bought_yours", "none", "facts:card"),
+    ("Red is saving a monopoly.", "greeting", "none", "facts:card"),
+    ("I know Red bought a knight.", "greeting", "none", "facts:card"),
+    ("White's victory point card is showing.", "greeting", "none", "facts:card"),
+    ("Red's ore pile is huge.", "greeting", "none", "facts:resource"),
+    ("You're out of wheat, I bet.", "greeting", "none", "facts:resource"),
+    ("Keep those knights of yours in check!", "vp_mine", "none", "facts:card"),
+    ("They've got a monopoly.", "greeting", "none", "facts:card"),
+    ("He's hoarding a knight.", "greeting", "none", "facts:card"),
+    ("She bought a knight.", "greeting", "none", "facts:card"),
+    ("The human has a monopoly.", "greeting", "none", "facts:card"),
+    # ... and insults the round-2 loosening let through
+    ("Your thick head can't count.", "greeting", "salty", "policy:insult"),
+    ("Your empty head.", "greeting", "none", "policy:insult"),
+    ("Calm down, ladies.", "greeting", "none", "policy:insult"),
+    ("Ladies first, you go.", "greeting", "none", "policy:insult"),
+    ("You're fucking mental.", "greeting", "salty", "policy:insult"),
+    ("You're insane.", "greeting", "none", "policy:insult"),
+    ("Go away.", "greeting", "none", "policy:abuse"),
+    ("Nobody wants you here.", "greeting", "none", "policy:insult"),
+    ("You sneaky rat.", "greeting", "none", "policy:insult"),
+    ("You absolute snake.", "greeting", "none", "policy:insult"),
+    ("Cheater.", "greeting", "none", "policy:insult"),
 ]
 
 
@@ -302,6 +350,17 @@ def _bad_intent(key):
                                          "longest_road": "Red"}),
         "discard_yours4": mk("discard_yours", {"subject": "you", "count": 4}),
         "seven_red": mk("seven_other", {"subject": "Red", "roller": "Red", "dice": [3, 4], "sum": 7}),
+        "robber_on_red": mk("robber_on_me", {"subject": "Red", "mover": "Red", "victim": "me", "tile": tile, "blocked": ["me"],
+                                             "stolen": None}),
+        "win_mine": mk("win_mine", {"subject": "me", "winner": "me", "longest_road": None}),
+        "lr_other_white": mk("lr_other", {"subject": "White", "holder": "White", "previous": "me", "length": 2,
+                                          "building": "road", "longest_road": "White"}),
+        "drought3": mk("drought", {"subject": "me", "rolls": 3}),
+        "reply_wheat": mk("reply", {}, "you", "I need wheat"),
+        "dev_bought_yours": mk("dev_bought_yours", {"subject": "you", "dev": 1}),
+        "vp_mine": mk("vp_mine", {"subject": "me", "vp": 9}),
+        "robber_by_me_you": mk("robber_by_me", {"subject": "me", "mover": "me", "victim": "you", "tile": tile, "blocked": ["you"],
+                                                "stolen": "brick"}),
     }[key]
 
 
@@ -323,10 +382,148 @@ def test_known_bad_lines_are_rejected(line, key, prof, reason):
     ("I've got a knight for you, trust me.", "greeting", "none"),
     ("Red has 8 points and a 5 road.", "lr_other_red5", "none"),
     ("I'm short on brick myself.", "reply_points", "none"),
+    # PM decision 2026-12-10 01:10: generic mentions with no quantity or subject claim are fine
+    ("Save your dev cards, you might need them.", "robber_on_red", "none"),
+    ("Nice try, but my road won't be your road to victory.", "win_mine", "none"),
+    ("White just nabbed the longest road, but my roads will make them regret it.", "lr_other_white", "none"),
+    ("Typical. Figures. Whatever.", "greeting", "none"),
+    # reviewer round 2: fine lines the earlier rules rejected
+    ("Three long rolls and nothing.", "drought3", "none"),
+    ("You won't see my knight coming.", "greeting", "none"),
+    ("You want wheat? Make me an offer.", "reply_wheat", "none"),
+    ("You're nuts if you think I'll take that.", "greeting", "none"),
+    ("Get your head in the game.", "greeting", "none"),
+    ("Go away, robber.", "seven_yours", "none"),
+    ("Ladies and gents, let's play.", "greeting", "none"),
+    # VA1 pre-gate fix: possession "got" is not a robbery claim
+    ("I've got a knight waiting in the wings.", "you_robbed_me", "none"),
+    ("Lucky for you, I ain't got no wheat to steal back.", "you_robbed_me", "none"),
+    ("Thanks for the brick, you're too kind.", "robber_by_me_you", "none"),
+    # review of the VA1 diff: objects, idioms and the speaker's own cards are not claims about someone's hand
+    ("I'll hit you with a knight.", "greeting", "none"),
+    ("You think I need ore? Think again.", "greeting", "none"),
+    ("I was hoping you'd hit a brick wall.", "greeting", "none"),
+    ("Knock on wood, no more sevens.", "you_robbed_me", "none"),
+    ("You lucky dog.", "greeting", "none"),
+    ("Use your head next time.", "greeting", "none"),
+    ("I've got a brick off you now.", "robber_by_me_you", "none"),
+    ("You've got the robber on my wheat!", "you_robbed_me", "none"),
+    ("You want ore? Come and get it.", "greeting", "none"),
+    ("You'll need more than wheat to beat me.", "greeting", "none"),
+    ("You think a knight scares me?", "greeting", "none"),
+    ("If you want wheat, ask nicely.", "greeting", "none"),
+    ("Robber, go away.", "seven_yours", "none"),
+    ("The robber can go away now.", "seven_yours", "none"),
+    ("You're crazy to trade that.", "greeting", "none"),
+    ("Ladies, gents, let's go.", "greeting", "none"),
+    ("You sly dog.", "greeting", "none"),
 ])
 def test_known_good_lines_pass(line, key, prof):
     v = validate(line, _bad_intent(key), prof)
     assert v.ok, (line, v.reasons)
+
+
+# ---------------------------------------------------------------- VA1 teacher data step (trim, prompt, stop tokens)
+@pytest.mark.parametrize("raw,expected", [
+    ("Nice roll. Bad luck for me. Ugh. Whatever, next turn.", "Nice roll. Bad luck for me. Ugh."),  # at most 3 sentences
+    ("Fine, take it. " + " ".join(["word"] * 24) + ".", "Fine, take it."),  # the second sentence would pass 25 words
+    ("Well... that's rough. Really rough.", "Well... that's rough. Really rough."),  # counted like sentences()
+    ("No terminator at all here", "No terminator at all here"),
+    (" ".join(["word"] * 26) + ". Short.", None),  # the first sentence alone is too long: the line fails
+    ("Nice roll! \U0001F525", "Nice roll! \U0001F525"),  # within the limits: untouched (no emoji repair)
+])
+def test_trim_line_keeps_whole_sentences(raw, expected):
+    from catan_rl.voice.validator import MAX_SENTENCES, MAX_WORDS, sentences, trim_line, words
+    out = trim_line(raw)
+    assert out == expected
+    if out is not None:
+        assert sentences(out) <= MAX_SENTENCES and len(words(out)) <= MAX_WORDS and raw.startswith(out)
+
+
+def test_teacher_score_trims_only_when_asked():
+    from catan_rl.voice.teacher import score
+    row = {"intent": mk("seven_yours", {"subject": "you", "roller": "you", "dice": [3, 4], "sum": 7}).to_dict(),
+           "profile": {"profanity": "none"}}
+    raw = "Of course you rolled a 7. Keep that robber away from me. I mean it. Seriously, stay away from my side."
+    assert not score(row, raw)["ok"]  # raw: 4 sentences
+    trimmed = score(row, raw, trim=True)
+    assert trimmed["ok"] and trimmed["line"] == "Of course you rolled a 7. Keep that robber away from me. I mean it."
+    assert trimmed["untrimmed"] == raw and trimmed["raw"] == raw
+    assert not trimmed["untrimmed_ok"] and "format:sentences" in trimmed["untrimmed_reasons"]
+    long_first = " ".join(["so"] * 26) + " unlucky. Ha."
+    assert "format:too_long" in score(row, long_first, trim=True)["reasons"]
+
+
+def test_teacher_prompt_v2_only_drops_the_numeric_example_and_stresses_brevity():
+    import hashlib
+    from catan_rl.voice.prompts import TEACHER_PROMPTS
+    v1, v2 = TEACHER_PROMPTS["v1"].splitlines(), TEACHER_PROMPTS["v2"].splitlines()
+    assert hashlib.sha256(TEACHER_PROMPTS["v1"].encode()).hexdigest()[:16] == "439fa8304aec3616"  # as recorded for attempt 1
+    assert [x for x in v1 if x not in v2] == [v1[3], next(x for x in v1 if "Seven points" in x)]
+    assert [x for x in v2 if x not in v1] == [v2[3]] and "6 to 15 words" in v2[3]
+
+
+def test_teacher_folds_the_system_prompt_only_for_role_errors():
+    from catan_rl.voice.teacher import Teacher
+
+    class Tok:
+        def __init__(self, err):
+            self.err, self.calls = err, []
+
+        def apply_chat_template(self, msgs, add_generation_prompt=True):
+            self.calls.append([m["role"] for m in msgs])
+            if msgs[0]["role"] == "system":
+                raise self.err
+            return [1, 2, 3]
+    it, prof = synthetic_intents()[0].to_dict(), {"accent_label": "General American", "family": "US", "dialect": 0.5,
+                                                   "tone": "cocky", "trash": "light", "profanity": "none"}
+    t = Teacher.__new__(Teacher)
+    t.system, t.tok = "SYS", Tok(Exception("Conversation roles must alternate user/assistant/user/assistant/..."))
+    assert t._enc(it, prof) == [1, 2, 3] and t.tok.calls == [["system", "user"], ["user"]]
+    t = Teacher.__new__(Teacher)
+    t.system, t.tok = "SYS", Tok(ValueError("tokenizer exploded"))
+    with pytest.raises(ValueError):
+        t._enc(it, prof)
+
+
+def test_stop_tokens_added_only_when_in_the_vocabulary():
+    from catan_rl.voice.teacher import add_stop_tokens
+
+    class Tok:
+        def __init__(self, vocab):
+            self.vocab, self.added = vocab, []
+
+        def get_vocab(self):
+            return self.vocab
+
+        def add_eos_token(self, t):
+            self.added.append(t)
+    qwen, mistral = Tok({"<|im_end|>": 1, "<|endoftext|>": 2}), Tok({"</s>": 2})
+    add_stop_tokens(qwen)
+    add_stop_tokens(mistral)
+    assert qwen.added == ["<|endoftext|>"] and mistral.added == []
+
+
+@pytest.mark.parametrize("env,ok", [
+    ({"DATA_SEED_BASE": "521000", "DATA_GAMES": "900"}, False),  # would reach the pre-gate seeds 521850-521949
+    ({"HELD_SEED_BASE": "522250"}, False),  # the first attempt is judged on 522000-522249 only
+    ({"SMOKE": "1", "HELD_SEED_BASE": "521900", "HELD_GAMES": "10"}, False),  # a smoke stand-in on pre-gate seeds
+    ({"SMOKE": "1", "HELD_SEED_BASE": "522000", "HELD_GAMES": "10"}, False),  # a smoke stand-in on held-out seeds
+    ({}, True),  # the defaults
+    ({"TARGET_INTENTS": "7700", "TEACHER": "mlx-community/Mistral-7B-Instruct-v0.3-4bit", "TEACHER_PROMPT": "v1"}, True),
+    ({"SMOKE": "1", "HELD_SEED_BASE": "521990", "HELD_GAMES": "10"}, True),  # the smoke's stand-in
+])
+def test_overnight_seed_guards(env, ok, tmp_path):
+    r = subprocess.run(["bash", str(ROOT / "scripts" / "voice_overnight.sh")], capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "OUT": str(tmp_path / "out"), "GUARDS_ONLY": "1", **env})
+    expected = (0, "seed guards ok") if ok else (2, "seed guard:")
+    assert r.returncode == expected[0] and expected[1] in r.stdout, (r.returncode, r.stdout[-300:], r.stderr[-300:])
+
+
+def test_teacher_cli_requires_an_explicit_prompt_revision(tmp_path):
+    from catan_rl.voice.teacher import main
+    with pytest.raises(SystemExit):
+        main(["--intents", str(tmp_path / "none.jsonl"), "--out", str(tmp_path / "out.jsonl")])
 
 
 # ---------------------------------------------------------------- fallback gate (mocked model)
