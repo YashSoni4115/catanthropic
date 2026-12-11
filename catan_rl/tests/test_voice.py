@@ -28,6 +28,7 @@ from catan_rl.voice.profile import (ACCENT_P, ACCENTS, FAMILY, LEGACY_ACCENTS, P
                                     canonical_accent, draw_game_profiles, game_profiles, sample_profile, voice_rng)
 from catan_rl.voice.shared import ENGINE_RES, PRIVATE_PLAYER_KEYS, public_state
 from catan_rl.voice.validator import swear_level, validate
+from catan_rl.voice.va3 import TONE_TAGS
 from catan_rl.web.session import GameSession
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -890,11 +891,13 @@ def test_talk_rate_and_caps():
 
 
 def test_soft_cap_keeps_only_game_over_and_your_own_fights():
-    """PM decision 2026-12-11: once a game has 28 bot lines, only game over and a robbery or block between the human
-    and the speaking bot may still speak (replies and nudges are separate); nothing else, at any chance."""
-    line = lambda k: {"id": k, "n": k, "kind": "bot", "color": "BLUE", "text": "x"}
+    """PM decisions 2026-12-11: once a game has 28 unprompted bot lines (event lines and exchanges; replies and
+    nudges never count), only game over and a robbery or block between the human and the speaking bot may still
+    speak; nothing else, at any chance."""
+    line = lambda k, intent="drought": {"id": k, "n": k, "kind": "bot", "color": "BLUE", "text": "x", "intent": intent}
     chat = [line(k) for k in range(27)] + [{"id": 99, "n": 30, "kind": "human", "color": "ORANGE", "text": "hi"}]
-    assert not rate.capped(chat) and rate.capped(chat + [line(27)])
+    prompted = [line(100 + k, "reply") for k in range(10)] + [line(200 + k, "idle_nudge") for k in range(5)]
+    assert not rate.capped(chat + prompted) and rate.capped(chat + [line(27, "exchange")])
     tile = {"resource": "ore", "number": 8}
     ok = [mk("win_other", {"subject": "Red", "winner": "Red"}), mk("win_mine", {"subject": "me", "winner": "me"}),
           mk("you_robbed_me", {"subject": "you", "mover": "you", "victim": "me", "tile": tile, "blocked": ["me"]}, "you"),
@@ -914,35 +917,40 @@ def test_soft_cap_keeps_only_game_over_and_your_own_fights():
         assert all(rate.after_cap(i) for i in got)
 
 
-AFTER_CAP = {"win_mine", "win_yours", "win_other", "you_robbed_me", "robber_by_me", "blocked", "reply", "idle_nudge"}
+AFTER_CAP = {"win_mine", "win_yours", "win_other", "you_robbed_me", "robber_by_me", "blocked"}
 
 
 def cap_violations(chat):
-    """Bot lines said after the soft cap that it does not allow (a line's own action saw the chat before it; an
-    exchange past the cap is only the forced game-over one, in a game without an exchange)."""
-    bot = [x for x in chat if x["kind"] == "bot"]
+    """Unprompted bot lines said past the soft cap that it does not allow (an event line's action saw the chat before
+    it; an exchange past the cap is only the forced game-over one, in a game without an exchange). Replies and nudges
+    neither count nor get checked."""
+    lines = [x for x in chat if x["kind"] == "bot" and x.get("intent") not in rate.PROMPTED]
     out = []
-    for j, x in enumerate(bot):
+    for j, x in enumerate(lines):
         if x.get("intent") == "exchange":
-            if j >= rate.SOFT_CAP and (x.get("step") != 2 or any(y.get("intent") == "exchange" for y in bot[:j])):
+            if j >= rate.SOFT_CAP and (x.get("step") != 2 or any(y.get("intent") == "exchange" for y in lines[:j])):
                 out.append(x)
-        elif sum(1 for y in bot if y["n"] < x["n"]) >= rate.SOFT_CAP and x.get("intent") not in AFTER_CAP:
+        elif sum(1 for y in lines if y["n"] < x["n"]) >= rate.SOFT_CAP and x.get("intent") not in AFTER_CAP:
             out.append(x)
     return out
 
 
+def test_soft_cap_ignores_replies_and_nudges():
+    """PM decision 2026-12-11 13:50: the human drives replies and nudges, so they never count toward the cap and are
+    never suppressed. With lots of both, the bots still react to the game after 28 bot lines in all."""
+    s = play(300958, ["L2"] * 3, backend=TemplateBackend(), chat_every=2, nudge_every=2)
+    bot = [x for x in s.voice.chat if x["kind"] == "bot"]
+    unprompted = [x for x in bot if x.get("intent") not in rate.PROMPTED]
+    assert len(bot) >= rate.SOFT_CAP + 10 and len(unprompted) < len(bot)
+    after = bot[rate.SOFT_CAP:]
+    events = [x for x in after if x.get("intent") not in set(rate.PROMPTED) | AFTER_CAP | {"exchange"}]
+    assert len(events) >= 2, "the bots stopped reacting to the game: replies or nudges counted toward the cap"
+    assert any(x.get("intent") in rate.PROMPTED for x in after)
+    assert cap_violations(s.voice.chat) == []
+
+
 # ================================================================ Spec VA2 gates (test seeds 300900-300949)
-VA0_TAGS = ("too easy", "obviously", "called it", "get used to it", "business as usual", "doesn't matter i'm still winning",
-            "cute i'll recover", "barely a scratch", "enjoy it while it lasts", "not bad for you", "cute", "i've seen better",
-            "you'll need more than that", "watch and learn", "remember this moment", "shocking i know",
-            "who could have seen that coming", "try to contain your joy", "love that for me", "great just great",
-            "fantastic truly", "what a treat", "wow bold", "how original", "riveting stuff", "impressive really",
-            "what could go wrong", "thrilling", "what a surprise", "good", "as planned", "that works", "noted",
-            "that happened", "fine", "okay then", "interesting choice", "sure", "bold move", "okay", "proceeding",
-            "let's go", "yes yes yes", "huge", "we are so back", "oof we bounce back", "pain but we ride", "ouch okay okay",
-            "ooh spicy", "big move", "now we're talking", "game on", "here we go", "what a game", "about time", "finally",
-            "took long enough", "typical", "of course", "every single time", "figures", "whatever", "don't get comfortable",
-            "yeah yeah", "hmph", "sorry not sorry", "pleasure doing business", "nothing personal okay a little personal")
+VA0_TAGS = TONE_TAGS  # one source of truth: the VA3 data filter and the student's G3 use the same list
 
 
 def _words(t):
@@ -1308,6 +1316,21 @@ def test_reply_cache_clone_never_writes_into_the_shared_prefix():
         assert c.offset == 8 and float(c.keys[..., 5:8, :].min()) == 7.0 and float(c.keys[..., :5, :].max()) == 1.0
     assert shared.offset == 5 and shared.keys.shape == size
     assert float(shared.keys[..., :5, :].min()) == 1.0 and float(mx.abs(shared.keys[..., 5:, :]).max()) == 0.0
+
+
+@pytest.mark.parametrize("raw,served", [("Nice try, I won't tell.", "nice try, i won't tell"), ("Wanna trade?", "wanna trade?"),
+                                        ("LOL!", "lol!"), ("ok...", "ok..."), ("I'm good. Thanks.", "i'm good. thanks")])
+def test_model_replies_are_served_in_lowercase_texting_style(raw, served):
+    """Yash (2026-12-11): replies look like the templates (lowercase, no single final period; ? ! and an ellipsis
+    stay). The styling comes before the validator and the echo check, so the checked line is the served line."""
+    from catan_rl.voice.reply import ReplyModel
+    m = ReplyModel("fake", budget_s=5)
+    m.ready.set()
+    m._generate = lambda msgs, seed, deadline: raw
+    seen = []
+    r = m(mk("reply", {"subject": "you"}, "you", message="hi"), profile("hype", "General American", "none"), [], [],
+          accept=lambda tid, text: seen.append(text) or True)
+    assert r is not None and r.text == served and seen == [served]
 
 
 def test_reply_addressee_is_a_whole_colour_word():

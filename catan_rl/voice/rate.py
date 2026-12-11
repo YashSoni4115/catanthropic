@@ -4,10 +4,11 @@ Every candidate intent gets a chance ``prob(intent)`` (by type and facts: being 
 robbed twice in a row beats being robbed), times the bot's chattiness. Leader callouts get one caller per milestone,
 robber pleas at most ``MAX_PLEAS`` bots, greetings at most 2 of 3 bots (director). Optional lines respect a
 per-bot ``COOLDOWN`` (actions since the bot's last line) unless the chance is 1. At most
-``MAX_LINES_PER_ACTION`` event lines per action; exchanges come on top (director). Soft cap (PM decision
-2026-12-11): once a game has ``SOFT_CAP`` bot lines, only game over and a robbery or a block between the human and the
-speaking bot may still speak (replies and idle nudges do not go through here); no exchanges (director). The only
-state is the stored chat, so a resumed game behaves the same; draws come from the voice RNG (seed, action, seat).
+``MAX_LINES_PER_ACTION`` event lines per action; exchanges come on top (director). Soft cap (PM decisions
+2026-12-11): once a game has ``SOFT_CAP`` unprompted bot lines (event lines and exchanges; the human drives replies and
+idle nudges, so they never count and are never suppressed), only game over and a robbery or a block between the human
+and the speaking bot may still speak; no exchanges (director). The only state is the stored chat, so a resumed game
+behaves the same; draws come from the voice RNG (seed, action, seat).
 """
 from __future__ import annotations
 
@@ -19,7 +20,8 @@ from catan_rl.voice.profile import RATE_STREAM, VoiceProfile, voice_rng
 MAX_LINES_PER_ACTION = 2
 MAX_PLEAS = 2
 COOLDOWN = 15  # actions between a bot's optional lines
-SOFT_CAP = 28  # bot lines in a game (replies and nudges included), then only the lines in after_cap()
+SOFT_CAP = 28  # unprompted bot lines in a game, then only the lines in after_cap()
+PROMPTED = ("reply", "idle_nudge")  # lines the human drives: never counted toward the cap, never suppressed
 P: Dict[str, float] = {
     "leader_callout": 0.8, "robber_plea": 0.05, "blocked": 0.75, "trade_bots": 0.1, "win_mine": 1.0, "win_yours": 1.0,
     "win_other": 1.0, "lr_mine": 0.45, "la_mine": 0.45, "lr_lost": 0.45, "la_lost": 0.45, "lr_yours": 0.25, "la_yours": 0.25,
@@ -59,8 +61,8 @@ def last_spoke(chat: Sequence[dict]) -> Dict[str, int]:
 
 
 def capped(chat: Sequence[dict]) -> bool:
-    """The game has said ``SOFT_CAP`` bot lines."""
-    return sum(1 for x in chat if x.get("kind") == "bot") >= SOFT_CAP
+    """The game has said ``SOFT_CAP`` unprompted bot lines (event lines and exchanges)."""
+    return sum(1 for x in chat if x.get("kind") == "bot" and x.get("intent") not in PROMPTED) >= SOFT_CAP
 
 
 def after_cap(i: Intent) -> bool:

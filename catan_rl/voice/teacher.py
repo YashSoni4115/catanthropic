@@ -69,7 +69,21 @@ def score(row: Dict, raw: str, trim: bool = False) -> Dict:
             "grounded": v.grounded, **extra}
 
 
+def prefix_for(cache, a: List[int], b: List[int]) -> List[int]:
+    """The shared system-turn prefix of two encodings (one token of margin), or [] when a layer's cache is not a plain
+    KVCache: sliding-window (gemma 3) and linear-attention (Qwen3.5) layers cannot be cloned as a shared prefix."""
+    from mlx_lm.models.cache import KVCache
+    if not all(type(c) is KVCache for c in cache):
+        return []
+    k = 0
+    while k < min(len(a), len(b)) and a[k] == b[k]:
+        k += 1
+    return a[:max(0, k - 1)]
+
+
 class Teacher:
+    template_kwargs: Dict = {}  # extra chat-template options (VA3: Qwen3.5 with thinking off)
+
     def __init__(self, model_name: str = TEACHER, system: str = TEACHER_SYSTEM):
         import mlx.core as mx
         from mlx_lm import load
@@ -79,42 +93,39 @@ class Teacher:
         add_stop_tokens(self.tok)
         a = self._enc({"type": "greeting", "speaker": "RED", "facts": {}}, _DUMMY)
         b = self._enc({"type": "reply", "speaker": "BLUE", "facts": {"x": 1}, "message": "hi"}, {**_DUMMY, "tone": "hype"})
-        k = 0
-        while k < min(len(a), len(b)) and a[k] == b[k]:
-            k += 1
-        self.prefix = a[:max(0, k - 1)]  # the shared system turn (keep a margin of one token)
         self.cache = make_prompt_cache(self.model)
+        self.prefix = prefix_for(self.cache, a, b)  # the shared system turn
         if self.prefix:
             self.model(mx.array(self.prefix)[None], cache=self.cache)
-            mx.eval([c.state[0] for c in self.cache] + [c.state[1] for c in self.cache])
+            mx.eval([c.keys for c in self.cache] + [c.values for c in self.cache])
 
     def _enc(self, intent: Dict, profile: Dict) -> List[int]:
-        msgs = teacher_messages(intent, profile, self.system)
+        return self._template(teacher_messages(intent, profile, self.system))
+
+    def _row_ids(self, row: Dict) -> List[int]:
+        return self._enc(row["intent"], row["profile"])
+
+    def _template(self, msgs: List[Dict]) -> List[int]:
         if not getattr(self, "_fold_system", False):
             try:
-                return list(self.tok.apply_chat_template(msgs, add_generation_prompt=True))
+                return list(self.tok.apply_chat_template(msgs, add_generation_prompt=True, **self.template_kwargs))
             except Exception as e:  # noqa: BLE001 - jinja's TemplateError when a template has no system role
                 if "role" not in str(e).lower():  # (Mistral v0.3: "Conversation roles must alternate ...")
                     raise
                 self._fold_system = True
         # the system text first in the user turn: still a shared prefix for the cache
         return list(self.tok.apply_chat_template([{"role": "user", "content": msgs[0]["content"] + "\n\n" + msgs[1]["content"]}],
-                                                 add_generation_prompt=True))
+                                                 add_generation_prompt=True, **self.template_kwargs))
 
     def _clone(self):
-        from mlx_lm.models.cache import KVCache
-        out = []
-        for c in self.cache:
-            n = KVCache()
-            n.state = c.state
-            out.append(n)
-        return out
+        from catan_rl.voice.reply import clone_prefix
+        return clone_prefix(self.cache)
 
     def generate(self, rows: List[Dict], seed: int, max_tokens: int = MAX_TOKENS, temp: float = TEMP, top_p: float = TOP_P,
                  use_cache: bool = True, prefill_batch: int = 8) -> List[str]:
         from mlx_lm import batch_generate
         from mlx_lm.sample_utils import make_sampler
-        toks = [self._enc(r["intent"], r["profile"]) for r in rows]
+        toks = [self._row_ids(r) for r in rows]
         if use_cache and self.prefix and all(t[:len(self.prefix)] == self.prefix for t in toks):
             prompts, caches = [t[len(self.prefix):] for t in toks], [self._clone() for _ in toks]
         else:

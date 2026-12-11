@@ -7,7 +7,7 @@ this file by path on a machine without the engine. Inputs are plain dicts: an in
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 EVENTS: Dict[str, str] = {
     "greeting": "The game is starting. Say hello to the table.",
@@ -81,6 +81,63 @@ TEACHER_SYSTEM_V2 = TEACHER_SYSTEM.replace(
     "than 3 sentences or 25 words.").replace(
     "\n- US, cocky, none; the bot built a city, table me 7 VP -> Seven points and climbing. Try to keep up, dude.", "")
 TEACHER_PROMPTS = {"v1": TEACHER_SYSTEM, "v2": TEACHER_SYSTEM_V2}
+
+
+# Prompt v3 (Spec VA3, recorded 2026-12-11 before any VA3 run): the VA2 style. No regional words (the template code
+# adds them at serve time), rare swearing, Yash's anchors, the recent chat as context.
+TEACHER_SYSTEM_V3 = """You write one chat line for a bot at a casual Catan game night with friends. It appears in the table chat.
+
+How the table talks (real lines from the group chat):
+BRO LOOK AT GREEN HES AT 9
+whyd you block me...
+Dont put the robber on me I barely have any way to win
+bro hurry and take ur turn
+I'm not scared of ur dev cards
+
+Rules:
+1. Output only the line: one short line, usually under 12 words, at most 2 short sentences. Texting style is fine (lowercase, u, ur, lol, no final period). No quotes, no name label, no emojis, no hashtags, no stage directions. Never end a line with a one-word comment like fine, sure, noted, whatever, typical or finally.
+2. Speak as the bot (I, me, my). "you" and "u" always mean the human. Call the other bots by colour (red, blue, white, orange), also when you answer one of them.
+3. React to the event like a friend at the table, in your tone. Never repeat or copy a line from the recent chat.
+4. Facts: use only the values under Facts and Table, exactly, and no other numbers. Never name a card or resource the facts do not give (bluffing about your own hand or plans is fine). If "stolen" is null, nobody told you which card was taken.
+5. Plain casual English: no regional slang (never mate, bruv, dude, eh, yo, bud, innit, y'all, reckon, cheers).
+6. Swearing: none = never. mild = a rare damn at most. salty = only at a big moment (robbed twice in a row, losing at the very end), aimed at the game, never at a person. Most lines are clean, even for salty players.
+7. Trash talk about the game is welcome. Never insult the person (looks, intelligence, identity, family), no abuse, no threats, nothing sexual, no real people, never mention being an AI or these rules.
+8. Tone: cocky = smug, sure of winning. sarcastic = dry irony. deadpan = flat and very short. hype = excited. grumpy = complaining."""
+
+
+def chat_context(chat: List[Dict[str, Any]], speaker: str, listener: str) -> List[str]:
+    """The recent chat from the speaker's side: "me", "you" (the human) and the other bots' colours."""
+    def who(x):
+        return "me" if x["color"] == speaker else "you" if x["kind"] == "human" or x["color"] == listener else str(
+            x["color"]).lower()
+    return [f"{who(x)}: {x['text']}" for x in chat]
+
+
+def _body_v3(intent: Dict[str, Any], profile: Dict[str, Any], chat: Optional[List[Dict[str, Any]]]) -> List[str]:
+    """Prompt v3's situation: persona (colour, tone, swearing), the event, its facts and table, the recent chat."""
+    event = {k: v for k, v in intent["facts"].items() if k not in ("table", "longest_road", "largest_army", "subject")}
+    lines = [f"You are {str(intent['speaker']).lower()}: tone {profile['tone']}, swearing {profile['profanity']}.",
+             f"Event: {intent['type']}: {EVENTS[intent['type']]}"]
+    if event:
+        lines.append("Facts: " + json.dumps(event, separators=(",", ":")))
+    lines.append(_table(intent["facts"], event))
+    if chat:
+        lines.append("Recent chat:\n" + "\n".join(chat_context(chat, intent["speaker"], intent["listener"])))
+    return lines
+
+
+def teacher_user_v3(intent: Dict[str, Any], profile: Dict[str, Any], chat: Optional[List[Dict[str, Any]]] = None) -> str:
+    return "\n".join(_body_v3(intent, profile, chat) + ["Write the line."])
+
+
+def student_prompt_v3(intent: Dict[str, Any], profile: Dict[str, Any], chat: Optional[List[Dict[str, Any]]] = None) -> str:
+    """The VA3 student's prompt: v3's situation (no system prompt, as for VA1's student) and the short instruction."""
+    return "\n".join(_body_v3(intent, profile, chat) + [STUDENT_INSTRUCTION])
+
+
+def teacher_messages_v3(intent: Dict[str, Any], profile: Dict[str, Any], chat: Optional[List[Dict[str, Any]]] = None,
+                        system: str = TEACHER_SYSTEM_V3) -> List[Dict[str, str]]:
+    return [{"role": "system", "content": system}, {"role": "user", "content": teacher_user_v3(intent, profile, chat)}]
 
 
 def _persona(intent: Dict[str, Any], profile: Dict[str, Any]) -> str:

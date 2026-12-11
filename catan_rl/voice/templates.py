@@ -14,11 +14,11 @@ from __future__ import annotations
 import hashlib
 import re
 import string
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
-from catan_rl.voice.profile import VoiceProfile, canonical_accent
+from catan_rl.voice.profile import LINE_STREAM, VoiceProfile, canonical_accent, voice_rng
 from catan_rl.voice.template_pools import DMN, MARKERS, POOLS, REPLY, REPLY_KEYS, WOW, E
 
 MARKER_P = 0.08  # Yash: about 1 line in 10 carries a regional word (gate: <= 12%)
@@ -178,6 +178,18 @@ def _render(e: E, slots: Dict[str, Optional[str]], lvl: int, dmn: int, wow: int,
     return Option(tid(typ, e.text), apply_marker(text, marker, e.caps))
 
 
+def draw_marker(profile: VoiceProfile, rng: np.random.Generator) -> Optional[tuple]:
+    """A line's regional word: at most one, with probability MARKER_P, from the bot's accent."""
+    marks = MARKERS[canonical_accent(profile.accent_label)]
+    return marks[int(rng.integers(len(marks)))] if rng.random() < MARKER_P else None
+
+
+def with_marker(text: str, profile: VoiceProfile, seed_ints: Tuple[int, ...]) -> str:
+    """A student line as served (VA3): the same regional-word draw as a template line, from the line's own
+    sub-stream (the student's sampling seed is the stream's first draw, so the marker never shares it)."""
+    return apply_marker(text, draw_marker(profile, voice_rng(LINE_STREAM, *seed_ints, 1)), caps=text.isupper())
+
+
 def options(intent, profile: VoiceProfile, rng: Optional[np.random.Generator], force: Optional[Dict[str, int]] = None
             ) -> List[Option]:
     """Every usable entry rendered, in this line's preference order. ``force`` (tests): {"entry": i, "marker": k
@@ -194,7 +206,7 @@ def options(intent, profile: VoiceProfile, rng: Optional[np.random.Generator], f
         return [_render(e, slots, lvl, force.get("dmn", 0) if lvl else 0, force.get("wow", 0),
                         marks[k % len(marks)] if k >= 0 else None, intent.type)]
     assert rng is not None
-    marker = marks[int(rng.integers(len(marks)))] if rng.random() < MARKER_P else None
+    marker = draw_marker(profile, rng)
     dmn = int(lvl > 0 and rng.random() < SWEAR_P)
     wow = int(rng.integers(3))
     w = np.array([TONE_WEIGHT if e.tones is not None else 1.0 for e in pool])

@@ -12,19 +12,20 @@ never regenerated.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 Accept = Optional[Callable[[Optional[str], str], bool]]
 
 from catan_rl.voice import templates
 from catan_rl.voice.profile import LINE_STREAM, VoiceProfile, voice_rng
-from catan_rl.voice.prompts import messages, student_prompt
+from catan_rl.voice.prompts import messages, student_prompt, student_prompt_v3
 from catan_rl.voice.validator import clean_line, validate
 
 log = logging.getLogger(__name__)
@@ -54,8 +55,8 @@ def line_seed(seed_ints: Tuple[int, ...]) -> int:
 class TemplateBackend:
     name = "template"
 
-    def realize(self, intent, profile: VoiceProfile, seed_ints: Tuple[int, ...], accept: Accept = None
-                ) -> Optional[Realized]:
+    def realize(self, intent, profile: VoiceProfile, seed_ints: Tuple[int, ...], accept: Accept = None,
+                chat: Optional[List[Dict]] = None) -> Optional[Realized]:
         """The first template option (this line's random order) that is new and passes the validator (the
         content gate sweeps every template, so the validator is a safety net); None if the pool is used up."""
         for o in templates.options(intent, profile, voice_rng(LINE_STREAM, *seed_ints)):
@@ -67,7 +68,7 @@ class TemplateBackend:
 class OffBackend:
     name = "off"
 
-    def realize(self, intent, profile, seed_ints, accept: Accept = None) -> None:
+    def realize(self, intent, profile, seed_ints, accept: Accept = None, chat=None) -> None:
         return None
 
 
@@ -109,6 +110,26 @@ class MLXGenerator:
             return "".join(out)
 
 
+PROMPTS = ("v1", "v3")
+V3_TEMPLATE_TYPES = ("reply", "idle_nudge")  # a VA3 student never trained on these: templates (replies: reply model)
+
+
+def prompt_version(adapter: Optional[str]) -> str:
+    """The student prompt an adapter was trained on: its voice_prompt.json ({"prompt": "v3"}), else VA1's ("v1").
+    Raises ValueError for a malformed file or an unknown prompt (get_backend then serves templates)."""
+    path = os.path.join(adapter, "voice_prompt.json") if adapter else ""
+    if not (path and os.path.exists(path)):
+        return "v1"
+    try:
+        with open(path) as f:
+            v = json.load(f)["prompt"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"unreadable {path}: {e}") from e
+    if v not in PROMPTS:
+        raise ValueError(f"{path}: unknown student prompt {v!r}")
+    return v
+
+
 class LLMBackend:
     name = "llm"
 
@@ -120,6 +141,7 @@ class LLMBackend:
         self._missing: Optional[str] = None  # remembered, so a missing model is not reloaded for every line
         self.template = TemplateBackend()
         self.counts: Counter = Counter()
+        self.prompt = prompt_version(adapter)  # "v3": VA3 student (sees the recent chat); else VA1's prompt
 
     def _generator(self) -> Generator:
         if self._missing is not None:
@@ -132,16 +154,22 @@ class LLMBackend:
                 raise
         return self._gen
 
-    def realize(self, intent, profile: VoiceProfile, seed_ints: Tuple[int, ...], accept: Accept = None
-                ) -> Optional[Realized]:
+    def realize(self, intent, profile: VoiceProfile, seed_ints: Tuple[int, ...], accept: Accept = None,
+                chat: Optional[List[Dict]] = None) -> Optional[Realized]:
+        if self.prompt == "v3" and intent.type in V3_TEMPLATE_TYPES:
+            return self.template.realize(intent, profile, seed_ints, accept)
         try:
             gen = self._generator()
             deadline = time.monotonic() + self.budget_s
-            out = gen(student_prompt(intent.to_dict(), profile.to_dict()), line_seed(seed_ints), MAX_NEW_TOKENS, deadline)
+            prompt = (student_prompt_v3(intent.to_dict(), profile.to_dict(), chat) if self.prompt == "v3"
+                      else student_prompt(intent.to_dict(), profile.to_dict()))
+            out = gen(prompt, line_seed(seed_ints), MAX_NEW_TOKENS, deadline)
             if out is None or time.monotonic() > deadline:
                 reason = "timeout"
             else:
                 line = clean_line(out)
+                if self.prompt == "v3":  # regional words come from the template code, as for template lines
+                    line = templates.with_marker(line, profile, seed_ints)
                 if not validate(line, intent, profile.profanity).ok:
                     reason = "invalid"
                 elif accept is not None and not accept(None, line):
@@ -181,7 +209,11 @@ def get_backend(name: Optional[str] = None):
             return TemplateBackend()
         key = (os.environ.get("CATAN_LLM_BASE", BASE_MODEL), adapter)
         if key not in _LLM:
-            _LLM[key] = LLMBackend(adapter)
+            try:
+                _LLM[key] = LLMBackend(adapter)
+            except ValueError as e:  # a bad voice_prompt.json: never break a game
+                log.warning("CATAN_VOICE=llm: %s; using template lines", e)
+                return TemplateBackend()
         return _LLM[key]
     if name != "template":
         log.warning("unknown CATAN_VOICE=%r; using template lines", name)

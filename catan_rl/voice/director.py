@@ -25,6 +25,7 @@ from catan_rl.voice.shared import StaticBoard
 from catan_rl.voice.template_pools import MARKER_WORDS
 
 CHAT_KEEP = 1000  # stored lines per game (the payload shows the last 60)
+CONTEXT = 6  # bot lines a backend sees (the VA3 student; templates ignore them)
 MAX_EXCHANGES = 6
 P_EXCHANGE = {"robbery": 0.2, "plea": 0.15, "callout": 0.4, "blocked": 0.45, "trade": 0.3, "gameover": 0.5}
 P_THIRD = 0.3
@@ -144,6 +145,12 @@ class VoiceDirector:
         return sum(1 for x in self.chat if x.get("intent") == "exchange" and x.get("step") == 2)
 
     # ------------------------------------------------------------------ lines
+    def context(self) -> List[Dict[str, Any]]:
+        """What a backend sees of the chat: the last CONTEXT unprompted bot lines (event lines and exchanges). The
+        human's messages and the replies to them are left out, so nothing he types reaches the VA3 student (the
+        reply model answers him), and serving matches the training games, which have no human chat."""
+        return [x for x in self.chat if x["kind"] == "bot" and x.get("intent") not in rate.PROMPTED][-CONTEXT:]
+
     def _add(self, n: int, color: str, kind: str, text: str, **meta) -> Dict[str, Any]:
         line = {"id": self._next_id, "n": int(n), "color": color, "kind": kind, "text": text, **meta}
         self._next_id += 1
@@ -159,7 +166,7 @@ class VoiceDirector:
             return None
         sp = intent.speaker
         r = self.backend.realize(intent, self.profiles[sp], (self.seed, n, self.seats[sp], slot),
-                                 accept=lambda tid, text: self.memory.ok(sp, tid, text))
+                                 accept=lambda tid, text: self.memory.ok(sp, tid, text), chat=self.context())
         if r is None:
             return None
         self.sources[r.source] = self.sources.get(r.source, 0) + 1

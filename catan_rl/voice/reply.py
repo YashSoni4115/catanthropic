@@ -25,6 +25,15 @@ DEFAULT_MODEL = "mlx-community/Qwen2.5-3B-Instruct-4bit"  # chosen by the VA2 be
 MAX_TOKENS, TEMP, TOP_P = 32, 0.7, 0.95
 
 
+def texting(line: str) -> str:
+    """Yash's texting style for model replies (2026-12-11): all lowercase, the "i" included, and no single final
+    period (? and ! stay, and so does an ellipsis)."""
+    t = line.lower()
+    if t.endswith(".") and not t.endswith(".."):
+        t = t[:-1].rstrip()
+    return t
+
+
 def clone_prefix(cache) -> list:
     """Per-reply KV caches over the shared prefix cache. Each holds the prefix as a slice to its length: a new array
     object, so a reply's writes never land in the shared buffers (mlx_lm 0.32's ``KVCache.state`` hands out the
@@ -130,7 +139,7 @@ class ReplyModel:
         if raw is None:
             self._count("timeout")
             return None
-        line = clean_line(raw.split("\n")[0])
+        line = texting(clean_line(raw.split("\n")[0]))  # styled first: what is validated is what is served
         if not validate(line, intent, profile.profanity).ok:
             self._count("invalid")
             return None
