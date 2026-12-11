@@ -430,8 +430,43 @@ def test_chat_resumes_without_calling_the_realizer(tmp_path, monkeypatch):
         calls.append(1)
         raise AssertionError("the realizer must not run on resume")
     monkeypatch.setattr(T, "realize", boom)
+    monkeypatch.setattr(T, "options", boom)  # the VA2 template backend's entry point
     b = create_app(tmp_path / "s", tmp_path / "d").test_client()  # server restart: replay from the saved file
     q = b.get(f"/api/games/{p['id']}").get_json()
     assert q["chat"] == p["chat"] and q["voices"] == p["voices"]
     assert json.dumps(q, sort_keys=True) == json.dumps(p, sort_keys=True)
     assert not calls
+
+
+def idle(client, gid, body):
+    return client.post(f"/api/games/{gid}/idle", json=body)
+
+
+def test_idle_nudge_endpoint(tmp_path):
+    """Spec VA2: level 1 then level 2 from a different bot, at most 2 per turn (enforced from the saved chat, so
+    also after a restart), only on your move at the current version; bad input is rejected."""
+    a = create_app(tmp_path / "s", tmp_path / "d").test_client()
+    p = new(a, 300956, 0, ["L2", "L2", "L2"])
+    rng = random.Random(300956)
+    while p["awaiting"] != "human":
+        p = advance(a, p, rng, until_version=p["version"] + 1)
+    gid, v = p["id"], p["version"]
+    assert a.post(f"/api/games/{gid}/idle", data="x", content_type="text/plain").status_code == 400
+    for bad in ({"version": v}, {"version": v, "level": 3}, {"version": v, "level": "1"}, {"version": v, "level": True},
+                {"level": 1}, {"version": str(v), "level": 1}, {"version": True, "level": 1}, {"version": None, "level": 1}):
+        assert idle(a, gid, bad).status_code == 400, bad
+    assert idle(a, "doesnotexist", {"version": v, "level": 1}).status_code == 404
+    n0 = len(p["chat"])
+    q = idle(a, gid, {"version": v, "level": 2}).get_json()
+    assert len(q["chat"]) == n0  # level 2 needs a level 1 first
+    q = idle(a, gid, {"version": v - 1, "level": 1}).get_json()
+    assert len(q["chat"]) == n0  # stale version
+    q = idle(a, gid, {"version": v, "level": 1}).get_json()
+    first = q["chat"][-1]
+    assert len(q["chat"]) == n0 + 1 and first["kind"] == "bot" and q["version"] == v and q["awaiting"] == "human"
+    assert len(idle(a, gid, {"version": v, "level": 1}).get_json()["chat"]) == n0 + 1
+    b = create_app(tmp_path / "s", tmp_path / "d").test_client()  # restart: the limits come from the saved chat
+    q = idle(b, gid, {"version": v, "level": 2}).get_json()
+    second = q["chat"][-1]
+    assert len(q["chat"]) == n0 + 2 and second["color"] != first["color"]
+    assert len(idle(b, gid, {"version": v, "level": 2}).get_json()["chat"]) == n0 + 2  # at most 2 per turn

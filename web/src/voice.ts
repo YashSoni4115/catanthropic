@@ -1,6 +1,7 @@
-// Bot voices (Spec VA0): chat panel, speech bubbles typed at each bot's rate, a glow on the speaking
-// bot's player box, typed input, mute / hide toggles, and the SpeechOutput (TTS) / SpeechInput (STT)
-// interfaces. All chat text is set with textContent, never as HTML. The glow is a body attribute
+// Bot voices (Specs VA0, VA2): chat panel, speech bubbles typed at each bot's rate, a glow on the speaking
+// bot's player box, typed input, mute / hide toggles, idle nudges, and the SpeechOutput (TTS) / SpeechInput (STT)
+// interfaces. Lines play one after another (an exchange reads like a conversation) and accent / tone labels stay
+// hidden (Yash, VA2; the payload keeps them for TTS). All chat text is set with textContent, never as HTML. The glow is a body attribute
 // (body[data-speaking~=COLOR]) because main.ts rebuilds #panel on every render; bubbles live in their own
 // overlay outside #panel.
 import "./voice.css";
@@ -32,6 +33,12 @@ const TICK_MS = 90; // typing updates (coarse on purpose: cheap on a busy main t
 const START_DELAY_MS = Number(params.get("voice_delay") ?? 2500); // a new game's greetings wait for the board to settle
 const MAX_CHARS = 200;
 const MIN_GAP_MS = 1000;
+const GAP_MS = 350; // pause between two lines
+const MAX_QUEUE = 8; // a long burst skips its oldest lines (they stay in the log)
+// idle nudges: level 1 after 35-55 s of no input on your turn, level 2 12-18 s later (?nudge_ms=N: N, then N/2)
+const NUDGE_MS = Number(params.get("nudge_ms")) || 0;
+const NUDGE_TICK = 250;
+const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const LS_MUTE = "catanthropic.voice.mute";
 const LS_HIDE = "catanthropic.voice.hide";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -96,8 +103,16 @@ export class VoiceUI {
   private voices: Record<string, VoiceSummary> = {};
   private human = "";
   private seen = new Set<number>();
-  private queues = new Map<string, ChatLine[]>();
-  private busyColors = new Set<string>();
+  private queue: ChatLine[] = [];
+  private draining = false;
+  private awaiting = "";
+  private version = -1;
+  private turn = -1;
+  private nudgeLevel = 0;
+  private idleMs = 0;
+  private nudgeDelay = Infinity;
+  private nudging = false;
+  private expectNew = false; // the setup dialog's Start was clicked: the next new game greets out loud
   private speaking = new Set<string>();
   private bubbleOf = new Map<string, HTMLElement>();
   private lastSend = 0;
@@ -150,6 +165,11 @@ export class VoiceUI {
     this.setMuted(this.muted);
     this.setHidden(this.hidden);
     window.addEventListener("resize", () => this.place());
+    for (const ev of ["pointerdown", "keydown", "wheel"]) document.addEventListener(ev, () => { this.idleMs = 0; }, true);
+    document.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement | null)?.closest?.("[data-testid=start]")) this.expectNew = true;
+    }, true);
+    window.setInterval(() => this.nudgeTick(), NUDGE_TICK);
     (window as unknown as { __voice: VoiceUI }).__voice = this;
   }
 
@@ -192,17 +212,26 @@ export class VoiceUI {
       this.gid = s.id;
       this.chat = [];
       this.seen.clear();
+      // the nudge countdown starts over with the new game
+      this.awaiting = "";
+      this.version = -1;
+      this.turn = -1;
+      this.nudgeLevel = 0;
+      this.nudgeDelay = Infinity;
+      this.idleMs = 0;
       this.holdUntil = performance.now() + (s.version === 0 ? START_DELAY_MS : 0);
     }
     this.human = s.human;
     this.voices = s.voices || {};
+    this.trackTurn(s);
     const known = new Set(this.chat.map((l) => l.id));
     const added = (s.chat || []).filter((l) => !known.has(l.id));
     if (!added.length && !fresh) return;
     this.chat = [...this.chat, ...added].sort((a, b) => a.id - b.id).slice(-60);
     this.render();
-    // a resumed game shows its chat without replaying it; a brand-new game greets
-    const speak = !fresh || s.version === 0;
+    // a resumed game (reload, restart) shows its chat without replaying it; a game this page just started greets
+    const speak = !fresh || (this.expectNew && s.version === 0);
+    if (fresh) this.expectNew = false;
     for (const l of added) {
       if (this.seen.has(l.id)) continue;
       this.seen.add(l.id);
@@ -224,12 +253,6 @@ export class VoiceUI {
       const who = document.createElement("b");
       who.textContent = this.name(l.color);
       li.appendChild(who);
-      const v = this.voices[l.color];
-      if (l.kind === "bot" && v) {
-        const tag = document.createElement("small");
-        tag.textContent = `${v.accent} · ${v.tone}`;
-        li.appendChild(tag);
-      }
       const txt = document.createElement("span");
       txt.textContent = l.text;
       li.appendChild(txt);
@@ -266,39 +289,78 @@ export class VoiceUI {
     window.setTimeout(() => this.hint.classList.remove("show"), 1800);
   }
 
-  // ------------------------------------------------------------------ speech, bubbles, glow
-  private enqueue(l: ChatLine) {
-    const q = this.queues.get(l.color) || [];
-    q.push(l);
-    while (q.length > 2) q.shift(); // a chatty bot skips old lines (they stay in the log)
-    this.queues.set(l.color, q);
-    if (!this.busyColors.has(l.color)) void this.drain(l.color);
+  // ------------------------------------------------------------------ idle nudges (Spec VA2)
+  private trackTurn(s: VoiceState) {
+    if (s.version !== this.version) this.idleMs = 0; // an action is input too
+    const newTurn = s.turn !== this.turn;
+    if (newTurn) { this.turn = s.turn; this.nudgeLevel = 0; this.nudgeDelay = Infinity; }
+    if (s.awaiting === "human" && (newTurn || this.awaiting !== "human") && this.nudgeLevel === 0) this.nudgeDelay = NUDGE_MS || rand(35_000, 55_000);
+    this.awaiting = s.awaiting;
+    this.version = s.version;
   }
 
-  private async drain(color: string) {
-    this.busyColors.add(color);
+  /** Paused while a modal, a popover or the offer builder is open, or the tab is hidden. */
+  private nudgePaused(): boolean {
+    return document.hidden || !!document.querySelector("#modal-root .modal, [data-testid=offer-builder]")
+      || !document.getElementById("popover")?.hidden;
+  }
+
+  private nudgeTick() {
+    if (!this.gid || this.awaiting !== "human" || this.nudgeLevel >= 2 || this.nudging || this.nudgePaused()) return;
+    this.idleMs += NUDGE_TICK;
+    if (this.idleMs >= this.nudgeDelay) void this.nudge(this.nudgeLevel + 1);
+  }
+
+  private async nudge(level: number) {
+    const gid = this.gid;
+    this.nudging = true;
+    try {
+      const r = await fetch(`/api/games/${gid}/idle`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ version: this.version, level }) });
+      if (!r.ok || gid !== this.gid) return;
+      this.nudgeLevel = level;
+      this.idleMs = 0;
+      this.nudgeDelay = level === 1 ? (NUDGE_MS ? NUDGE_MS / 2 : rand(12_000, 18_000)) : Infinity;
+      this.update((await r.json()) as VoiceState);
+    } catch {
+      /* a lost nudge is harmless */
+    } finally {
+      this.nudging = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ speech, bubbles, glow
+  private enqueue(l: ChatLine) {
+    this.queue.push(l);
+    while (this.queue.length > MAX_QUEUE) this.queue.shift();
+    if (!this.draining) void this.drain();
+  }
+
+  /** One line at a time, in chat order: the bubble and the glow follow each speaker. */
+  private async drain() {
+    this.draining = true;
     const gid = this.gid;
     try {
       const wait = this.holdUntil - performance.now();
       if (wait > 0) await sleep(wait);
       for (;;) {
         if (this.muted || gid !== this.gid) break;
-        const l = this.queues.get(color)?.shift();
+        const l = this.queue.shift();
         if (!l) break;
-        const bubble = this.bubble(color);
-        this.setSpeaking(color, true);
+        const bubble = this.bubble(l.color);
+        this.setSpeaking(l.color, true);
         try {
-          await this.out.speak(l.text, this.voices[color], (shown) => { bubble.textContent = shown; });
+          await this.out.speak(l.text, this.voices[l.color], (shown) => { bubble.textContent = shown; });
         } finally {
-          this.setSpeaking(color, false);
+          this.setSpeaking(l.color, false);
           bubble.remove();
-          this.bubbleOf.delete(color);
+          this.bubbleOf.delete(l.color);
         }
-        await sleep(250);
+        await sleep(GAP_MS);
       }
     } finally {
-      this.busyColors.delete(color);
-      if (!this.muted && (this.queues.get(color)?.length ?? 0) > 0) void this.drain(color); // lines of a new game
+      this.draining = false;
+      if (!this.muted && this.queue.length > 0) void this.drain(); // lines of a new game
     }
   }
 
@@ -351,7 +413,7 @@ export class VoiceUI {
 
   private stopAll() {
     this.out.cancel();
-    this.queues.clear();
+    this.queue = [];
     for (const b of this.bubbleOf.values()) b.remove();
     this.bubbleOf.clear();
     this.speaking.clear();

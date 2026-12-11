@@ -1,8 +1,11 @@
 import { defineConfig } from "@playwright/test";
 
-// PW_PORT lets two checkouts run Playwright side by side (each gets its own server and store dir)
+// PW_PORT lets two checkouts run Playwright side by side (each gets its own server and store dir). Tests serve their
+// own build (web/dist-test, built fresh by the server command) so a live play server's web/dist is never touched;
+// the local reply model stays off (template replies keep the tests deterministic).
 const PORT = Number(process.env.PW_PORT || 8799);
 const STORE = `/tmp/catan_pw_store_${PORT}`;
+const DIST = process.env.PW_DIST || "web/dist-test";
 export default defineConfig({
   testDir: "./tests",
   timeout: 90_000,
@@ -14,7 +17,7 @@ export default defineConfig({
     launchOptions: { args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] },
   },
   webServer: {
-    command: `cd .. && rm -rf ${STORE} && .venv-rl/bin/python -m catan_rl.web.app --port ${PORT} --store ${STORE}`,
+    command: `npm run build:test >/dev/null && cd .. && rm -rf ${STORE} && CATAN_REPLY_MODEL=off .venv-rl/bin/python -m catan_rl.web.app --port ${PORT} --store ${STORE} --dist ${DIST}`,
     url: `http://127.0.0.1:${PORT}/api/meta`,
     reuseExistingServer: false,
     timeout: 60_000,

@@ -1,4 +1,4 @@
-// Spec VA0 voice UI. Test seeds 300850-300869 (VA0 range 300800-300899).
+// Specs VA0 and VA2 voice UI. Test seeds 300850-300869 (VA0 range 300800-300899) and 300960-300969 (VA2).
 import { expect, test, type Page } from "@playwright/test";
 
 const WR = "weighted_random";
@@ -44,21 +44,21 @@ async function say(page: Page, text: string) {
   await page.getByTestId("chat-input").press("Enter");
 }
 
-test("bots greet and talk during AI turns, with a bubble by the speaker's box", async ({ page }) => {
-  await startGame(page, 300860, 3); // the human places last: three AI turns first
+test("bots greet with a bubble by the speaker's box; accent and tone labels stay hidden", async ({ page }) => {
+  await startGame(page, 300860, 3); // VA2: only big moments talk, so the opening has the greetings (1-2 bots)
   const lines = page.locator('[data-testid=chat-line][data-kind=bot]');
   await expect(lines.first()).toBeVisible();
-  // a line said during an AI move (version > 0), before the human ever acted
-  const ai = page.locator('[data-testid=chat-line][data-kind=bot]:not([data-n="0"])');
-  await expect(ai.first()).toBeVisible({ timeout: 20_000 });
-  const n = Number(await ai.first().getAttribute("data-n"));
-  expect(n).toBeGreaterThan(0);
-  expect(n).toBeLessThanOrEqual(6);
-  const color = (await ai.first().getAttribute("data-color"))!;
-  await expect(ai.first()).toContainText(/\w/);
-  await expect(ai.first().locator("small")).toContainText(/·/); // accent · tone tag
+  const n = await lines.count();
+  expect(n).toBeGreaterThanOrEqual(1);
+  expect(n).toBeLessThanOrEqual(2);
+  await expect(lines.first()).toHaveAttribute("data-n", "0");
+  const color = (await lines.first().getAttribute("data-color"))!;
+  await expect(lines.first()).toContainText(/\w/);
+  await expect(page.locator("[data-testid=chat-log] small")).toHaveCount(0); // no accent / tone label
+  await expect(page.getByTestId("chat-log")).not.toContainText("·");
+  expect(Object.keys((await app(page)).voices)).toHaveLength(3); // the payload keeps the summaries (TTS later)
   await expect(page.locator(`[data-testid=voice-bubble][data-color=${color}]`)).toBeVisible({ timeout: 15_000 });
-  await page.screenshot({ path: "/tmp/catan_va0_bubble.png" });
+  await page.screenshot({ path: "/tmp/catan_va2_bubble.png" });
 });
 
 test("the speaking bot glows only while it speaks; typed lines appear; chat renders as text", async ({ page }) => {
@@ -126,4 +126,52 @@ test("the mic button is hidden unless ?stt=1", async ({ page }) => {
   await expect(page.getByTestId("chat-mic")).toHaveCount(0);
   await page.goto(`/?still&fast&stt=1`);
   await expect(page.getByTestId("chat-mic")).toHaveCount(1);
+});
+
+const botLines = (page: Page) => page.locator('[data-testid=chat-line][data-kind=bot]');
+
+test("idle nudges: level 1, then level 2 from a different bot, at most 2 per turn", async ({ page }) => {
+  await startGame(page, 300960, 0, true, "&voice_delay=0&nudge_ms=1500");
+  await expect.poll(async () => (await app(page)).awaiting, { timeout: 30_000 }).toBe("human");
+  const n0 = await botLines(page).count();
+  await expect(botLines(page)).toHaveCount(n0 + 1, { timeout: 10_000 }); // level 1 after 1.5 s without input
+  await expect(botLines(page)).toHaveCount(n0 + 2, { timeout: 10_000 }); // level 2 after 0.75 s more
+  const c1 = await botLines(page).nth(n0).getAttribute("data-color");
+  const c2 = await botLines(page).nth(n0 + 1).getAttribute("data-color");
+  expect(c1).not.toBe(c2);
+  await page.waitForTimeout(4000);
+  await expect(botLines(page)).toHaveCount(n0 + 2); // never a third one this turn
+  // a new game started from this page (same seat: it also opens on your move at turn 0) gets its own nudges
+  await page.getByTestId("btn-new").click();
+  await page.getByTestId("seat").selectOption("0");
+  for (const i of [0, 1, 2]) await page.getByTestId(`opp-${i}`).selectOption(WR);
+  await page.getByTestId("start").click();
+  await expect(page.getByTestId("setup-modal")).toHaveCount(0);
+  await expect.poll(async () => (await app(page)).awaiting, { timeout: 30_000 }).toBe("human");
+  const m0 = await botLines(page).count();
+  await expect(botLines(page)).toHaveCount(m0 + 1, { timeout: 10_000 });
+});
+
+test("idle nudges reset on input and after an action, and pause while a modal is open", async ({ page }) => {
+  await startGame(page, 300961, 0, true, "&voice_delay=0&nudge_ms=2500");
+  await expect.poll(async () => (await app(page)).awaiting, { timeout: 30_000 }).toBe("human");
+  const n0 = await botLines(page).count();
+  for (let i = 0; i < 3; i++) { await page.waitForTimeout(1500); await page.keyboard.press("Shift"); }
+  await expect(botLines(page)).toHaveCount(n0); // 4.5 s passed, never 2.5 s without input
+  // an action resets it too, with no input event at all (the app's own submit, as a click would call it): the
+  // first settlement 1.5 s in, then 1.5 s later still nothing (without the reset it would be 3 s idle)
+  await page.waitForTimeout(1500);
+  const v0 = (await app(page)).version;
+  await page.evaluate(() => { const a = (window as any).__catan.app; return a.submit(a.state.legal[0].index); });
+  await expect.poll(async () => (await app(page)).version).toBeGreaterThan(v0);
+  await page.waitForTimeout(1500);
+  await expect(botLines(page)).toHaveCount(n0);
+  // a modal pauses it (the setup dialog opened from "New game", then cancelled)
+  await page.getByTestId("btn-new").click();
+  await expect(page.getByTestId("setup-modal")).toBeVisible();
+  await page.waitForTimeout(4000);
+  await expect(botLines(page)).toHaveCount(n0);
+  await page.locator("[data-modal=cancel]").click();
+  await expect(page.getByTestId("setup-modal")).toHaveCount(0);
+  await expect(botLines(page)).toHaveCount(n0 + 1, { timeout: 10_000 }); // resumes once it is closed
 });

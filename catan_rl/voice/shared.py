@@ -52,6 +52,19 @@ class StaticBoard:
         for coord in sorted(m.land_tiles):
             for n in sorted(m.land_tiles[coord].nodes.values()):
                 self.node_tiles.setdefault(n, []).append(coord)
+        adj: Dict[int, set] = {}
+        for coord in sorted(m.land_tiles):
+            for a, b in m.land_tiles[coord].edges.values():
+                adj.setdefault(a, set()).add(b)
+                adj.setdefault(b, set()).add(a)
+        self.adj: Dict[int, List[int]] = {n: sorted(v) for n, v in sorted(adj.items())}
+
+    def open_spots(self, color: str, buildings, roads) -> List[int]:
+        """Nodes at the ends of ``color``'s roads where a settlement is legal now (empty, distance rule)."""
+        taken = {n for n, _, _ in buildings}
+        near = taken | {m for n in taken for m in self.adj.get(n, [])}
+        ends = {x for (a, b), c in roads if c == color for x in (a, b)}
+        return sorted(n for n in ends if n not in near)
 
     def node_yield(self, node: int) -> Dict[str, List]:
         """Resources and numbers around a node (desert excluded), sorted."""

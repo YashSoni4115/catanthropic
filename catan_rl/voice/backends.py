@@ -1,5 +1,6 @@
-"""Realizer backends (Spec VA0): ``template`` (default, offline fallback everywhere), ``llm`` (MLX student
-plus LoRA adapter, VA1) and ``off``.
+"""Realizer backends (Specs VA0, VA2): ``template`` (default, offline fallback everywhere), ``llm`` (MLX student
+plus LoRA adapter, VA1) and ``off``. Every backend takes ``accept(tid, text)``, the director's no-repeat
+memory: a line it refuses is never served (VA2), and a template pool that is used up says nothing.
 
 Selection: env ``CATAN_VOICE=template|llm|off`` and ``CATAN_VOICE_ADAPTER=<dir>``. ``llm`` falls back to
 ``template`` with a log notice when MLX or the adapter is missing. An ``llm`` line must pass the
@@ -19,6 +20,8 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Callable, Dict, Optional, Tuple
 
+Accept = Optional[Callable[[Optional[str], str], bool]]
+
 from catan_rl.voice import templates
 from catan_rl.voice.profile import LINE_STREAM, VoiceProfile, voice_rng
 from catan_rl.voice.prompts import messages, student_prompt
@@ -28,15 +31,15 @@ log = logging.getLogger(__name__)
 BASE_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
 MAX_NEW_TOKENS = 48
 TEMP, TOP_P = 0.8, 0.95
-SAFE = {"up": "Nice.", "down": "Ugh.", "taunt": "Interesting.", "neutral": "Okay.", "gg": "Good game."}
 Generator = Callable[[str, int, int, float], Optional[str]]  # (prompt, seed, max_tokens, deadline) -> text | None (timeout)
 
 
 @dataclass(frozen=True)
 class Realized:
     text: str
-    source: str  # "template" or "llm"
-    fallback: Optional[str] = None  # why an llm line fell back: missing, error, timeout, invalid
+    source: str  # "template", "llm" or "reply_model"
+    fallback: Optional[str] = None  # why a model line fell back: missing, error, timeout, invalid, repeat
+    tid: Optional[str] = None  # the core template's id (template lines)
 
 
 class ModelMissing(RuntimeError):
@@ -51,17 +54,20 @@ def line_seed(seed_ints: Tuple[int, ...]) -> int:
 class TemplateBackend:
     name = "template"
 
-    def realize(self, intent, profile: VoiceProfile, seed_ints: Tuple[int, ...]) -> Realized:
-        text = templates.realize(intent, profile, voice_rng(LINE_STREAM, *seed_ints))
-        if not validate(text, intent, profile.profanity).ok:  # never expected: the content gate sweeps every template
-            text = SAFE[templates.SENTIMENT[intent.type]]
-        return Realized(text, "template")
+    def realize(self, intent, profile: VoiceProfile, seed_ints: Tuple[int, ...], accept: Accept = None
+                ) -> Optional[Realized]:
+        """The first template option (this line's random order) that is new and passes the validator (the
+        content gate sweeps every template, so the validator is a safety net); None if the pool is used up."""
+        for o in templates.options(intent, profile, voice_rng(LINE_STREAM, *seed_ints)):
+            if (accept is None or accept(o.tid, o.text)) and validate(o.text, intent, profile.profanity).ok:
+                return Realized(o.text, "template", tid=o.tid)
+        return None
 
 
 class OffBackend:
     name = "off"
 
-    def realize(self, intent, profile, seed_ints) -> None:
+    def realize(self, intent, profile, seed_ints, accept: Accept = None) -> None:
         return None
 
 
@@ -126,7 +132,8 @@ class LLMBackend:
                 raise
         return self._gen
 
-    def realize(self, intent, profile: VoiceProfile, seed_ints: Tuple[int, ...]) -> Realized:
+    def realize(self, intent, profile: VoiceProfile, seed_ints: Tuple[int, ...], accept: Accept = None
+                ) -> Optional[Realized]:
         try:
             gen = self._generator()
             deadline = time.monotonic() + self.budget_s
@@ -135,10 +142,13 @@ class LLMBackend:
                 reason = "timeout"
             else:
                 line = clean_line(out)
-                if validate(line, intent, profile.profanity).ok:
+                if not validate(line, intent, profile.profanity).ok:
+                    reason = "invalid"
+                elif accept is not None and not accept(None, line):
+                    reason = "repeat"
+                else:
                     self.counts["llm"] += 1
                     return Realized(line, "llm")
-                reason = "invalid"
         except ModelMissing as e:
             if not self.counts["missing"]:
                 log.warning("voice llm: %s; serving template lines", e)
@@ -147,8 +157,8 @@ class LLMBackend:
             log.exception("voice llm generation failed; serving the template line")
             reason = "error"
         self.counts[reason] += 1
-        r = self.template.realize(intent, profile, seed_ints)
-        return Realized(r.text, "template", fallback=reason)
+        r = self.template.realize(intent, profile, seed_ints, accept)
+        return None if r is None else Realized(r.text, "template", fallback=reason, tid=r.tid)
 
 
 _LLM: Dict[Tuple[str, str], LLMBackend] = {}

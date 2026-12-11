@@ -155,7 +155,7 @@ KL to BC: B2's argmax differs from BC's on 23.6% of its 5,335 decisions.
 - **Test-only seeds for L1:** range 300300-300399 (300300 and 300301 are used by `test_league_ab.py`; the speed check before launch uses the rest).
 - **VA voice agents (docs/voice.md):** VA1 intent data games 520000-521999 (teacher lines and SFT train/valid, split by game seed; since 2026-12-10 02:45 the training-data step uses 520000-521799 only, 521850-521949 are teacher pre-gates 2-3 and 521950-521999 smoke stand-ins); VA1 held-out gate games 522000-522249 (first attempt only); fresh confirmation ranges for pre-registered retries 522250-522499 (first retry) and 522500-522749 (second retry); VA0 test-only 300800-300899. Used so far (2026-12-10): VA1 smoke 520000-520019 plus a held-out stand-in 521990-521999; teacher pre-gate attempt 1 520020-520069 (both teachers); pre-gate attempt 2 521900-521949 (attempt 3's 521850-521899 unused); VA1_overnight data games 520000-520859 and held-out 522000-522249 (first and only use, launched 2026-12-10 03:24); VA0 tests within 300800-300871. The confirmation ranges are unused. Not win-rate evals: voice never changes moves.
 - **VA1 teacher pre-gate attempts 2-3 (PM decision 2026-12-10 02:45, recorded before they run):** attempt 2 (Qwen2.5-7B, prompt v2, trim) 521900-521949; attempt 3 (Mistral-7B, prompt v1, trim; only if attempt 2 fails) 521850-521899. Seeds 521850-521949 are reserved for these pre-gates; the VA1 data step never uses seeds >= 521800.
-- **VA2 natural table talk and VA3 local LLM retrain (docs/voice.md, reserved 2026-12-10 13:40 before use):** VA2 test-only 300900-300999; VA3 teacher pre-gate 523900-523999; VA3 data games 523000-523899 (split by game seed); VA3 held-out gate games 524000-524249 (first attempt only); VA3 retry confirmation 524250-524499. Never used before. The dropped VA1 retry ranges 522250-522749 stay unused. Not win-rate evals: voice never changes moves.
+- **VA2 natural table talk and VA3 local LLM retrain (docs/voice.md, reserved 2026-12-10 13:40 before use):** VA2 test-only 300900-300999; VA3 teacher pre-gate 523900-523999; VA3 data games 523000-523899 (split by game seed); VA3 held-out gate games 524000-524249 (first attempt only); VA3 retry confirmation 524250-524499. The dropped VA1 retry ranges 522250-522749 stay unused. Not win-rate evals: voice never changes moves. Used so far (2026-12-11, VA2): gates 300900-300949 (the 50-game gates, leak tests on new intents 300900-300911, no-regress with nudges 300900-300909); dev 300950-300999: talk-rate tuning sims on all 50, tests on 300950-300958 (resume memory 300950, hash seeds 300951, nudge rules 300952, reply tests and the nudge leak test 300954, idle endpoint and the reply-prompt leak test 300956, own-turn nudges 300957, soft-cap draws 300958), Playwright 300960-300961, reply benchmark games 300970-300972 (runs 1 and 2), reply confirmation 300973, live smoke 300980, reply prompt dev game 300990. The 10,000-game accent tests draw from test-only voice streams (97, 98), not game seeds. VA3 ranges unused.
 
 ### B3 (continuation from B2, 600 updates, seed 2) fresh validation, seeds 8000+
 
@@ -443,6 +443,26 @@ Code at `26ac242`, log `runs/VA1_overnight/stdout.log`, outputs `runs/VA1/overni
 | **0.920** [0.908, 0.932] | 0.040 [0.031, 0.049] | 0.903 [0.890, 0.916] (0.879) | 0.481 [0.459, 0.504] (0.502) | 0.409 (0.507) | 0.533 s / 0.393 s | 0.002 [0.001, 0.004] |
 
 **VA1: FAIL** on G1 (needs CI lo >= 0.95); G2-G6 PASS. Templates stay the default voice; the LLM voice is opt-in (`CATAN_VOICE=llm`). Ungated: would-be fallback rate 0.080; post hoc serving-side trim 0.946. The pre-registered retry range 522250-522499 and 522500-522749 are unused.
+
+### VA2: natural table talk (templates), test seeds 300900-300949
+
+Branch `voice/va0-groundwork`, details in docs/voice.md ("VA2 implementation notes", Status, Deviations). 50 simulated games (three L2 bots, scripted human, template backend), with the PM's soft cap (28 bot lines, then only game over and fights between the human and the speaking bot).
+
+| Lines per game: mean (min-max) | Over 30 | Exchanges per game | Repeats (lines, sentences, templates) | Regional words | Two in a line | Swearing | Strong | Tone tags |
+|---|---|---|---|---|---|---|---|---|
+| **22.2** (11-31) | 2 | 1-5 | 0, 0, 0 | 0.072 | 0 | 0.026 | 0.008 | 0 |
+
+Accents over 10,000 games (test-only voice streams): every accent within 0.02 of the PDF (0.30 / 0.10 / 0.10 / 0.50); 100% of games with both families and 3 different tones. Before the cap (same seeds, earlier code): 23.0 (11-48). Swear rates are from the corrected counter (the first count missed "for fuck's sake": 0.022 and 0.004 reported, 0.025 and 0.008 in fact).
+
+Reply model (each behind the real app on the M4, 100 messages; choice rule written before run 1):
+
+| Run | Qwen2.5-3B-Instruct-4bit pass / p95 | Qwen3-4B-Instruct-2507-4bit | Qwen2.5-7B-Instruct-4bit |
+|---|---|---|---|
+| 1 (first prompt, game 300970+) | 0.95 / 0.98 s | 0.63 / 1.23 s | 0.91 / 1.99 s |
+| 2 (prompt fix, same messages and games) | 0.93 / 0.90 s | 0.56 / 1.26 s | 0.91 / 1.99 s |
+| Confirmation (shipped prompt, 100 fresh messages, game 300973) | **0.92 / 0.94 s** | not run | not run |
+
+**VA2 gates: PASS** (mean in [15, 25], 1-6 exchanges, 0 repeats, markers <= 0.12 with no doubles, swearing <= 0.05 and strong <= 0.01, accents, leak, no-regress, determinism). Reply model: Qwen2.5-3B (validator pass >= 0.90 and p95 <= 2.0 s in every run, highest pass among the qualifiers); the pre-registered confirmation PASSED. Live smoke (20 messages including 5 injections): all valid, 0 meta or refusal, 0 leaks, p95 0.83 s. Strong swearing sits near its limit (0.008 vs 0.01). Yash's play-test is the next gate.
 
 ## Reading the design effect
 

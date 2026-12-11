@@ -38,6 +38,7 @@ from catan_rl.env.env import CatanEnv
 from catan_rl.trade import rules as TR
 from catan_rl.voice.backends import get_backend
 from catan_rl.voice.director import VoiceDirector
+from catan_rl.voice.reply import get_replier
 from catan_rl.voice.shared import StaticBoard, public_action, public_state, shared_events
 from catan_rl.web.board import RES_NAME, describe_action, static_board
 
@@ -49,7 +50,7 @@ OPPONENTS = {  # UI name -> agent factory key in catan_rl.eval.agents
     "alpha_beta": "alpha_beta",
     "weighted_random": "weighted_random",
 }
-TEST_SEEDS = (range(300600, 300700), range(300800, 300900))  # test-only fixed seeds (baselines.md: U0, VA0 tests)
+TEST_SEEDS = (range(300600, 300700), range(300800, 300900), range(300900, 301000))  # test-only (baselines.md: U0, VA0, VA2)
 CHAT_MAX_CHARS = 200
 CHAT_MIN_INTERVAL_S = 1.0
 EV_RES = {"LUMBER": "wood", "BRICK": "brick", "WOOL": "sheep", "GRAIN": "wheat", "ORE": "ore"}
@@ -106,7 +107,7 @@ def is_test_seed(seed) -> bool:
 
 class GameSession:
     def __init__(self, gid: str, seed: int, human_seat: int, opponents: List[str], actions=None,
-                 voice_state: Optional[Dict[str, Any]] = None, voice_backend=None):
+                 voice_state: Optional[Dict[str, Any]] = None, voice_backend=None, replier="default"):
         if not 0 <= human_seat <= 3:
             raise ValueError("human_seat must be 0..3")
         if len(opponents) != 3 or any(o not in OPPONENTS for o in opponents):
@@ -136,7 +137,8 @@ class GameSession:
         vs = voice_state or {}
         self.voice = VoiceDirector(seed, order, self.human, StaticBoard(self.env.game.state.board.map),
                                    get_backend() if voice_backend is None else voice_backend,
-                                   profiles=vs.get("profiles"), chat=vs.get("chat"))
+                                   profiles=vs.get("profiles"), chat=vs.get("chat"),
+                                   replier=get_replier() if replier == "default" else replier)
         self._vpub = public_state(self.env.game.state, Color(self.human))
         self._last_chat_t = float("-inf")
         self._replaying = True
@@ -251,6 +253,19 @@ class GameSession:
             raise ChatRateLimited("at most one message per second")
         self._last_chat_t = now
         return self.voice.human(self.version, text, self._vpub)
+
+    def nudge_human(self, version, level) -> Optional[Dict[str, Any]]:
+        """An idle nudge (Spec VA2), only on the human's own turn while they are to move at this exact version (not
+        a discard or a trade answer during someone else's turn); None if not allowed (wrong level or turn, more than
+        2 this turn: the voice director enforces it from the saved chat)."""
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise ValueError("version must be an integer")
+        if isinstance(level, bool) or not isinstance(level, int) or level not in (1, 2):
+            raise ValueError("level must be 1 or 2")
+        st = self.env.game.state
+        if version != self.version or self.awaiting() != "human" or st.colors[st.current_turn_index].value != self.human:
+            return None
+        return self.voice.nudge(self.version, level, int(st.num_turns), self._vpub)
 
     def apply_human(self, index: int) -> None:
         if self.awaiting() != "human":

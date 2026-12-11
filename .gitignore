@@ -36,6 +36,7 @@ checkpoints/
 # web app (Spec U0)
 web/node_modules/
 web/dist/
+web/dist-test/
 web/test-results/
 web/playwright-report/
 docker/vendor/

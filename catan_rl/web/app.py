@@ -10,6 +10,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_from_directory
 
+from catan_rl.voice.reply import get_replier, start_replier
 from catan_rl.web.session import OPPONENTS, ChatRateLimited, GameSession, Store, is_test_seed
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def create_app(store_dir=None, dist_dir=None) -> Flask:
     store = Store(Path(store_dir or os.environ.get("CATAN_WEB_STORE", ROOT / "runs" / "web_games")))
-    dist = Path(dist_dir or os.environ.get("CATAN_WEB_DIST", ROOT / "web" / "dist"))
+    dist = Path(dist_dir or os.environ.get("CATAN_WEB_DIST", ROOT / "web" / "dist")).resolve()  # Flask needs it absolute
     app = Flask(__name__, static_folder=None)
     app.config["store"] = store
 
@@ -40,7 +41,8 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
 
     @app.get("/api/meta")
     def meta():
-        return jsonify({"opponents": list(OPPONENTS), "seats": [0, 1, 2, 3]})
+        r = get_replier()
+        return jsonify({"opponents": list(OPPONENTS), "seats": [0, 1, 2, 3], "reply_model": r.stats() if r else None})
 
     @app.post("/api/games")
     def new_game():
@@ -49,7 +51,7 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
         if seed is None:
             seed = int.from_bytes(os.urandom(4), "little")  # UI games are not evals; never recorded
         elif not is_test_seed(seed):
-            return err(400, "seed is test-only (300600-300699, 300800-300899)")
+            return err(400, "seed is test-only (300600-300699, 300800-300999)")
         try:
             s = GameSession(os.urandom(8).hex(), seed, int(body.get("human_seat", 0)),
                             list(body.get("opponents", ["L2", "L2", "L2"])))
@@ -142,6 +144,23 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
             store.save(s)
             return jsonify(s.payload())
 
+    @app.post("/api/games/<gid>/idle")
+    def idle(gid):
+        """An idle nudge {version, level}: level 1, then 2 (from a different bot), at most 2 per turn, only while
+        it is your turn. Returns the state, with the nudge line when it was allowed."""
+        s = session_or_404(gid)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return err(400, "JSON body with version and level required")
+        with s.lock:
+            try:
+                line = s.nudge_human(body.get("version"), body.get("level"))
+            except (ValueError, TypeError) as e:
+                return err(400, str(e))
+            if line is not None:
+                store.save(s)
+            return jsonify(s.payload())
+
     @app.get("/")
     def _index():
         if not (dist / "index.html").exists():
@@ -162,8 +181,10 @@ def main() -> None:
     ap.add_argument("--host", default=os.environ.get("CATAN_WEB_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("CATAN_WEB_PORT", "8765")))
     ap.add_argument("--store", default=None)
+    ap.add_argument("--dist", default=None, help="built frontend dir (default env CATAN_WEB_DIST or web/dist)")
     a = ap.parse_args()
-    create_app(a.store).run(host=a.host, port=a.port, threaded=True, debug=False)
+    start_replier()  # background load of the local reply model (env CATAN_REPLY_MODEL; off disables)
+    create_app(a.store, a.dist).run(host=a.host, port=a.port, threaded=True, debug=False)
 
 
 if __name__ == "__main__":

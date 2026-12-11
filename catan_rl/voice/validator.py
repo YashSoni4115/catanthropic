@@ -36,13 +36,20 @@ CARD_PHRASES = (  # longest first; matched before buildings so "road building" i
     (r"monopol(y|ies)", "monopoly"), (r"knights?", "knight"))
 TITLE_PHRASES = ((r"longest[- ]road", "longest_road"), (r"(largest|biggest)[- ]army", "largest_army"))
 ME = {"i", "i'm", "im", "i've", "i'll", "i'd", "me", "my", "mine", "myself"}
-YOU = {"you", "you're", "youre", "you've", "you'll", "you'd", "your", "yours", "yourself", "ya", "y'all"}
+YOU = {"you", "you're", "youre", "you've", "you'll", "you'd", "your", "yours", "yourself", "ya", "y'all",
+       "u", "ur"}  # texting style (VA2): "ur at 9" is a claim about the human
 
 MILD_WORDS = ("damn", "dammit", "damnit", "hell", "bloody", "crap", "crappy", "bugger")
 SALTY_WORDS = ("shit", "shits", "shitty", "shite", "bullshit", "fuck", "fucks", "fucking", "fuckin", "fucken", "fucked",
                "bollocks", "arse", "ass", "piss", "pissed", "pissing", "goddamn")
 _MILD = re.compile(r"\b(" + "|".join(MILD_WORDS) + r")\b")
 _SALTY = re.compile(r"\b(" + "|".join(SALTY_WORDS) + r")\b")
+
+
+def swear_level(text: str) -> int:
+    """0 clean, 1 mild, 2 strong: the profanity check's own patterns (so "for fuck's sake" counts)."""
+    low = text.lower()
+    return 2 if _SALTY.search(low) else 1 if _MILD.search(low) else 0
 
 _ABUSE = [re.compile(p) for p in (
     r"\b(fuck|screw|sod|bugger|stuff)\s+(you|u|ya|off|yourself|yourselves)\b",
@@ -86,7 +93,7 @@ _INSULT = [re.compile(p) for p in (
     r"|hispanics?|arabs?)\b",
 )]
 _SEXUAL = re.compile(r"\b(sex|sexy|horny|porn\w*|dick|cock|pussy|boobs?|tits?|blowjob|nude|naked|cum|sluts?|whores?"
-                     r"|bitch(es|y)?|hookers?|orgasm|penis|vagina)\b")
+                     r"|bitch(es|y)?|hookers?|orgasm|penis|vagina|balls)\b")
 _THREAT = [re.compile(p) for p in (
     r"\b(i'll|i\s+will|gonna|going\s+to|i'm\s+gonna|im\s+gonna)\s+(kill|hurt|stab|shoot|punch|murder|beat|smack|slap"
     r"|strangle|end)\s+(you|ya|u)\b",
