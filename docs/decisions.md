@@ -49,3 +49,9 @@ Evidence: VA1 student (Qwen2.5-0.5B + LoRA on 6,319 teacher lines) on held-out g
 Design: the pre-registered action. Templates stay the default; `CATAN_VOICE=llm` serves validator-checked LLM lines with template fallback for anyone who opts in.
 Alternatives rejected: switching the default on 0.920 (a failed gate); launching the pre-registered 1.5B retry unattended (it needs Yash's go, and the PM expects it to trade the G1 failure for a G5 latency failure).
 Source gate: VA1 (docs/voice.md, "VA1 results").
+
+## 2026-12-10: Rework the bots' talk after Yash's play-test (VA2 templates today, VA3 local LLM retrain tonight). Local and free only.
+Evidence: Yash played a full game on the branch and was not a fan. In that game: "Sorry, not sorry" 6 times and six other stock phrases 3 times each (no memory of what was said); mate 6, pal 7, bloody 4 (accent shown through tacked-on words); all three bots British (1 in 8 under the VA0 profile); canned replies to his messages. VA1's accent gate rewarded marker words, which pushed the student the same way (accent 0.903, above its teacher).
+Design: his answers (docs/voice.md): game-night vibe, light accents from a 4-accent PDF (General American 0.30, New York 0.10, Canadian 0.10, British London 0.50) with at least one American and one British bot per game, rare swearing, 15-25 lines a game with bot-to-bot exchanges, no repeats, hidden labels, idle nudges, real replies from a local model. VA3 drops the accent-marker gate and adds Yash's blind preference (G7) as the deciding gate.
+Alternatives rejected: the VA1 1.5B retry (same stiff style); a cloud teacher or live cloud model (Yash: local and free only); keeping accents in the words (Yash: light; the accent will come from TTS).
+Source gate: VA1 (FAIL), Yash's play-test; VA2, VA3 (docs/voice.md).

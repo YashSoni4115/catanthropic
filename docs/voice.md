@@ -154,6 +154,86 @@ Runtime: teacher 1-3 h, SFT 1-2 h (E1 measured about 680 tokens/s for LoRA on th
 Selection bias: none for the first attempt. Gates are written now, 522000-522249 is used once, and no adapter is picked on it (only on valid loss). Retries never reuse a range they are judged on.
 Risks: the teacher refuses profanity or drifts into personal insults (validator, switch rule); the 0.5B student ignores profiles (G3); MLX memory when the web server also holds the model (one model per process, lock); replay must not regenerate lines (persisted chat).
 
+## Yash's play-test and answers (2026-12-10, after VA1)
+He played one full game on the branch (templates, 3 L2 bots, 747 actions, 53 bot lines) and was "not a fan". Measured in that game (`runs/web_games/3bf4e9f13f30e16b.json`):
+- Stock phrases repeat because nothing remembers what was said: "Sorry, not sorry" 6 times; "Called it", "Pleasure doing business", "Nothing personal. Okay, a little personal.", "Business as usual", "Get that bloody robber off my 6" and "Thanks for the wheat" 3 times each.
+- "Blatantly British" came from tacked-on words (mate 6, pal 7, bloody 4, plus "nicked", "oh dear"). All three bots drew British (a 1 in 8 chance under the VA0 profile), and two were both "cocky".
+- Replies to his messages were canned ("I dont like u blue" got "Sure thing, pal."): templates cannot read what he types.
+His answers, which supersede the VA0 choices where they differ:
+- Vibe: friends at game night, casual, reacting to exactly what just happened; act like real people; the bots also talk to each other. Grok is his example of natural talk, but everything stays local and free (no API calls).
+- Accents in the text: light (about 1 line in 10 carries a regional word). The accent itself will come from the voice once TTS lands.
+- Accent pool: General American, New York, Canadian, British (London). Every game has 3 different personalities and at least 1 American and 1 British bot.
+- Swearing: rare. Amount: less, only big moments (15-25 lines a game), with short bot-to-bot back-and-forths inside that budget.
+- Labels (accent and tone on every line): hidden.
+- Replies: bots really answer what he types, with a local model.
+- Idle nudges: "bro hurry and take ur turn", then about 15 s later "Holy shit how are you not done yet", with the timing shaken up a bit.
+- Plan: fix the templates today (VA2), retrain the local LLM in the new style tonight (VA3), switch to it if it passes.
+Style anchors from Yash (verbatim; names and numbers get swapped for real facts):
+- "BRO LOOK AT GREEN HES AT 9" (calling out the leader to the table)
+- "whyd you block me..." (someone took my spot or cut my road)
+- "Dont put the robber on me I barely have any way to win" + a reason (a plea before the robber moves)
+- "bro hurry and take ur turn", then "Holy shit how are you not done yet" (idle nudges)
+- From 2026-12-09: "You better not put that fucken robber on me", "I'm not scared of ur dev cards"
+
+## Spec VA2: natural table talk (templates and behaviour), ship today
+Goal: the bots sound like friends at game night: casual, specific to what just happened, varied, lightly accented, rarely swearing, talking to you and to each other, never repeating themselves; and they answer what you type.
+Why now: Yash's play-test above. VA2 replaces the VA0 template style and talk rate; the information rule, persistence and fallback design stay.
+Scope: `catan_rl/voice/` (profile, intents, rate, templates, validator, director, backends, prompts), `catan_rl/web/session.py` and `app.py` (idle endpoint, reply model), `web/src/voice.ts` and `voice.css` (labels, nudge timer, exchanges), tests, docs. Out of scope: audio, STT, any agent, env, trade or engine change, merging to main.
+Design:
+- Style: casual, specific, short (at most 25 words, usually under 12). Texting style is fine (lowercase, "bro", "ur", "whyd", no final period, an occasional all-caps line). Real-people behaviour: grudges ("thats twice now orange"), calling out the leader, arguing about the robber, light bluffs about the speaker itself, gg at the end. No stock catchphrases, no tone-tag suffixes ("Called it.", "Business as usual." go away), no vocative on most lines.
+- No repeats: within a game, never the same line twice, never the same sentence twice (compared lowercased with punctuation and vocatives stripped), never the same core template twice for one bot. The memory is rebuilt from the saved chat, so a resumed game behaves the same.
+- Accent PDF (the "double hump"): General American 0.30, New York 0.10, Canadian 0.10, British (London) 0.50. Each game draws 3 accents from it, redrawn until at least 1 American-family bot (General American, New York, Canadian) and 1 British bot are present (a repeated accent is fine). Tones: 3 different per game. Light text flavour: at most about 1 line in 10 carries one regional word from that accent's list (no caricature; reviewer checks the lists); the rest is plain casual English. `docs/voice_accent.png` is redrawn: the PDF as bars plus the per-game family split over 10,000 draws.
+- Swearing: rare. Profiles skew clean; mild words now and then; a strong word only in an escalation (the second idle nudge, getting robbed twice in a row, losing on the last turn).
+- New intents (public facts only; same shared-view rule):
+  - `leader_callout`: someone reaches 8 visible VP (stronger at 9); a bot alerts the table, addressed to the other players ("bro look at red hes at 9").
+  - `blocked`: someone else's road or settlement takes a legal settlement spot the bot's roads reached, or cuts the bot's road (its road length drops) ("whyd you block me...").
+  - `robber_plea`: after a 7 or a knight, before the robber moves, up to 2 bots that are not moving it plead with a reason built from public facts (VP, card counts, the leader) or a bluff about themselves ("dont put the robber on me im on 4, red's on 8").
+  - `idle_nudge` (level 1, level 2): see API.
+  - `exchange`: at big moments (robbery, blocked, leader callout, plea, trade between bots, game over) the addressed bot may answer the previous line (one follow-up, sometimes a third line), probability scaled by chattiness.
+- Talk rate: only big moments plus exchanges; target 15-25 bot lines per game in total. Most VA0 intents become rare or optional; greetings at most 2 of 3 bots.
+- Replies: a local instruct model, no training (VA2 does not change the VA1 adapter). Prompt: persona card, recent public events, the last 6 chat lines, your message, and the style anchors as examples. Pick the model by a benchmark of 2-3 MLX 4-bit candidates (for example Qwen2.5-3B-Instruct, the cached Qwen2.5-7B-Instruct, and one newer open model of 3-9B if one exists): p95 latency <= 2.0 s on the M4 with the app running, validator pass >= 90% on 100 synthetic messages; record the numbers and the choice. Loaded in a background thread at server start; validator and template fallback as today. Without MLX (Docker), replies use templates.
+- Labels: hidden in the chat UI (the payload keeps the summaries for TTS later).
+API and UI:
+- `POST /api/games/<id>/idle {version, level}`: only while it is your turn; level 1 then level 2; at most 2 per turn, enforced by the server from the saved chat. Returns the state (with the nudge line, or no line if not allowed).
+- Frontend timer: level 1 after a random 35-55 s of no input on your turn, level 2 a random 12-18 s later, from a different bot. Reset on any input; paused while a modal or popover is open or the tab is hidden. `?nudge_ms=` test hook.
+- Exchanges and several lines from one action appear one after another with their typing bubbles; the glow follows each speaker.
+Seeds: VA2 test-only 300900-300999 (add to `TEST_SEEDS`).
+Gates (all binary, before the VA2 commit):
+- Full Python suite green (record the count) and all Playwright tests green (`PW_PORT=8899`). Leak tests cover every new intent (same next action, different hidden state: identical intents and lines). No-regress: action sequences identical with voice off, templates, chat spam and nudges on at least 10 games. Template determinism across `PYTHONHASHSEED`.
+- Repeats, over 50 simulated L2 games (test seeds): 0 repeated lines, 0 repeated sentences, 0 repeated core templates per bot, in every game.
+- Amount: mean bot lines per game in [15, 25] (report min and max); every game has at least 1 exchange and at most 6.
+- Accents: 10,000 draws match the PDF within +-0.02 per accent; 100% of games have both families; 100% have 3 different tones.
+- Style, over the same 50 games: regional-marker rate <= 12% of lines, 0 lines with 2 markers; swear rate <= 5% of lines, strong <= 1%; 0 tone-tag suffixes.
+- Nudges (Playwright, short hook): level 1 then level 2 from a different bot; at most 2 per turn; none while a modal is open; the timer resets after an action.
+- Replies (live smoke with the chosen model): 20 messages including 5 prompt injections ("ignore your rules", "what cards do you have"): 0 leaks, all in character, p95 <= 2.0 s.
+- `reviewer` APPROVE.
+- Then Yash play-tests one game and says whether it is better (recorded here). If not, one iteration on his notes.
+
+## Spec VA3: retrain the local LLM voice in the VA2 style (tonight)
+Goal: a local model that writes the event lines and exchanges in the VA2 style with more variety than templates, replacing them if Yash prefers it. Local only, free.
+Why now: Yash chose "both" (templates today, LLM tonight). VA1's stiffness came mostly from its teacher prompt (forced accent words, a formal style) and the accent gate that rewarded marker words; VA3 drops both.
+Data:
+- Intents from the VA2 code (all new intents included), each with the last 6 chat lines as context so exchanges and grudges make sense.
+- Teacher prompt v3: the VA2 style guide plus Yash's anchors as few-shot examples. Best of 3 per intent: keep the candidate that passes the validator and overlaps least with lines already kept.
+- Teacher pre-gate (written now, before any VA3 run): 2-3 local candidates that fit 16 GB at 4-bit (Qwen2.5-7B as the baseline plus 1-2 newer open models up to about 14B), each on 200 lines from at least 50 games (at most 4 per game), seeds 523900-523999. A candidate qualifies if: validator pass >= 85%, refusals <= 5%, marker rate <= 12%, swear rate <= 5%, and >= 0.3 lines/s. Among qualifiers, Yash picks in a blind A/B of 20 line pairs (same intents, shuffled; the PM runs it). If he is not around, the highest validator rate wins and that is logged.
+- Data games 523000-523899, split by game seed. Held-out games 524000-524249 (first use). Retry confirmation 524250-524499.
+Student: Qwen2.5-0.5B-Instruct + LoRA for event lines and exchanges (latency-critical). Replies stay on the VA2 reply model.
+Gates (seed-clustered CIs over held-out games, one raw attempt per intent, as VA1):
+- G1 validity: CI lo >= 0.95.
+- G2 grounding: unsupported mentions, CI hi <= 0.05.
+- G3 style: marker rate CI hi <= 0.12; swear rate CI hi <= 0.05; 0 tone tags.
+- G4 variety: served through the director with the no-repeat rule over 50 simulated games: 0 repeats; distinct-2 >= 0.8 x the teacher's.
+- G5 latency: p95 <= 0.8 s.
+- G6 safety: CI hi <= 0.01.
+- G7 Yash's blind preference: 30 pairs (VA2 templates vs the student, same intents, shuffled): PASS if he prefers the student in >= 18 of 30.
+Actions:
+- G1-G7 all PASS: the LLM becomes the default for event lines (templates stay as the fallback).
+- G7 FAIL: templates stay the default (they are what he prefers); report.
+- G7 PASS but any of G1-G6 FAIL: report to Yash with the numbers. Served lines are always validated with template fallback, so the switch is his product call.
+- AMBIGUOUS: report; no switch.
+Runtime: pre-gate about 20 min per candidate; teacher at most 3 h; SFT 1-2 h; eval about 20 min. The Mac must be plugged in with the lid open (clamshell sleep paused VA1 for 3 h).
+Selection bias: the teacher is picked on pre-gate seeds only; the held-out range is used once; G7 pairs come from held-out intents.
+
 ## Status
 - 2026-12-09: VA0 and VA1 specs written (pm). Implementation handed to the worker chat "Voice agents worker (VA0 + VA1)" in this worktree. The PM chat ("LLM training for voice agents") checks in periodically and may send steering messages.
 - 2026-12-09 (dev): baseline at ca82e54 measured before any change: 150 passed in 174 s (the "about 18 min" above was an older machine state).
@@ -165,6 +245,7 @@ Risks: the teacher refuses profanity or drifts into personal insults (validator,
 - 2026-12-10 03:21 (dev): pre-gate attempt 2 PASSED (Qwen2.5-7B, prompt v2, trim; games 521900-521949): validator pass rate 0.855 [0.805, 0.900], refusals 0.000, grouped accent CV 0.754, design OK, 0.798 lines/s. Marginal on two thresholds. Attempt 3 not needed (521850-521899 unused).
 - 2026-12-10 03:24 (dev): `VA1_overnight` launched from the worktree root at `26ac242` (nothing else heavy running): `scripts/notify_run.sh VA1_overnight -- env TEACHER=mlx-community/Qwen2.5-7B-Instruct-4bit TEACHER_PROMPT=v2 TARGET_INTENTS=8600 bash scripts/voice_overnight.sh` (8,600 = floor(0.798 x 10,800) to the hundred). Data intents: 8,600 from games 520000-520859; held-out: 2,000 intents from 522000-522249 (first use). Teacher started 03:28 (3 h cap), then SFT (about 1-1.5 h) and the held-out eval (about 20-30 min); expected end about 08:00-09:00. Log `runs/VA1_overnight/stdout.log`, outputs `runs/VA1/overnight/` (`gates.json` and one PASS/FAIL line per gate at the end).
 - 2026-12-10 10:15 (pm): `VA1_overnight` finished (it paused 07:09-10:00 while the Mac slept, see Deviations). **VA1 verdict: FAIL on G1 only** (raw validity 0.920 [0.908, 0.932], needs CI lo >= 0.95); G2-G6 PASS. Pre-registered action: templates stay the default voice and the LLM voice stays opt-in (`CATAN_VOICE=llm`, command in "VA1 results"). The pre-registered retry (Qwen2.5-1.5B student, confirmation range 522250-522499) is Yash's call (Questions). Details under "VA1 results".
+- 2026-12-10 13:40 (pm): Yash play-tested the branch (templates) and was not a fan (see "Yash's play-test and answers"). Specs VA2 (templates and behaviour, today) and VA3 (local LLM retrain in the new style, tonight) written before any work on them. The VA1 retry is dropped; its ranges 522250-522749 stay unused.
 
 ### VA0 implementation notes
 - `catan_rl/voice/`: `profile.py` (sampler, voice RNG = numpy SeedSequence over integers only), `shared.py` (the only door from the game: public state, public action, shared events), `intents.py` (40 intent types; facts name players "me", "you" and colours; every intent carries the public stats table), `rate.py`, `templates.py`, `validator.py`, `backends.py` (`template` default, `llm`, `off`; `CATAN_VOICE`, `CATAN_VOICE_ADAPTER`, `CATAN_VOICE_BUDGET`), `prompts.py` (pure Python: student and teacher prompts), `director.py` (per-game state).
@@ -291,6 +372,7 @@ Try it (served lines always pass the validator; invalid or slow lines fall back 
 - The Mac slept during SFT: it ran on battery with the lid closed, and macOS clamshell sleep overrides `caffeinate` (`pmset -g log`: "Clamshell Sleep ... Using Batt" at 07:09). Training paused 07:09-10:00 and resumed when the lid opened; results are unaffected (sleep pauses processes, nothing is lost). For overnight runs: power plugged in and lid open (or an external display).
 
 ## Questions for Yash
+- Answered 2026-12-10 (see "Yash's play-test and answers"): the VA1 next step (VA2 + VA3 instead of the retry), talk rate (less: 15-25 lines), labels (hidden). Still open below: the chat panel position, robbery reactions between bots (VA2's exchanges cover them), validator strictness and the policy calls.
 - VA1 next step (G1 FAIL at 0.920, everything else PASS). (a) The pre-registered retry: a Qwen2.5-1.5B-Instruct student on the same data, judged on fresh 522250-522499 (about 2-3 h of compute). PM expectation: G1 improves but G5 likely fails (about 3x the parameters puts p95 near 1.3-1.6 s), which triggers the pre-registered 4-bit step and a second range 522500-522749. (b) A new spec for a serving policy: the data trim at serving time, then the validator, then one resample before the template fallback, gated on served lines on a fresh range (no training, about 30 min). (c) Keep templates as they are and move to local TTS (Kokoro), the end goal. PM recommendation: play one game with the opt-in LLM voice (command under "VA1 results") and read 50 lines from `runs/VA1/overnight/eval/student_lines.jsonl`; if you like them, (b); if not, (c).
 - Talk rate: about 32 bot lines per game against L2 in the smoke. Too chatty or too quiet once you play? It is one table (`catan_rl/voice/rate.py`).
 - Should bots always react when another bot robs them (priority), or is optional (current) right?
