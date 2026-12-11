@@ -168,10 +168,10 @@ class LLMBackend:
                 reason = "timeout"
             else:
                 line = clean_line(out)
+                leak = self.prompt == "v3" and persona_leak(line, profile.tone)  # the model's words, before a marker
                 if self.prompt == "v3":  # regional words come from the template code, as for template lines
                     line = templates.with_marker(line, profile, seed_ints)
-                if not validate(line, intent, profile.profanity).ok or (
-                        self.prompt == "v3" and persona_leak(line, profile.tone)):
+                if leak or not validate(line, intent, profile.profanity).ok:
                     reason = "invalid"
                 elif accept is not None and not accept(None, line):
                     reason = "repeat"

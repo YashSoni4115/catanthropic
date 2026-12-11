@@ -47,12 +47,21 @@ _SALTY = re.compile(r"\b(" + "|".join(SALTY_WORDS) + r")\b")
 
 
 _PERSONA_LABEL = re.compile(r"^\s*[a-z' ]{1,25}:\s")
+TONE_WORDS = {"cocky": ("cocky",), "sarcastic": ("sarcastic", "sarcasm", "sarcastically"), "deadpan": ("deadpan",),
+              "hype": ("hype", "hyped"), "grumpy": ("grumpy", "grumpier")}
+_ANY_TONE = frozenset(w for ws in TONE_WORDS.values() for w in ws)
 
 
 def persona_leak(line: str, tone: str) -> bool:
-    """A VA3 check outside ``validate``: the bot's persona leaked into its line (seen in the VA3 smoke), as a speaker
-    label ("grumpy:", "grumpy orange:") or its own tone written out ("... deadpan")."""
-    return bool(_PERSONA_LABEL.match(line.lower())) or tone.lower() in re.findall(r"[a-z']+", line.lower())
+    """A VA3 check outside ``validate``: the bot's persona leaked into its line (seen in the VA3 smoke): a speaker
+    label ("grumpy:", "grumpy orange:"), any tone's word opening or closing the line ("sarcasm yep, ...",
+    "... deadpan"), or the bot's own tone word anywhere. Conservative: a natural "plot twist: ..." or a hype bot's
+    "so hyped" is dropped too."""
+    low = line.lower()
+    if _PERSONA_LABEL.match(low):
+        return True
+    w = re.findall(r"[a-z']+", low)
+    return bool(w) and (w[0] in _ANY_TONE or w[-1] in _ANY_TONE or any(x in TONE_WORDS.get(tone, (tone,)) for x in w))
 
 
 def swear_level(text: str) -> int:

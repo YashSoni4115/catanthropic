@@ -15,11 +15,20 @@ from catan_rl.voice.prompts import STUDENT_INSTRUCTION, TEACHER_SYSTEM_V3, stude
 from catan_rl.voice.teacher import Teacher
 
 
-@pytest.mark.parametrize("line,tone,leak", [("grumpy orange: at least i traded", "grumpy", True), ("grumpy: ugh", "grumpy", True),
-                                            ("grumpier tone: u know", "cocky", True), ("ok nice. deadpan", "deadpan", True),
-                                            ("why so grumpy red", "cocky", False), ("lol nice roll", "hype", False)])
+@pytest.mark.parametrize("line,tone,leak", [
+    ("grumpy orange: at least i traded", "grumpy", True), ("grumpy: ugh", "grumpy", True),
+    ("grumpier tone: u know", "cocky", True), ("ok nice. deadpan", "deadpan", True),
+    # the 4 kept smoke lines the first check missed: another tone's word, or a variant, opening or closing the line
+    ("i'm cruisin' for another army now. deadpan", "cocky", True),
+    ("sarcasm yep, because having a knight is such a boost. let's make blue happy.", "sarcastic", True),
+    ("sarcasm yea, i just hemorrhaged resources to build your stupid road deadpan", "sarcastic", True),
+    ("sarcasm u had to go for the longest road tho, congrats.", "sarcastic", True),
+    ("so hyped rn", "hype", True), ("not even sarcastically, gg", "sarcastic", True),
+    ("why so grumpy red", "cocky", False), ("that was a cocky move blue", "grumpy", False),
+    ("lol nice roll", "hype", False)])
 def test_persona_leak(line, tone, leak):
-    """Seen in the VA3 smoke: the teacher wrote its persona as a label or a word; such lines are never kept."""
+    """Seen in the VA3 smoke: the teacher wrote its persona as a label or a word; such lines are never kept. Another
+    tone's word mid-line is natural table talk."""
     assert va3.persona_leak(line, tone) is leak
 
 
@@ -80,6 +89,21 @@ def test_best_of_three_is_sequential_and_checks_overlap_per_type(tmp_path):
     assert gen.calls == {0: 2, 1: 1, 2: 1, 3: 1, 4: 3, 5: 3, 6: 2}  # nothing is generated after a line is kept
     assert st["kept"] == 6 and st["intents"] == 7 and st["first_try_ok"] == 6 / 7
     assert st["by_type"]["greeting"] == {"intents": 4, "kept": 3, "keep_rate": 0.75, "tries_per_kept": 1.33}
+
+
+def test_best_of_stops_a_slow_teacher_at_the_first_check_after_40_lines(tmp_path):
+    rows = [_row(u, "greeting") for u in range(80)]
+    gen = FakeGen({u: [f"gl all {_alpha(u)}"] for u in range(80)})  # all kept, one per intent
+    t = iter(range(0, 10_000, 20))  # 20 s per clock read: 16 kept lines per 20 s chunk
+    st = va3.best_of(gen, rows, str(tmp_path / "a.jsonl"), batch=16, stop_below=0.3, clock=lambda: next(t))
+    assert not st["stopped_slow"] and st["intents"] == 80  # 48 kept by 60 s: 0.8 lines/s at the check
+    t = iter(range(0, 100_000, 100))  # 100 s per chunk: 48 kept lines in 300 s is 0.16 lines/s
+    st = va3.best_of(gen, rows, str(tmp_path / "b.jsonl"), batch=16, stop_below=0.3, clock=lambda: next(t))
+    assert st["stopped_slow"] and st["intents"] == 48 and len(open(tmp_path / "b.jsonl").readlines()) == 48
+
+
+def _alpha(u):
+    return "".join(chr(97 + int(d)) for d in str(u))  # unique words without digits (numbers are fact claims)
 
 
 def _scored(seed, k, ok=True, line="ok nice", kept=True, first_ok=True, tries=1, refusal=False, first_refusal=False,

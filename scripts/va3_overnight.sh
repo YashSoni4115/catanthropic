@@ -57,6 +57,12 @@ else
   fi
 fi
 if [[ "${GUARDS_ONLY:-0}" == 1 ]]; then echo "seed guards ok"; exit 0; fi   # tests: check the guards, run nothing
+git -C "$PWD" rev-parse --short HEAD
+DIRTY=$(git -C "$PWD" status --porcelain --untracked-files=no)
+if [[ -n "$DIRTY" ]]; then
+  echo "$DIRTY"
+  if ! [[ "${SMOKE:-0}" == 1 ]]; then echo "VA3 STOP: uncommitted changes; a gated run needs a committed state"; exit 4; fi
+fi
 
 stamp "versions"
 "$PY" -c "import mlx.core as mx, mlx_lm; print('mlx', mx.__version__, 'mlx_lm', mlx_lm.__version__)"

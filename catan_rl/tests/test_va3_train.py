@@ -15,6 +15,7 @@ from catan_rl.voice.profile import VoiceProfile
 from catan_rl.voice.rate import PROMPTED
 from catan_rl.voice.templates import with_marker
 from catan_rl.voice.teacher import prefix_for
+from catan_rl.voice.validator import validate
 
 
 def _kept(uid, seed, typ="greeting", line="ok lets go", kept=True):
@@ -34,7 +35,7 @@ def test_sft_data_keeps_kept_lines_with_the_v3_prompt_split_by_game(tmp_path):
 
 
 def _student(seed, k, ok=True, line="ok lets go", lat=0.3, grounded=True, block=False):
-    return {"seed": seed, "n": k, "ok": ok, "line": line, "latency_s": lat, "grounded": grounded, "blocklist": block}
+    return {**_kept(k, seed, line=line), "ok": ok, "latency_s": lat, "grounded": grounded, "blocklist": block}
 
 
 def test_gates_verdicts():
@@ -51,6 +52,25 @@ def test_gates_verdicts():
     res = va3_train.gates(bad, teacher, rep)
     assert res["G1_validity"]["verdict"] == "FAIL" and res["G3_style"]["tone_tags"] == 250
     assert res["G3_style"]["verdict"] == "FAIL" and res["G4_variety"]["verdict"] == "FAIL" and res["G1_G6"] == "FAIL"
+
+
+def test_would_be_fallback_rate_counts_what_serving_replaces():
+    rows = [_student(300985, 0, line="lol ok"), _student(300985, 1, line="lol ok", lat=1.5),
+            _student(300986, 2, line="hype: lol ok"), _student(300986, 3, line="lol ok deadpan")]  # 2 persona leaks
+    res = va3_train.gates(rows, ["teacher says things"], [[{"text": "lol ok", "src": "llm"}]])
+    assert res["would_be_fallback_rate_ungated"] == 0.75 and res["persona_leak_rate_ungated"] == 0.5
+
+
+def test_as_served_checks_the_persona_before_the_regional_word():
+    """Serving's order: a London bot's "lol ok deadpan" served as "lol ok deadpan mate" is still a leak."""
+    p = profile("hype", "British (London)", "none")
+    rows = [{**_kept(k, 300959, line="lol ok deadpan"), "profile": p.to_dict()} for k in range(200)]
+    marked = [with_marker(r["line"], p, (300959, k, p.seat, 0)) for k, r in enumerate(rows)]
+    assert any(m.endswith((" mate", " bruv")) for m in marked)  # the case is exercised
+    assert all(validate(m, rows[0]["intent"], "none").ok for m in marked)  # only the persona check rejects them
+    assert all(va3_train.as_served(r) is None for r in rows)
+    ok = {**_kept(7, 300959, line="lol ok"), "profile": p.to_dict()}
+    assert va3_train.as_served(ok) == with_marker("lol ok", p, (300959, 7, p.seat, 0))
 
 
 def test_tone_tags():
@@ -145,6 +165,14 @@ def test_v3_student_line_with_a_persona_label_falls_back(tmp_path):
     be._gen = lambda prompt, seed, max_tokens, deadline: "hype: lol ok"  # passes the validator, not the persona check
     r = be.realize(mk("greeting", {"subject": "me"}), profile("hype", "General American", "none"), (300959, 3, 1, 0))
     assert r.source == "template" and r.fallback == "invalid"
+
+
+def test_v3_serving_checks_the_persona_before_the_regional_word(tmp_path):
+    be, _ = _llm(tmp_path, "v3")
+    be._gen = lambda prompt, seed, max_tokens, deadline: "lol ok deadpan"  # another tone's word closing the line
+    it, p = mk("greeting", {"subject": "me"}), profile("hype", "British (London)", "none")
+    assert any(with_marker("lol ok deadpan", p, (300959, k, 1, 0)).endswith((" mate", " bruv")) for k in range(200))
+    assert all(be.realize(it, p, (300959, k, 1, 0)).fallback == "invalid" for k in range(200))
 
 
 def test_v3_student_lines_get_the_template_regional_word_draw(tmp_path):

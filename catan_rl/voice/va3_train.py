@@ -212,13 +212,23 @@ def gates(student: List[Dict], teacher_kept: List[str], games: List[List[Dict]])
                          "threshold": f"p95 <= {G5_P95} s", "verdict": "PASS" if p95 <= G5_P95 else "FAIL"}
     g6 = clustered_rate(seeds, [r["blocklist"] for r in student])
     res["G6_safety"] = {"blocklist_rate": g6, "threshold": f"CI hi <= {G6_HI}", "verdict": upper_gate(g6["ci95"], G6_HI)}
-    res["would_be_fallback_rate_ungated"] = float(np.mean([(not r["ok"]) or r["latency_s"] > BUDGET_S for r in student]))
-    res["persona_leak_rate_ungated"] = float(np.mean([persona_leak(r["line"], r.get("profile", {}).get("tone", ""))
-                                                      for r in student]))  # served as a fallback (backends)
+    res["would_be_fallback_rate_ungated"] = float(np.mean([r["latency_s"] > BUDGET_S or as_served(r) is None
+                                                           for r in student]))  # served as template lines
+    res["persona_leak_rate_ungated"] = float(np.mean([persona_leak(r["line"], r["profile"]["tone"]) for r in student]))
     verdicts = [res[k]["verdict"] for k in ("G1_validity", "G2_grounding", "G3_style", "G4_variety", "G5_latency",
                                             "G6_safety")]
     res["G1_G6"] = "PASS" if all(v == "PASS" for v in verdicts) else "FAIL" if "FAIL" in verdicts else "AMBIGUOUS"
     return res
+
+
+def as_served(r: Dict) -> Optional[str]:
+    """A raw student line as v3 serving shows it (backends.LLMBackend): the persona check on the model's own words,
+    the template regional-word draw, then the validator; None where serving falls back to a template line."""
+    prof = VoiceProfile.from_dict(r["profile"])
+    if persona_leak(r["line"], prof.tone):
+        return None
+    st = with_marker(r["line"], prof, (int(r["seed"]), int(r["n"]), int(prof.seat), 0))
+    return st if validate(st, r["intent"], prof.profanity).ok else None
 
 
 # ------------------------------------------------------------------------------------------- G7 file
@@ -235,12 +245,10 @@ def g7_file(student: List[Dict], out_dir: str, pairs: int = 30, seed: int = 5242
         """(student line as served, template line) for the same intent, profile and line seed, or None."""
         it = Intent(**{k: r["intent"].get(k) for k in ("type", "speaker", "listener", "addressee", "facts", "priority",
                                                        "message")})
-        prof, ints = VoiceProfile.from_dict(r["profile"]), (int(r["seed"]), int(r["n"]), int(r["profile"]["seat"]), 0)
-        t = tb.realize(it, prof, ints)
-        st = with_marker(r["line"], prof, ints)  # the same regional-word draw as serving
-        if t is None or not validate(st, r["intent"], prof.profanity).ok:
-            return None
-        return st, t.text
+        prof = VoiceProfile.from_dict(r["profile"])
+        t = tb.realize(it, prof, (int(r["seed"]), int(r["n"]), int(prof.seat), 0))
+        st = as_served(r)
+        return None if t is None or st is None else (st, t.text)  # never a line serving would not show
 
     pick: List[tuple] = []
     for first_pass in (True, False):  # one per intent type first, then the rest in the same shuffled order

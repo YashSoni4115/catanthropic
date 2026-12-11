@@ -73,8 +73,6 @@ def has_marker(line: str) -> bool:
     return any(w in MARKER_WORDS for w in _words(line))
 
 
-
-
 # ------------------------------------------------------------------------------------------- intent games
 def _ctx(lines: Sequence[dict]) -> List[dict]:
     """The context of an intent (the director's ``context()``: the last unprompted bot lines), reduced to colour,
@@ -202,16 +200,20 @@ Gen = Callable[[List[Dict], int], List[str]]
 
 
 def best_of(gen: Gen, rows: List[Dict], out: str, seed: int = 0, batch: int = 16, tries: int = TRIES,
-            max_seconds: float = 0, model: str = "") -> Dict:
+            max_seconds: float = 0, model: str = "", stop_below: float = 0, check_at: int = 40,
+            clock: Callable[[], float] = time.time) -> Dict:
     """Sequential best of ``tries`` per intent, batched across intents: try k runs for the intents still without a
     kept line. A candidate is kept if it passes the validator and the overlap check against the lines already kept
     for its type (checked in row order, so the run is deterministic given the outputs). An intent with no kept line
-    is scored on its last try. Writes one row per intent with every try."""
+    is scored on its last try. Writes one row per intent with every try. ``stop_below`` (the PM's 15:40 early stop):
+    at the first chunk boundary with at least ``check_at`` scored lines, a teacher under that many kept lines/s stops
+    there and does not qualify."""
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
     kept_by_type: Dict[str, Overlap] = {}
     by_type: Dict[str, List[int]] = {}  # type -> [intents, kept, tries of kept lines]
-    t0 = time.time()
+    t0 = clock()
     n = kept_n = first_ok = 0
+    checked = stopped = False
     with open(out, "w") as f:
         for b in range(0, len(rows), batch):
             chunk = rows[b:b + batch]
@@ -253,25 +255,33 @@ def best_of(gen: Gen, rows: List[Dict], out: str, seed: int = 0, batch: int = 16
                 bt[1] += kept[i] is not None
                 bt[2] += len(tried[i]) if kept[i] is not None else 0
             f.flush()
-            el = time.time() - t0
+            el = clock() - t0
             print(f"intents {n}/{len(rows)} kept {kept_n} ({kept_n / n:.3f}) first-try ok {first_ok / n:.3f} "
                   f"{kept_n / max(el, 1e-9):.2f} kept/s", flush=True)
+            if stop_below and not checked and n >= check_at:
+                checked = True
+                if kept_n / max(el, 1e-9) < stop_below:
+                    stopped = True
+                    print(f"EARLY STOP: {kept_n / max(el, 1e-9):.2f} kept lines/s after {n} lines is under "
+                          f"{stop_below}; this teacher does not qualify", flush=True)
+                    break
             if max_seconds and el > max_seconds:
                 break
-    el = time.time() - t0
-    return {"model": model, "intents": n, "kept": kept_n, "seconds": round(el, 1),
+    el = clock() - t0
+    return {"model": model, "intents": n, "kept": kept_n, "seconds": round(el, 1), "stopped_slow": stopped,
             "kept_per_s": kept_n / max(el, 1e-9), "first_try_ok": first_ok / max(n, 1),
             "by_type": {t: {"intents": v[0], "kept": v[1], "keep_rate": round(v[1] / v[0], 3),
                             "tries_per_kept": round(v[2] / v[1], 2) if v[1] else None} for t, v in sorted(by_type.items())}}
 
 
-def run_teacher(model: str, rows: List[Dict], out: str, seed: int = 0, batch: int = 16, max_seconds: float = 0) -> Dict:
+def run_teacher(model: str, rows: List[Dict], out: str, seed: int = 0, batch: int = 16, max_seconds: float = 0,
+                stop_below: float = 0) -> Dict:
     name = MODELS.get(model, model)
     t = time.time()
     teacher = TeacherV3(name)
     load_s = time.time() - t
     st = best_of(lambda rs, sd: teacher.generate(rs, sd, max_tokens=MAX_TOKENS, temp=TEMP, top_p=TOP_P), rows, out,
-                 seed, batch, max_seconds=max_seconds, model=name)
+                 seed, batch, max_seconds=max_seconds, model=name, stop_below=stop_below)
     return {**st, "load_s": round(load_s, 1), "prefix_tokens": len(teacher.prefix), "prompt": "v3"}
 
 
@@ -396,6 +406,7 @@ def main(argv=None):
     a.add_argument("--seed", type=int, default=0)
     a.add_argument("--batch", type=int, default=16)
     a.add_argument("--max-seconds", type=float, default=0)
+    a.add_argument("--stop-below", type=float, default=0, help="early stop: kept lines/s floor after 40 lines")
     a = sub.add_parser("pregate")
     a.add_argument("--lines", required=True)
     a.add_argument("--stats", default="", help="the teacher run's stats JSON (default: LINES with .stats.json)")
@@ -414,13 +425,14 @@ def main(argv=None):
                 f.write(json.dumps(r, separators=(",", ":")) + "\n")
         res = {"selected": len(rows), "games": len({r["seed"] for r in rows})}
     elif x.cmd == "teacher":
-        res = run_teacher(x.model, read_jsonl(x.intents), x.out, x.seed, x.batch, x.max_seconds)
+        res = run_teacher(x.model, read_jsonl(x.intents), x.out, x.seed, x.batch, x.max_seconds, x.stop_below)
         with open(os.path.splitext(x.out)[0] + ".stats.json", "w") as f:
             json.dump(res, f, indent=2)
     elif x.cmd == "pregate":
         stats = json.load(open(x.stats or os.path.splitext(x.lines)[0] + ".stats.json"))
         res = pregate(read_jsonl(x.lines), stats["seconds"])
-        res["model"] = stats.get("model")
+        res["model"], res["stopped_slow"] = stats.get("model"), bool(stats.get("stopped_slow"))
+        res["QUALIFIES"] = res["QUALIFIES"] and not res["stopped_slow"]
         if x.out:
             with open(x.out, "w") as f:
                 json.dump(res, f, indent=2)
