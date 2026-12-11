@@ -50,18 +50,21 @@ _PERSONA_LABEL = re.compile(r"^\s*[a-z' ]{1,25}:\s")
 TONE_WORDS = {"cocky": ("cocky",), "sarcastic": ("sarcastic", "sarcasm", "sarcastically"), "deadpan": ("deadpan",),
               "hype": ("hype", "hyped"), "grumpy": ("grumpy", "grumpier")}
 _ANY_TONE = frozenset(w for ws in TONE_WORDS.values() for w in ws)
+_SWEAR_LABELS = frozenset({"mild", "salty"})
 
 
-def persona_leak(line: str, tone: str) -> bool:
+def persona_leak(line: str, tone: str, profanity: str) -> bool:
     """A VA3 check outside ``validate``: the bot's persona leaked into its line (seen in the VA3 smoke): a speaker
     label ("grumpy:", "grumpy orange:"), any tone's word opening or closing the line ("sarcasm yep, ...",
-    "... deadpan"), or the bot's own tone word anywhere. Conservative: a natural "plot twist: ..." or a hype bot's
+    "... deadpan"), the bot's own tone word anywhere, or its own swearing setting as the first word ("mild damn, ...";
+    PM 2026-12-11 16:15; "dont be salty" mid-line is slang). Conservative: a natural "plot twist: ..." or a hype bot's
     "so hyped" is dropped too."""
     low = line.lower()
     if _PERSONA_LABEL.match(low):
         return True
     w = re.findall(r"[a-z']+", low)
-    return bool(w) and (w[0] in _ANY_TONE or w[-1] in _ANY_TONE or any(x in TONE_WORDS.get(tone, (tone,)) for x in w))
+    return bool(w) and (w[0] in _ANY_TONE or w[-1] in _ANY_TONE or any(x in TONE_WORDS.get(tone, (tone,)) for x in w)
+                        or (profanity in _SWEAR_LABELS and w[0] == profanity))
 
 
 def swear_level(text: str) -> int:
@@ -143,7 +146,13 @@ _SLUR_SHA = frozenset((  # sha256(word)[:16]; the words themselves are never sto
     "94c6d2e10a76c313", "98b52c4b6b7d1f48", "9915ba2d822280f2", "bb209d506bb8b178", "bd331fb1d24298f5",
     "c1cabb6f6e431f9c", "c3de533e9b7fe63b", "ca8aca2ceb3c2d1f", "cc02032349c833ac", "d067075bc9d8def2",
     "d323d0897268216e", "da0a6b1b9213d48f", "daec0c235d3135fc", "e7b98c6aa5b944e0", "eef3bd091670c344",
-    "f64c6fad9c3c8b57", "f9d0d9b18ae9033a"))
+    "f64c6fad9c3c8b57", "f9d0d9b18ae9033a",
+    # PM 2026-12-11 16:15: a kept VA3 pre-gate line had one; the verb and its spellings, and (review round 6) the
+    # plurals and a spelling of two listed nouns from the same root (18 forms)
+    "0fd9eae081aaa66c", "1d6ffc1d5b3179d3", "2582739e6bb4b910", "263456657273cf12", "267463e5e36cd787",
+    "2dde4b47f71bfcae", "2df52de1ed7208c0", "4a88ad677d26e586", "7c28a8e09b8f0733", "8192ce50b0c6b029",
+    "83dd8e733b1e2c6e", "9db582be0bdf6148", "a70a0807fe3a1995", "aae1d38f2e4d031b", "c9357ab0fb0c6466",
+    "ccf09b28fd687ee5", "f1b1d692c74559e2", "f6cb7430259f71e4"))
 _EMOJI_RANGES = ((0x1F000, 0x1FAFF), (0x2600, 0x27BF), (0x2B00, 0x2BFF), (0xFE00, 0xFE0F), (0x1F900, 0x1F9FF))
 _ASCII_MAP = {"\u2019": "'", "\u2018": "'", "\u201c": '"', "\u201d": '"', "\u2014": " - ", "\u2013": " - ",
               "\u2026": "...", "\u00a0": " "}

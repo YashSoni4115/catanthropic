@@ -11,25 +11,30 @@ import pytest
 
 from catan_rl.tests.test_voice import ROOT, mk, profile
 from catan_rl.voice import va3
-from catan_rl.voice.prompts import STUDENT_INSTRUCTION, TEACHER_SYSTEM_V3, student_prompt_v3, teacher_user_v3
+from catan_rl.voice.prompts import STUDENT_INSTRUCTION, SWEAR_V31, TEACHER_SYSTEM_V3, student_prompt_v3, teacher_user_v3
 from catan_rl.voice.teacher import Teacher
 
 
-@pytest.mark.parametrize("line,tone,leak", [
-    ("grumpy orange: at least i traded", "grumpy", True), ("grumpy: ugh", "grumpy", True),
-    ("grumpier tone: u know", "cocky", True), ("ok nice. deadpan", "deadpan", True),
+@pytest.mark.parametrize("line,tone,prof,leak", [
+    ("grumpy orange: at least i traded", "grumpy", "none", True), ("grumpy: ugh", "grumpy", "none", True),
+    ("grumpier tone: u know", "cocky", "none", True), ("ok nice. deadpan", "deadpan", "none", True),
     # the 4 kept smoke lines the first check missed: another tone's word, or a variant, opening or closing the line
-    ("i'm cruisin' for another army now. deadpan", "cocky", True),
-    ("sarcasm yep, because having a knight is such a boost. let's make blue happy.", "sarcastic", True),
-    ("sarcasm yea, i just hemorrhaged resources to build your stupid road deadpan", "sarcastic", True),
-    ("sarcasm u had to go for the longest road tho, congrats.", "sarcastic", True),
-    ("so hyped rn", "hype", True), ("not even sarcastically, gg", "sarcastic", True),
-    ("why so grumpy red", "cocky", False), ("that was a cocky move blue", "grumpy", False),
-    ("lol nice roll", "hype", False)])
-def test_persona_leak(line, tone, leak):
-    """Seen in the VA3 smoke: the teacher wrote its persona as a label or a word; such lines are never kept. Another
-    tone's word mid-line is natural table talk."""
-    assert va3.persona_leak(line, tone) is leak
+    ("i'm cruisin' for another army now. deadpan", "cocky", "none", True),
+    ("sarcasm yep, because having a knight is such a boost. let's make blue happy.", "sarcastic", "none", True),
+    ("sarcasm yea, i just hemorrhaged resources to build your stupid road deadpan", "sarcastic", "none", True),
+    ("sarcasm u had to go for the longest road tho, congrats.", "sarcastic", "none", True),
+    ("so hyped rn", "hype", "none", True), ("not even sarcastically, gg", "sarcastic", "none", True),
+    # PM 2026-12-11 16:15: the bot's own swearing setting as the first word (kept pre-gate attempt-1 lines)
+    ("mild damn, orange really had to do that.", "sarcastic", "mild", True),
+    ("salty nah, keeps it level.", "deadpan", "salty", True),
+    ("dont be salty red", "grumpy", "salty", False), ("salty much, blue?", "hype", "mild", False),
+    ("none of that matters", "deadpan", "none", False),
+    ("why so grumpy red", "cocky", "none", False), ("that was a cocky move blue", "grumpy", "none", False),
+    ("lol nice roll", "hype", "none", False)])
+def test_persona_leak(line, tone, prof, leak):
+    """Seen in the VA3 smoke and pre-gate: the teacher wrote its persona as a label or a word; such lines are never
+    kept. Another tone's word mid-line, or another setting's, is natural table talk."""
+    assert va3.persona_leak(line, tone, prof) is leak
 
 
 def test_overlap_check_sentences_and_3grams():
@@ -170,8 +175,8 @@ def test_blind_ab_spreads_intent_types_across_pairings(tmp_path, monkeypatch):
     assert len({types[p["uid"]] for p in pairs}) == 12  # 7 types in the first pairing, the other 5 in the second
 
 
-@pytest.mark.parametrize("env,ok", [({}, True), ({"SEED_BASE": "523800"}, False), ({"GAMES": "101"}, False),
-                                    ({"SEED_BASE": "523950", "GAMES": "50"}, True)])
+@pytest.mark.parametrize("env,ok", [({}, True), ({"SEED_BASE": "523900"}, False), ({"GAMES": "101"}, False),
+                                    ({"SEED_BASE": "524550", "GAMES": "50"}, True)])  # attempt 1's range is spent
 def test_va3_pregate_seed_guard(env, ok, tmp_path):
     r = subprocess.run(["bash", str(ROOT / "scripts" / "va3_pregate.sh")], capture_output=True, text=True, timeout=60,
                        env={**os.environ, "OUT": str(tmp_path / "out"), "GUARDS_ONLY": "1", **env})
@@ -185,7 +190,11 @@ def test_prompt_v3_names_the_chat_from_the_speakers_side():
     chat = [{"color": "ORANGE", "kind": "human", "text": "lol"}, {"color": "RED", "kind": "bot", "text": "ugh not again"},
             {"color": "BLUE", "kind": "bot", "text": "sorry"}]
     u = teacher_user_v3(it, profile("cocky", "New York", "mild").to_dict(), chat)
-    assert "You are blue and your mood is cocky. Swearing: mild." in u
+    assert "You are blue and your mood is cocky. You rarely swear; at most a mild word like damn, and most" in u
+    for prof in ("none", "mild", "salty"):  # v3.1: the setting is described, never named (its label leaked)
+        p = teacher_user_v3(it, profile("cocky", "New York", prof).to_dict(), chat)
+        assert SWEAR_V31[prof] in p and "Swearing:" not in p and "salty" not in p
+    assert "salty" not in TEACHER_SYSTEM_V3 and "mild =" not in TEACHER_SYSTEM_V3 and "none =" not in TEACHER_SYSTEM_V3
     assert "Recent chat:\nyou: lol\nred: ugh not again\nme: sorry" in u
     assert "New York" not in u and "never mate" in TEACHER_SYSTEM_V3
     st = student_prompt_v3(it, profile("cocky", "New York", "mild").to_dict(), chat)

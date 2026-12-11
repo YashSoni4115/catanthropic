@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# Spec VA3 teacher pre-gate (docs/voice.md "VA3 pre-gate", recorded before any run): intent games 523900-523999
-# (the first 50 give the 200 intents, 4 per game), then for each candidate teacher the sequential best of 3 with
-# prompt v3 and the pre-gate scores. One model at a time; the blind A/B file is built afterwards for the qualifiers:
-#   .venv-rl/bin/python -m catan_rl.voice.va3 ab --lines runs/VA3/pregate/<q1>.jsonl runs/VA3/pregate/<q2>.jsonl \
-#       --out-dir runs/VA3/pregate
-# Launch (worktree root, nothing else heavy running): scripts/notify_run.sh VA3_pregate -- bash scripts/va3_pregate.sh
+# Spec VA3 teacher pre-gate (docs/voice.md "VA3 pre-gate", recorded before any run), attempt 2 (PM decision
+# 2026-12-11 16:15; attempt 1 spent 523900-523999, outputs in runs/VA3/pregate): intent games 524500-524599 (the
+# first 50 give the 200 intents, 4 per game), then Qwen2.5-7B's sequential best of 3 with prompt v3.1 and the same
+# scores and thresholds. A single candidate, so no A/B file (with two or more qualifiers it would be built with
+#   .venv-rl/bin/python -m catan_rl.voice.va3 ab --lines <out>/<q1>.jsonl <out>/<q2>.jsonl --out-dir <out>).
+# Launch (worktree root, nothing else heavy running): scripts/notify_run.sh VA3_pregate2 -- bash scripts/va3_pregate.sh
 set -euo pipefail
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1   # the candidates must already be in the HF cache
 cd "$(dirname "$0")/.."
 PY="$PWD/.venv-rl/bin/python"
-OUT="${OUT:-$PWD/runs/VA3/pregate}"
-SEED_BASE="${SEED_BASE:-523900}"
+OUT="${OUT:-$PWD/runs/VA3/pregate2}"
+SEED_BASE="${SEED_BASE:-524500}"
 GAMES="${GAMES:-100}"
 TARGET="${TARGET:-200}"
 PER_GAME="${PER_GAME:-4}"
-MODELS="${MODELS:-qwen25_7b qwen35_9b gemma3_12b}"
-# reserved (docs/baselines.md): the VA3 teacher pre-gate uses games 523900-523999 only
-if (( SEED_BASE < 523900 || SEED_BASE + GAMES > 524000 )); then
-  echo "seed guard: the pre-gate games must stay in 523900-523999"; exit 2
+MODELS="${MODELS:-qwen25_7b}"
+# reserved (docs/baselines.md): pre-gate attempt 2 uses games 524500-524599 only (attempt 1's 523900-523999 is spent)
+if (( SEED_BASE < 524500 || SEED_BASE + GAMES > 524600 )); then
+  echo "seed guard: the pre-gate games must stay in 524500-524599"; exit 2
 fi
 if [[ "${GUARDS_ONLY:-0}" == 1 ]]; then echo "seed guards ok"; exit 0; fi   # tests: check the guard, run nothing
 git -C "$PWD" rev-parse --short HEAD
@@ -33,6 +33,7 @@ echo "== intents: games $SEED_BASE + $GAMES"
     --out "$OUT/intents.jsonl"
 for m in $MODELS; do
   echo "== teacher $m"
+  rm -f "$OUT/$m.json" "$OUT/$m.stats.json"   # a crash must never report an older result
   # 16 GB M4 (dev, before the run): the 12B's weights plus a batch-16 KV cache without a shared prefix would page
   b=16; if [[ "$m" == gemma3_12b ]]; then b=8; fi
   # PM 15:40: a teacher under 0.3 kept lines/s after its first 40 lines stops there and does not qualify

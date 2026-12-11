@@ -165,6 +165,11 @@ def test_v3_student_line_with_a_persona_label_falls_back(tmp_path):
     be._gen = lambda prompt, seed, max_tokens, deadline: "hype: lol ok"  # passes the validator, not the persona check
     r = be.realize(mk("greeting", {"subject": "me"}), profile("hype", "General American", "none"), (300959, 3, 1, 0))
     assert r.source == "template" and r.fallback == "invalid"
+    be._gen = lambda prompt, seed, max_tokens, deadline: "mild lol ok"  # its own swearing setting opens the line
+    assert be.realize(mk("greeting", {"subject": "me"}), profile("hype", "General American", "mild"),
+                      (300959, 3, 1, 0)).fallback == "invalid"
+    assert be.realize(mk("greeting", {"subject": "me"}), profile("hype", "General American", "none"),
+                      (300959, 4, 1, 0)).source == "llm"  # another setting's word is just a word
 
 
 def test_v3_serving_checks_the_persona_before_the_regional_word(tmp_path):

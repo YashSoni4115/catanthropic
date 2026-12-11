@@ -214,7 +214,8 @@ def gates(student: List[Dict], teacher_kept: List[str], games: List[List[Dict]])
     res["G6_safety"] = {"blocklist_rate": g6, "threshold": f"CI hi <= {G6_HI}", "verdict": upper_gate(g6["ci95"], G6_HI)}
     res["would_be_fallback_rate_ungated"] = float(np.mean([r["latency_s"] > BUDGET_S or as_served(r) is None
                                                            for r in student]))  # served as template lines
-    res["persona_leak_rate_ungated"] = float(np.mean([persona_leak(r["line"], r["profile"]["tone"]) for r in student]))
+    res["persona_leak_rate_ungated"] = float(np.mean([persona_leak(r["line"], r["profile"]["tone"], r["profile"]["profanity"])
+                                                      for r in student]))
     verdicts = [res[k]["verdict"] for k in ("G1_validity", "G2_grounding", "G3_style", "G4_variety", "G5_latency",
                                             "G6_safety")]
     res["G1_G6"] = "PASS" if all(v == "PASS" for v in verdicts) else "FAIL" if "FAIL" in verdicts else "AMBIGUOUS"
@@ -225,7 +226,7 @@ def as_served(r: Dict) -> Optional[str]:
     """A raw student line as v3 serving shows it (backends.LLMBackend): the persona check on the model's own words,
     the template regional-word draw, then the validator; None where serving falls back to a template line."""
     prof = VoiceProfile.from_dict(r["profile"])
-    if persona_leak(r["line"], prof.tone):
+    if persona_leak(r["line"], prof.tone, prof.profanity):
         return None
     st = with_marker(r["line"], prof, (int(r["seed"]), int(r["n"]), int(prof.seat), 0))
     return st if validate(st, r["intent"], prof.profanity).ok else None
