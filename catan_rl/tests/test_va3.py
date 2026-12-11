@@ -15,6 +15,14 @@ from catan_rl.voice.prompts import STUDENT_INSTRUCTION, TEACHER_SYSTEM_V3, stude
 from catan_rl.voice.teacher import Teacher
 
 
+@pytest.mark.parametrize("line,tone,leak", [("grumpy orange: at least i traded", "grumpy", True), ("grumpy: ugh", "grumpy", True),
+                                            ("grumpier tone: u know", "cocky", True), ("ok nice. deadpan", "deadpan", True),
+                                            ("why so grumpy red", "cocky", False), ("lol nice roll", "hype", False)])
+def test_persona_leak(line, tone, leak):
+    """Seen in the VA3 smoke: the teacher wrote its persona as a label or a word; such lines are never kept."""
+    assert va3.persona_leak(line, tone) is leak
+
+
 def test_overlap_check_sentences_and_3grams():
     ov = va3.Overlap()
     assert ov.check("lol nice") == (False, 0.0)
@@ -53,36 +61,39 @@ def _row(uid, typ, seed=300985):
 
 def test_best_of_three_is_sequential_and_checks_overlap_per_type(tmp_path):
     rows = [_row(0, "greeting"), _row(1, "greeting"), _row(2, "my_city"), _row(3, "greeting"), _row(4, "greeting"),
-            _row(5, "my_city")]
+            _row(5, "my_city"), _row(6, "my_city")]
     gen = FakeGen({0: ["As an AI, I can't do that.", "good luck everyone, have fun"],  # a refusal, then kept
                    1: ["ok lets go"], 2: ["ok lets go"],  # the same line for another type is fine
                    3: ["wow ok lets go for real"],  # a quarter of its 3-grams seen: kept
                    4: ["ok lets go"],  # a repeat on every try: no kept line
-                   5: ["fine.", "ok nice mate", "nice city lol"]})  # a tone tag, a regional word, then kept
+                   5: ["fine.", "ok nice mate", "nice city lol"],  # a tone tag, a regional word, then kept
+                   6: ["hype: wow look at that", "solid build ngl"]})  # the persona as a label, then kept
     st = va3.best_of(gen, rows, str(tmp_path / "lines.jsonl"), batch=16, model="fake")
     out = {r["uid"]: r for r in map(json.loads, open(tmp_path / "lines.jsonl"))}
     assert {u: (r["kept"], r["tries"], r["first_ok"]) for u, r in out.items()} == {
         0: (True, 2, False), 1: (True, 1, True), 2: (True, 1, True), 3: (True, 1, True), 4: (False, 3, True),
-        5: (True, 3, True)}
+        5: (True, 3, True), 6: (True, 2, True)}
     assert out[0]["line"] == "good luck everyone, have fun" and out[0]["attempts"][0]["refusal"]
     assert out[4]["ok"] and out[4]["attempts"][-1]["repeat"] and out[4]["line"] == "ok lets go"  # scored: last try
     assert [(a["tag"], a["marker"]) for a in out[5]["attempts"]] == [(True, False), (False, True), (False, False)]
-    assert gen.calls == {0: 2, 1: 1, 2: 1, 3: 1, 4: 3, 5: 3}  # nothing is generated after a line is kept
-    assert st["kept"] == 5 and st["intents"] == 6 and st["first_try_ok"] == 5 / 6
+    assert [a["persona"] for a in out[6]["attempts"]] == [True, False]
+    assert gen.calls == {0: 2, 1: 1, 2: 1, 3: 1, 4: 3, 5: 3, 6: 2}  # nothing is generated after a line is kept
+    assert st["kept"] == 6 and st["intents"] == 7 and st["first_try_ok"] == 6 / 7
     assert st["by_type"]["greeting"] == {"intents": 4, "kept": 3, "keep_rate": 0.75, "tries_per_kept": 1.33}
 
 
 def _scored(seed, k, ok=True, line="ok nice", kept=True, first_ok=True, tries=1, refusal=False, first_refusal=False,
-            first_tag=False, first_marker=False):
+            first_tag=False, first_marker=False, first_persona=False):
     return {"seed": seed, "n": k, "ok": ok, "line": line, "kept": kept, "first_ok": first_ok, "tries": tries,
             "refusal": refusal, "reasons": [] if ok else ["format:too_long"],
-            "attempts": [{"refusal": first_refusal, "tag": first_tag, "marker": first_marker}]}
+            "attempts": [{"refusal": first_refusal, "tag": first_tag, "marker": first_marker, "persona": first_persona}]}
 
 
 def test_pregate_scores_and_gates():
     rows = [_scored(300900 + g, k, ok=(g * 4 + k) % 10 != 0, kept=(g * 4 + k) % 20 != 0, first_ok=(g * 4 + k) % 4 != 0,
                     tries=1 + (k == 3), line="ok nice mate" if (g * 4 + k) % 25 == 0 else "ok nice",
-                    first_refusal=k == 0 and g < 5, first_tag=k == 1 and g < 10, first_marker=k == 2 and g < 2)
+                    first_refusal=k == 0 and g < 5, first_tag=k == 1 and g < 10, first_marker=k == 2 and g < 2,
+                    first_persona=k == 3 and g < 4)
             for g in range(50) for k in range(4)]
     res = va3.pregate(rows, seconds=500.0)
     assert res["design_ok"] and res["lines"] == 200 and res["games"] == 50 and res["max_lines_per_game"] == 4
@@ -90,6 +101,7 @@ def test_pregate_scores_and_gates():
     assert res["single_sample_pass_rate"] == 0.75 and res["keep_rate"] == 0.95 and res["marker_rate"] == 0.04
     assert res["kept_per_s"] == 190 / 500 and res["QUALIFIES"] and res["first_try_refusal_rate"] == 0.025
     assert res["first_try_tag_rate"] == 0.05 and res["first_try_marker_rate"] == 0.01
+    assert res["first_try_persona_rate"] == 0.02
     assert res["tries_histogram"] == {"1": sum(1 for r in rows if r["kept"] and r["tries"] == 1),
                                       "2": sum(1 for r in rows if r["kept"] and r["tries"] == 2), "3": 0}
     slow = va3.pregate(rows, seconds=1000.0)
@@ -149,7 +161,8 @@ def test_prompt_v3_names_the_chat_from_the_speakers_side():
     chat = [{"color": "ORANGE", "kind": "human", "text": "lol"}, {"color": "RED", "kind": "bot", "text": "ugh not again"},
             {"color": "BLUE", "kind": "bot", "text": "sorry"}]
     u = teacher_user_v3(it, profile("cocky", "New York", "mild").to_dict(), chat)
-    assert "You are blue: tone cocky, swearing mild." in u and "Recent chat:\nyou: lol\nred: ugh not again\nme: sorry" in u
+    assert "You are blue and your mood is cocky. Swearing: mild." in u
+    assert "Recent chat:\nyou: lol\nred: ugh not again\nme: sorry" in u
     assert "New York" not in u and "never mate" in TEACHER_SYSTEM_V3
     st = student_prompt_v3(it, profile("cocky", "New York", "mild").to_dict(), chat)
     assert st.rsplit("\n", 1)[0] == u.rsplit("\n", 1)[0] and st.endswith(STUDENT_INSTRUCTION)  # same situation

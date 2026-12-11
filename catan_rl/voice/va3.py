@@ -29,7 +29,7 @@ from catan_rl.voice.director import sentences
 from catan_rl.voice.prompts import EVENTS, TEACHER_SYSTEM_V3, chat_context, teacher_messages_v3
 from catan_rl.voice.teacher import Teacher, read_jsonl
 from catan_rl.voice.template_pools import MARKER_WORDS
-from catan_rl.voice.validator import clean_line, swear_level, validate
+from catan_rl.voice.validator import clean_line, persona_leak, swear_level, validate
 
 MODELS = {"qwen25_7b": "mlx-community/Qwen2.5-7B-Instruct-4bit", "qwen35_9b": "mlx-community/Qwen3.5-9B-4bit",
           "gemma3_12b": "mlx-community/gemma-3-12b-it-qat-4bit"}
@@ -71,6 +71,8 @@ def tone_tag(line: str) -> bool:
 
 def has_marker(line: str) -> bool:
     return any(w in MARKER_WORDS for w in _words(line))
+
+
 
 
 # ------------------------------------------------------------------------------------------- intent games
@@ -229,9 +231,9 @@ def best_of(gen: Gen, rows: List[Dict], out: str, seed: int = 0, batch: int = 16
                     rep, share = ov.check(line)
                     att = {"raw": raw, "line": line, "ok": v.ok, "reasons": v.reasons, "refusal": v.refusal,
                            "blocklist": v.blocklist, "repeat": rep, "overlap": round(share, 3), "tag": tone_tag(line),
-                           "marker": has_marker(line)}
+                           "marker": has_marker(line), "persona": persona_leak(line, r["profile"]["tone"])}
                     tried[i].append(att)
-                    if v.ok and not rep and share < OVERLAP_MAX and not att["tag"] and not att["marker"]:
+                    if v.ok and not rep and share < OVERLAP_MAX and not (att["tag"] or att["marker"] or att["persona"]):
                         kept[i] = att
                         ov.add(line)
                     else:
@@ -294,6 +296,7 @@ def pregate(rows: List[Dict], seconds: float) -> Dict:
            # the data filter's share (tags and regional words are never kept, so they cost throughput instead)
            "first_try_tag_rate": mean([r["attempts"][0].get("tag", False) for r in rows if r.get("attempts")]),
            "first_try_marker_rate": mean([r["attempts"][0].get("marker", False) for r in rows if r.get("attempts")]),
+           "first_try_persona_rate": mean([r["attempts"][0].get("persona", False) for r in rows if r.get("attempts")]),
            "tries_per_kept_line": mean([r["tries"] for r in kept]),
            "tries_histogram": {str(k): sum(1 for r in kept if r["tries"] == k) for k in range(1, TRIES + 1)}}
     res["design_ok"] = len(rows) >= LINES and len(games) >= MIN_GAMES and per_game <= MAX_PER_GAME

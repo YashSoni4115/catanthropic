@@ -140,6 +140,13 @@ def test_v3_student_never_writes_replies_or_nudges(tmp_path):
     assert be.realize(mk("greeting", {"subject": "me"}), p, (300959, 2, 1, 0)).source == "llm"
 
 
+def test_v3_student_line_with_a_persona_label_falls_back(tmp_path):
+    be, _ = _llm(tmp_path, "v3")
+    be._gen = lambda prompt, seed, max_tokens, deadline: "hype: lol ok"  # passes the validator, not the persona check
+    r = be.realize(mk("greeting", {"subject": "me"}), profile("hype", "General American", "none"), (300959, 3, 1, 0))
+    assert r.source == "template" and r.fallback == "invalid"
+
+
 def test_v3_student_lines_get_the_template_regional_word_draw(tmp_path):
     it = mk("greeting", {"subject": "me"})
     p = profile("hype", "British (London)", "none")

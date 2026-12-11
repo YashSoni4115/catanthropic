@@ -26,7 +26,7 @@ Accept = Optional[Callable[[Optional[str], str], bool]]
 from catan_rl.voice import templates
 from catan_rl.voice.profile import LINE_STREAM, VoiceProfile, voice_rng
 from catan_rl.voice.prompts import messages, student_prompt, student_prompt_v3
-from catan_rl.voice.validator import clean_line, validate
+from catan_rl.voice.validator import clean_line, persona_leak, validate
 
 log = logging.getLogger(__name__)
 BASE_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
@@ -170,7 +170,8 @@ class LLMBackend:
                 line = clean_line(out)
                 if self.prompt == "v3":  # regional words come from the template code, as for template lines
                     line = templates.with_marker(line, profile, seed_ints)
-                if not validate(line, intent, profile.profanity).ok:
+                if not validate(line, intent, profile.profanity).ok or (
+                        self.prompt == "v3" and persona_leak(line, profile.tone)):
                     reason = "invalid"
                 elif accept is not None and not accept(None, line):
                     reason = "repeat"

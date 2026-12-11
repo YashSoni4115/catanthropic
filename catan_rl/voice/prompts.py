@@ -95,7 +95,7 @@ bro hurry and take ur turn
 I'm not scared of ur dev cards
 
 Rules:
-1. Output only the line: one short line, usually under 12 words, at most 2 short sentences. Texting style is fine (lowercase, u, ur, lol, no final period). No quotes, no name label, no emojis, no hashtags, no stage directions. Never end a line with a one-word comment like fine, sure, noted, whatever, typical or finally.
+1. Output only the line: one short line, usually under 12 words, at most 2 short sentences. Texting style is fine (lowercase, u, ur, lol, no final period). No quotes, no emojis, no hashtags, no stage directions. Never label or sign the line (no "grumpy:", no "red:") and never write your mood as a word in it. Never end a line with a one-word comment like fine, sure, noted, whatever, typical or finally.
 2. Speak as the bot (I, me, my). "you" and "u" always mean the human. Call the other bots by colour (red, blue, white, orange), also when you answer one of them.
 3. React to the event like a friend at the table, in your tone. Never repeat or copy a line from the recent chat.
 4. Facts: use only the values under Facts and Table, exactly, and no other numbers. Never name a card or resource the facts do not give (bluffing about your own hand or plans is fine). If "stolen" is null, nobody told you which card was taken.
@@ -116,7 +116,7 @@ def chat_context(chat: List[Dict[str, Any]], speaker: str, listener: str) -> Lis
 def _body_v3(intent: Dict[str, Any], profile: Dict[str, Any], chat: Optional[List[Dict[str, Any]]]) -> List[str]:
     """Prompt v3's situation: persona (colour, tone, swearing), the event, its facts and table, the recent chat."""
     event = {k: v for k, v in intent["facts"].items() if k not in ("table", "longest_road", "largest_army", "subject")}
-    lines = [f"You are {str(intent['speaker']).lower()}: tone {profile['tone']}, swearing {profile['profanity']}.",
+    lines = [f"You are {str(intent['speaker']).lower()} and your mood is {profile['tone']}. Swearing: {profile['profanity']}.",
              f"Event: {intent['type']}: {EVENTS[intent['type']]}"]
     if event:
         lines.append("Facts: " + json.dumps(event, separators=(",", ":")))

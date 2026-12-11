@@ -46,6 +46,15 @@ _MILD = re.compile(r"\b(" + "|".join(MILD_WORDS) + r")\b")
 _SALTY = re.compile(r"\b(" + "|".join(SALTY_WORDS) + r")\b")
 
 
+_PERSONA_LABEL = re.compile(r"^\s*[a-z' ]{1,25}:\s")
+
+
+def persona_leak(line: str, tone: str) -> bool:
+    """A VA3 check outside ``validate``: the bot's persona leaked into its line (seen in the VA3 smoke), as a speaker
+    label ("grumpy:", "grumpy orange:") or its own tone written out ("... deadpan")."""
+    return bool(_PERSONA_LABEL.match(line.lower())) or tone.lower() in re.findall(r"[a-z']+", line.lower())
+
+
 def swear_level(text: str) -> int:
     """0 clean, 1 mild, 2 strong: the profanity check's own patterns (so "for fuck's sake" counts)."""
     low = text.lower()
