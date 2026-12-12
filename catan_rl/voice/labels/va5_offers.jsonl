@@ -1,0 +1,224 @@
+{"id": "c001", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "text": "2 wheat for an ore"}
+{"id": "c002", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": "red"}, "text": "red 2 wheat for an ore"}
+{"id": "c003", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "text": "sheep for brick anyone?"}
+{"id": "c004", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 3}, "to": null}, "text": "3 sheep for 1 ore"}
+{"id": "c005", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"wood": 1}, "to": "blue"}, "text": "blue a wood for a brick?"}
+{"id": "c006", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"brick": 2}, "to": null}, "text": "two brick for one ore"}
+{"id": "c007", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"wheat": 1}, "to": null}, "text": "wheat for wood, anyone"}
+{"id": "c008", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"sheep": 2}, "to": "orange"}, "text": "orange 2 sheep for a wheat"}
+{"id": "c009", "kind": "clear", "label": {"get": {"wheat": 2}, "give": {"ore": 1}, "to": null}, "text": "1 ore for 2 wheat?"}
+{"id": "c010", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 4}, "to": null}, "text": "four wool for one rock"}
+{"id": "c011", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"brick": 1}, "to": "white"}, "text": "white clay for grain?"}
+{"id": "c012", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wood": 2}, "to": null}, "text": "2 logs for 1 stone"}
+{"id": "c013", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"sheep": 1}, "to": null}, "text": "a sheep for a wheat everyone"}
+{"id": "c014", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"ore": 1}, "to": "red"}, "text": "ore for brick red?"}
+{"id": "c015", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"wheat": 2}, "to": null}, "text": "2 wheats for a brick"}
+{"id": "c016", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"wheat": 1}, "to": null}, "text": "hay for lumber anyone?"}
+{"id": "c017", "kind": "clear", "label": {"get": {"ore": 2}, "give": {"wood": 3}, "to": null}, "text": "3 wood for 2 ore"}
+{"id": "c018", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"ore": 2}, "to": "blue"}, "text": "yo blue 2 rocks for a wood"}
+{"id": "c019", "kind": "clear", "label": {"get": {"sheep": 2}, "give": {"brick": 1}, "to": null}, "text": "a brick for 2 sheep"}
+{"id": "c020", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "text": "wool for clay?"}
+{"id": "c021", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"wheat": 1}, "to": null}, "text": "1 grain for 1 tree"}
+{"id": "c022", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"brick": 2}, "to": null}, "text": "2 bricks for 1 ore"}
+{"id": "c023", "kind": "clear", "label": {"get": {"wheat": 2}, "give": {"ore": 1}, "to": "white"}, "text": "white one ore for two wheat"}
+{"id": "c024", "kind": "clear", "label": {"get": {"sheep": 1, "wheat": 1}, "give": {"ore": 1}, "to": null}, "text": "an ore for a sheep and a wheat"}
+{"id": "c025", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 2, "wheat": 1}, "to": null}, "text": "2 sheep and a wheat for an ore"}
+{"id": "c026", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"brick": 1, "wood": 1}, "to": null}, "text": "wood and brick for ore"}
+{"id": "c027", "kind": "clear", "label": {"get": {"ore": 2}, "give": {"sheep": 1, "wheat": 1}, "to": "red"}, "text": "red wheat and sheep for 2 ore"}
+{"id": "c028", "kind": "clear", "label": {"get": {"brick": 1, "wood": 1}, "give": {"ore": 1}, "to": null}, "text": "ore for wood and brick"}
+{"id": "c029", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "text": "my sheep for your brick"}
+{"id": "c030", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "text": "my 2 wheat for ur ore"}
+{"id": "c031", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"wood": 1}, "to": "red"}, "text": "red my wood for ur wheat?"}
+{"id": "c032", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "to": "blue"}, "text": "blue my 2 sheep for your ore"}
+{"id": "c033", "kind": "clear", "label": {"get": {"sheep": 1}, "give": {"brick": 1}, "to": null}, "text": "my brick for ur wool anyone"}
+{"id": "c034", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"ore": 1}, "to": null}, "text": "my rock for your hay"}
+{"id": "c035", "kind": "clear", "label": {"get": {"ore": 2}, "give": {"wood": 3}, "to": "orange"}, "text": "orange my three wood for your two ore"}
+{"id": "c036", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"wood": 1}, "to": "white"}, "text": "my lumber for ur clay white?"}
+{"id": "c037", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 1, "wheat": 2}, "to": null}, "text": "my 2 wheat and a sheep for ur ore"}
+{"id": "c038", "kind": "clear", "label": {"get": {"wheat": 2}, "give": {"ore": 1}, "to": null}, "text": "my ore for 2 of ur wheat"}
+{"id": "c039", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "text": "give 2 wheat get 1 ore"}
+{"id": "c040", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "text": "give sheep get brick"}
+{"id": "c041", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wood": 2}, "to": "red"}, "text": "red give u 2 wood, get an ore"}
+{"id": "c042", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"sheep": 3}, "to": null}, "text": "i give 3 sheep get 1 wheat"}
+{"id": "c043", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"brick": 1}, "to": null}, "text": "ill give a brick and get a wood"}
+{"id": "c044", "kind": "clear", "label": {"get": {"wheat": 2}, "give": {"ore": 1}, "to": "blue"}, "text": "blue i give you ore you give me 2 wheat"}
+{"id": "c045", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "text": "anyone got brick? ill give sheep"}
+{"id": "c046", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "text": "anyone got ore? ill give 2 wheat"}
+{"id": "c047", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"brick": 1}, "to": null}, "text": "anyone have wood? ill give a brick"}
+{"id": "c048", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 1}, "to": null}, "text": "who has ore, ill give sheep"}
+{"id": "c049", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"sheep": 1}, "to": "red"}, "text": "red u got wheat? ill give u a sheep"}
+{"id": "c050", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 2}, "to": "blue"}, "text": "blue got any brick? ill give 2 wool"}
+{"id": "c051", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"wheat": 1}, "to": null}, "text": "anybody got clay, i can give grain"}
+{"id": "c052", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "to": null}, "text": "everyone, who has rock? ill give 2 sheep"}
+{"id": "c053", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 3}, "to": "white"}, "text": "white you have ore? ill give 3 wheat"}
+{"id": "c054", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"wheat": 1}, "to": null}, "text": "anyone got a wood? i'll give a wheat"}
+{"id": "c055", "kind": "clear", "label": {"get": {"sheep": 1}, "give": {"ore": 1}, "to": "orange"}, "text": "u got sheep orange? ill give u ore"}
+{"id": "c056", "kind": "clear", "label": {"get": {"brick": 2}, "give": {"ore": 1}, "to": null}, "text": "anyone got 2 brick? ill give an ore"}
+{"id": "c057", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "text": "wanna trade 2 wheat for an ore"}
+{"id": "c058", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "text": "anyone wanna trade sheep for brick"}
+{"id": "c059", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": "red"}, "text": "red wanna trade ur ore for my wheat"}
+{"id": "c060", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"wood": 1}, "to": null}, "text": "trade wood for brick?"}
+{"id": "c061", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 3}, "to": null}, "text": "trading 3 sheep for 1 ore"}
+{"id": "c062", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": "blue"}, "text": "blue trade me an ore for 2 wheat"}
+{"id": "c063", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"brick": 1}, "to": "white"}, "text": "wanna swap a brick for a wood white?"}
+{"id": "c064", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"sheep": 1}, "to": null}, "text": "swap my wool for ur grain"}
+{"id": "c065", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wood": 2}, "to": null}, "text": "will trade 2 logs for an ore"}
+{"id": "c066", "kind": "clear", "label": {"get": {"sheep": 1}, "give": {"wheat": 1}, "to": null}, "text": "trading wheat for sheep anyone"}
+{"id": "c067", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"brick": 1}, "to": "orange"}, "text": "orange wanna trade? my brick for ur ore"}
+{"id": "c068", "kind": "clear", "label": {"get": {"wheat": 2}, "give": {"ore": 1}, "to": null}, "text": "i'll trade a rock for 2 hay"}
+{"id": "c069", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "text": "anyone trade me a brick for a sheep"}
+{"id": "c070", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "to": null}, "text": "would trade 2 sheep for an ore"}
+{"id": "c071", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "text": "need ore, have wheat"}
+{"id": "c072", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "text": "need brick got sheep"}
+{"id": "c073", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "text": "have 2 wheat need an ore"}
+{"id": "c074", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"wood": 1}, "to": null}, "text": "got wood need clay"}
+{"id": "c075", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "to": "red"}, "text": "red i need ore, i have 2 sheep"}
+{"id": "c076", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"sheep": 2}, "to": null}, "text": "need a wheat, got 2 wool"}
+{"id": "c077", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"brick": 1}, "to": null}, "text": "i have brick, need wood, anyone?"}
+{"id": "c078", "kind": "clear", "label": {"get": {"ore": 2}, "give": {"wheat": 3}, "to": null}, "text": "need 2 ore have 3 wheat"}
+{"id": "c079", "kind": "clear", "label": {"get": {"sheep": 1}, "give": {"ore": 1}, "to": "blue"}, "text": "blue need sheep, can give ore"}
+{"id": "c080", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"ore": 1}, "to": null}, "text": "need lumber have rock"}
+{"id": "c081", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "text": "i got 2 grain i need a stone"}
+{"id": "c082", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"brick": 1}, "to": null}, "text": "need wood, ill give brick for it"}
+{"id": "c083", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "text": "ill give 2 wheat for an ore"}
+{"id": "c084", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": "red"}, "text": "red ill give u 2 wheat for an ore"}
+{"id": "c085", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "text": "i'll give a sheep for a brick"}
+{"id": "c086", "kind": "clear", "label": {"get": {"ore": 2}, "give": {"wood": 3}, "to": "blue"}, "text": "ill give you 3 wood for 2 ore blue"}
+{"id": "c087", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "text": "i can give wheat for ore"}
+{"id": "c088", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"sheep": 1}, "to": null}, "text": "ill give anyone a sheep for a wheat"}
+{"id": "c089", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"brick": 2}, "to": null}, "text": "ill give 2 clay for 1 grain"}
+{"id": "c090", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"ore": 1}, "to": "white"}, "text": "white ill give a rock for a log"}
+{"id": "c091", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 4}, "to": null}, "text": "ill give 4 sheep for an ore"}
+{"id": "c092", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"wheat": 2}, "to": null}, "text": "giving 2 wheat for a brick"}
+{"id": "c093", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "text": "can i get an ore for 2 wheat"}
+{"id": "c094", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": "red"}, "text": "red can i get a brick for a sheep"}
+{"id": "c095", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"wheat": 1}, "to": null}, "text": "can i have ur wood for my wheat"}
+{"id": "c096", "kind": "clear", "label": {"get": {"sheep": 1}, "give": {"brick": 1}, "to": null}, "text": "lemme get a sheep for a brick"}
+{"id": "c097", "kind": "clear", "label": {"get": {"wheat": 2}, "give": {"ore": 1}, "to": "blue"}, "text": "blue can i get 2 wheat for an ore"}
+{"id": "c098", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "to": null}, "text": "can someone give me an ore for 2 sheep"}
+{"id": "c099", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wood": 1}, "to": null}, "text": "can i get ore for wood anyone?"}
+{"id": "c100", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"wheat": 1}, "to": null}, "text": "gimme a brick for a wheat"}
+{"id": "c101", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 1}, "to": "white"}, "text": "white can i grab ur ore for my sheep"}
+{"id": "c102", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"sheep": 1}, "to": "orange"}, "text": "orange let me get a wood for a wool"}
+{"id": "c103", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "to": "red"}, "text": "@red 2 sheep for an ore"}
+{"id": "c104", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": "blue"}, "text": "hey blue, wheat for ore?"}
+{"id": "c105", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": "white"}, "text": "white u want my sheep for ur brick"}
+{"id": "c106", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": "orange"}, "text": "orange u want 2 wheat for an ore?"}
+{"id": "c107", "kind": "clear", "label": {"get": {"sheep": 2}, "give": {"ore": 1}, "to": "red"}, "text": "red want my ore for 2 of ur sheep?"}
+{"id": "c108", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"brick": 1}, "to": "blue"}, "text": "blue u wanna do brick for wood"}
+{"id": "c109", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"wheat": 1}, "to": "orange"}, "text": "yo orange a wheat for a wood?"}
+{"id": "c110", "kind": "clear", "label": {"get": {"ore": 2}, "give": {"wheat": 3}, "to": "white"}, "text": "white 3 wheat for 2 ore pls"}
+{"id": "c111", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": "red"}, "text": "red one sheep for one brick"}
+{"id": "c112", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "to": null}, "text": "anyone 2 sheep for an ore?"}
+{"id": "c113", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"wood": 1}, "to": null}, "text": "everyone: wood for wheat"}
+{"id": "c114", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wood": 2}, "to": "blue"}, "text": "blue, ill do 2 wood for an ore"}
+{"id": "c115", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"brick": 1}, "to": null}, "text": "ill do a brick for a wheat"}
+{"id": "c116", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 3}, "to": "red"}, "text": "red i'll do 3 sheep for a rock"}
+{"id": "c117", "kind": "clear", "label": {"get": {"sheep": 1}, "give": {"wheat": 1}, "to": "orange"}, "text": "orange how about my wheat for ur wool"}
+{"id": "c118", "kind": "clear", "label": {"get": {"wood": 2}, "give": {"ore": 1}, "to": "white"}, "text": "white ill trade u a stone for 2 logs"}
+{"id": "c119", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"sheep": 1}, "to": null}, "text": "sheep for wheat? anyone"}
+{"id": "c120", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"brick": 1}, "to": "blue"}, "text": "blue a brick for ur ore?"}
+{"id": "c121", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "text": "anyone want a sheep for a brick"}
+{"id": "c122", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "text": "who wants 2 wheat for an ore"}
+{"id": "c123", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": "red"}, "text": "red ill take an ore for 2 wheat"}
+{"id": "c124", "kind": "clear", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "text": "ill take a brick for a sheep anyone"}
+{"id": "c125", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "text": "looking for ore, can give wheat"}
+{"id": "c126", "kind": "clear", "label": {"get": {"brick": 2}, "give": {"sheep": 2}, "to": null}, "text": "looking for 2 brick, ill give 2 wool"}
+{"id": "c127", "kind": "clear", "label": {"get": {"wood": 1}, "give": {"ore": 1}, "to": "blue"}, "text": "blue looking for wood, have ore"}
+{"id": "c128", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "to": null}, "text": "need an ore pls, ill give 2 sheep"}
+{"id": "c129", "kind": "clear", "label": {"get": {"wheat": 1}, "give": {"ore": 1}, "to": null}, "text": "anyone got hay? ill trade my rock"}
+{"id": "c130", "kind": "clear", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": "red"}, "text": "red wanna give me ore for my wheat"}
+{"id": "n001", "kind": "none", "label": null, "text": "i need brick so bad"}
+{"id": "n002", "kind": "none", "label": null, "text": "u got brick?"}
+{"id": "n003", "kind": "none", "label": null, "text": "anyone have ore?"}
+{"id": "n004", "kind": "none", "label": null, "text": "who has wheat"}
+{"id": "n005", "kind": "none", "label": null, "text": "ore pls"}
+{"id": "n006", "kind": "none", "label": null, "text": "need wood"}
+{"id": "n007", "kind": "none", "label": null, "text": "i have so much sheep lol"}
+{"id": "n008", "kind": "none", "label": null, "text": "selling sheep"}
+{"id": "n009", "kind": "none", "label": null, "text": "ill take any ore"}
+{"id": "n010", "kind": "none", "label": null, "text": "anyone wanna trade?"}
+{"id": "n011", "kind": "none", "label": null, "text": "who wants to trade"}
+{"id": "n012", "kind": "none", "label": null, "text": "trade?"}
+{"id": "n013", "kind": "none", "label": null, "text": "nobody ever trades with me"}
+{"id": "n014", "kind": "none", "label": null, "text": "nice trade"}
+{"id": "n015", "kind": "none", "label": null, "text": "that trade was a rip off lol"}
+{"id": "n016", "kind": "none", "label": null, "text": "dont trade with red hes winning"}
+{"id": "n017", "kind": "none", "label": null, "text": "no more trades with blue"}
+{"id": "n018", "kind": "none", "label": null, "text": "i gave red 2 wheat for an ore last turn"}
+{"id": "n019", "kind": "none", "label": null, "text": "should of traded wood for brick"}
+{"id": "n020", "kind": "none", "label": null, "text": "blue just traded white 2 wheat for an ore"}
+{"id": "n021", "kind": "none", "label": null, "text": "red stop hoarding ore"}
+{"id": "n022", "kind": "none", "label": null, "text": "trading is so slow this game"}
+{"id": "n023", "kind": "none", "label": null, "text": "ore is so rare this game"}
+{"id": "n024", "kind": "none", "label": null, "text": "i would never give up my ore"}
+{"id": "n025", "kind": "none", "label": null, "text": "why wont anyone give me brick"}
+{"id": "n026", "kind": "none", "label": null, "text": "how much wheat u got"}
+{"id": "n027", "kind": "none", "label": null, "text": "does anyone even have ore"}
+{"id": "n028", "kind": "none", "label": null, "text": "is there any wood left in the bank"}
+{"id": "n029", "kind": "none", "label": null, "text": "brick brick brick"}
+{"id": "n030", "kind": "none", "label": null, "text": "wood for days lol"}
+{"id": "n031", "kind": "none", "label": null, "text": "i got 3 sheep and nothing to do with them"}
+{"id": "n032", "kind": "none", "label": null, "text": "red u have like 9 cards"}
+{"id": "n033", "kind": "none", "label": null, "text": "gg"}
+{"id": "n034", "kind": "none", "label": null, "text": "nice road"}
+{"id": "n035", "kind": "none", "label": null, "text": "why u rob me"}
+{"id": "n036", "kind": "none", "label": null, "text": "red ur cooked"}
+{"id": "n037", "kind": "none", "label": null, "text": "we love 6s"}
+{"id": "n038", "kind": "none", "label": null, "text": "hurry up"}
+{"id": "n039", "kind": "none", "label": null, "text": "u gonna roll or what"}
+{"id": "n040", "kind": "none", "label": null, "text": "who's winning rn"}
+{"id": "n041", "kind": "none", "label": null, "text": "lol"}
+{"id": "n042", "kind": "none", "label": null, "text": "ok"}
+{"id": "n043", "kind": "none", "label": null, "text": "that 7 was brutal"}
+{"id": "n044", "kind": "none", "label": null, "text": "rip my ore"}
+{"id": "n045", "kind": "none", "label": null, "text": "blue gave me ore earlier"}
+{"id": "n046", "kind": "none", "label": null, "text": "i traded all my wheat already"}
+{"id": "n047", "kind": "none", "label": null, "text": "if i get ore next turn im winning"}
+{"id": "n048", "kind": "none", "label": null, "text": "red why wont u trade with me"}
+{"id": "n049", "kind": "none", "label": null, "text": "i'll trade later"}
+{"id": "n050", "kind": "none", "label": null, "text": "maybe i trade with orange next turn"}
+{"id": "n051", "kind": "none", "label": null, "text": "can someone pls trade me"}
+{"id": "n052", "kind": "none", "label": null, "text": "4 wheat for 1 ore at the bank lol"}
+{"id": "n053", "kind": "none", "label": null, "text": "the port gives 2 sheep for 1 anything"}
+{"id": "n054", "kind": "none", "label": null, "text": "i need ore and brick so bad rn"}
+{"id": "n055", "kind": "none", "label": null, "text": "brick for my settlement pls"}
+{"id": "n056", "kind": "none", "label": null, "text": "wheat wheat wheat come on"}
+{"id": "n057", "kind": "none", "label": null, "text": "anyone know what blue needs"}
+{"id": "n058", "kind": "none", "label": null, "text": "red got all the ore lol"}
+{"id": "n059", "kind": "none", "label": null, "text": "why does everyone have sheep but me"}
+{"id": "n060", "kind": "none", "label": null, "text": "dont give orange any wood"}
+{"id": "h001", "kind": "hard", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "note": "typo any1", "text": "any1 got clay? ill give u wool"}
+{"id": "h002", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "note": "ratio", "text": "2:1 wheat for ore"}
+{"id": "h003", "kind": "hard", "label": null, "note": "no 'for': direction unclear", "text": "3 sheep 1 ore"}
+{"id": "h004", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"sheep": 1}, "to": null}, "note": "pay in", "text": "ore pls ill pay in sheep"}
+{"id": "h005", "kind": "hard", "label": null, "note": "no specific get", "text": "sheep for whatever"}
+{"id": "h006", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "note": "long, implied", "text": "i got extra wheat if anyone needs it, need ore tho"}
+{"id": "h007", "kind": "hard", "label": null, "note": "no give", "text": "trade me ur ore, ill make it worth it"}
+{"id": "h008", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": "red"}, "note": "want = their want", "text": "red u still want wheat? ill take ore"}
+{"id": "h009", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "note": "paying", "text": "any ore? paying wheat"}
+{"id": "h010", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "note": "ratio words", "text": "ill do 2 for 1, wheat for ore"}
+{"id": "h011", "kind": "hard", "label": null, "note": "count range", "text": "brick for a wood or two"}
+{"id": "h012", "kind": "hard", "label": null, "note": "alternatives", "text": "sheep for ore or wheat"}
+{"id": "h013", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "note": "split question", "text": "trade? wheat for ore"}
+{"id": "h014", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "note": "gimme first", "text": "gimme ore ill give wheat"}
+{"id": "h015", "kind": "hard", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "note": "typos, plural without count", "text": "swp my sheeps for ur bricks"}
+{"id": "h016", "kind": "hard", "label": {"get": {"wheat": 2}, "give": {"ore": 2}, "to": null}, "note": "x2 counts", "text": "ore x2 for wheat x2"}
+{"id": "h017", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "to": null}, "note": "couple = 2", "text": "a couple sheep for an ore"}
+{"id": "h018", "kind": "hard", "label": null, "note": "count unclear", "text": "some wheat for ore"}
+{"id": "h019", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wood": 1}, "to": null}, "note": "if anyone wants", "text": "i can do wood for ore if anyone wants"}
+{"id": "h020", "kind": "hard", "label": {"get": {"wheat": 1}, "give": {"ore": 1}, "to": null}, "note": "two targets: everyone", "text": "red ore for wheat? or blue"}
+{"id": "h021", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "note": "exclusion not supported: everyone", "text": "everyone except red, wheat for ore"}
+{"id": "h022", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "note": "conditional", "text": "if anyone has ore i got wheat"}
+{"id": "h023", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "note": "lf slang", "text": "lf ore have wheat"}
+{"id": "h024", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "note": "wtb / wts slang", "text": "wtb ore wts wheat"}
+{"id": "h025", "kind": "hard", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "to": null}, "note": "selling", "text": "selling sheep for brick"}
+{"id": "h026", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "note": "buying with", "text": "buying ore with wheat"}
+{"id": "h027", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "note": "implied give", "text": "who needs wheat, i need ore"}
+{"id": "h028", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "to": null}, "note": "4 = for", "text": "2 wheat 4 an ore"}
+{"id": "h029", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": null}, "note": "4 = for", "text": "wheat 4 ore anyone"}
+{"id": "h030", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"sheep": 1}, "to": null}, "note": "if you give me", "text": "ill give u guys sheep if u give me ore"}
+{"id": "h031", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": "orange"}, "note": "terse", "text": "orange ore? i got wheat"}
+{"id": "h032", "kind": "hard", "label": null, "note": "no specific give", "text": "red pls i need ore i'll give anything"}
+{"id": "h033", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"brick": 1, "wood": 1}, "to": null}, "note": "n = and", "text": "brick n wood for ore"}
+{"id": "h034", "kind": "hard", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "to": "blue"}, "note": "that ore", "text": "trade u my wheat for that ore blue"}

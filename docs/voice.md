@@ -280,6 +280,24 @@ Gates (binary, before the VA4 commit; 50 simulated L2 games on 301000-301049):
 - VA6, trust beliefs: bots make checkable claims about themselves (resources, dev cards, plans); a claim is proven true or false only from public evidence (the belief tracker); each bot keeps a Beta trust score per other player (including you, from your chat claims) that updates when claims resolve; talk reacts ("red you lied about the wheat", ignoring a known liar's plea). Per-observer leak tests.
 - VA7, acting on talk (c): ganging up, kingmaking and trust change bot actions (robber targets, refusing trades with the leader) as a rule overlay on L2. Win-rate evals on fresh seeds with paired, seed-clustered CIs and gates written first (for example: the overlay must not cut L2's win rate unless it is in kingmaker mode, and must lower the leader's win rate).
 
+## Spec VA5: chat to trades (talk to the playing model)
+Goal: you can make real trade offers by typing ("red ill give u 2 wheat for an ore", "anyone got brick? ill give sheep"). The offer appears pre-filled in the trade builder for you to confirm, the bots' real trade logic decides exactly as it does for offers made with the buttons, and the bots answer in chat with reasons grounded in that logic.
+Why now: Yash's stage (b), "the playing model and the LLM communicate" (2026-12-12).
+Scope: new `catan_rl/voice/trade_parse.py`; `catan_rl/web/session.py` and `app.py` (a parse endpoint, grounded answer facts); `web/src/voice.ts` and `trade.ts` (pre-filling the builder); tests and docs. Out of scope: any change to the valuer, trade rules, bots' moves or the engine flow; trading by voice; accepting a bot's offer by typing (a possible later step).
+Design:
+- Parser, rules first: give/get resources with counts (a, an, one to four, digits), synonyms (wood: lumber, logs, tree; brick: clay, bricks; sheep: wool; wheat: grain, hay, wheats; ore: rock, rocks, stone), a target (a colour, "anyone", "everyone" or none, meaning everyone), and the common shapes ("X for Y", "my X for your Y", "give X get Y", "anyone got Y? ill give X", "wanna trade X for Y", "need Y, have X"). Messages that look like trade talk but don't parse go to the local reply model with a strict JSON schema; its output is validated like a rule parse. Anything still ambiguous is not an offer (the bots just chat back).
+- Nothing executes from chat. A parsed offer opens the trade builder pre-filled (give, get, target) and the chat shows "offer ready: 2 wheat for 1 ore to red, press Offer to send". You send it with the normal button; the existing /trade endpoint and engine flow do the rest. An offer you can't afford is shown pre-filled with the builder's usual warning, never sent.
+- Grounded answers: after the bots respond through the normal flow, the responding bot's chat line matches its real decision (accept -> agreement, reject -> refusal), and its stated reason, when it gives one, comes from its own valuer signals ("i dont need sheep", "not helping the leader", "that's a rip off" when the trade loses value for it), bluffing about the reason per its VA4 bluff index. The decision itself is never bluffed.
+- Quiet mode (VA4) still answers offers made by typing (trades with you are must-say).
+Seeds: VA5 test-only 301100-301199 (check unused; record in baselines.md before use).
+Gates (binary, before the VA5 commit):
+- Parser on a labelled set written BEFORE tuning (at least 200 messages in Yash's texting style: 120 clear offers with exact labels, 50 non-offers including trade-adjacent chat like "i need brick so bad" and "u got brick?", 30 hard or fuzzy cases), split 50/50 into dev and held-out by a fixed hash. On held-out: exact match >= 95% on clear offers; false offers <= 2% on non-offers. Hard cases reported, not gated.
+- 0 trades without confirmation: an API test shows chat never calls the trade flow; a Playwright test shows that typing an offer pre-fills the builder and nothing is sent until you press Offer.
+- No-regress: moves identical with and without the parser (same seeds, scripted human); the valuer and rules files unchanged in the diff.
+- Truth: in at least 30 simulated offers per answer type, the bot's chat line agrees with its real accept or reject 100% of the time; stated reasons match its valuer unless that line is a bluff (realized bluff rate within +-0.10 of the index, pooled).
+- Leak: answers and reasons use only the answering bot's own signals and public facts (redeal the other players' hidden hands: identical lines).
+- Full Python suite and all Playwright tests green; `reviewer` APPROVE; then Yash tries a few typed offers in his play-test.
+
 ## Status
 - 2026-12-09: VA0 and VA1 specs written (pm). Implementation handed to the worker chat "Voice agents worker (VA0 + VA1)" in this worktree. The PM chat ("LLM training for voice agents") checks in periodically and may send steering messages.
 - 2026-12-09 (dev): baseline at ca82e54 measured before any change: 150 passed in 174 s (the "about 18 min" above was an older machine state).
@@ -544,6 +562,20 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
     - Budget, nudge and trim tests.
     - Signals tests: L2 vs public sources, batch independence, the own, marginal and threat rows, needs, number and decoy.
   - **Seeds 301096-301097** (tuning range) are used by these unit tests.
+
+### VA5 labelled set and gate protocol (dev, recorded 2026-12-12 before any parser code)
+- **The set:** `catan_rl/voice/labels/va5_offers.jsonl`, 224 messages written by the dev in Yash's texting style before any parser existed. 130 clear offers with exact labels, 60 non-offers (40 of them trade talk: "i need brick so bad", "u got brick?", bank and port talk, past trades and other players' trades), and 34 hard or fuzzy cases (typos, slang like "lf" and "wtb", ratios, "couple", alternatives, conditionals).
+  - Labels are from your side: `give` is what you give, `get` what you get, `to` the colour you address (none: everyone); counts default to 1. A hard case gets the label a sensible reader would give it, or "not an offer" when it is ambiguous.
+- **Split** (`catan_rl/voice/trade_labels.split`): within each kind, messages sorted by the sha256 of their text; the first half is dev, the rest held-out. Dev 65 / 30 / 17 and held-out 65 / 30 / 17 (clear / none / hard).
+- **Scoring** (`trade_labels.score`):
+  - **Clear offers:** exact match of give, get and target. The gate needs >= 0.95 on held-out, i.e. at most 3 misses of 65.
+  - **Non-offers:** the share parsed as an offer at all. The gate needs <= 0.02 on held-out, i.e. 0 of 30.
+  - **Hard cases:** exact match of the label, reported, never gated.
+- **Protocol:**
+  - Parser rules are tuned on dev only. The held-out half is scored once, on the frozen parser, and that score is the gate.
+  - The gate number is the served pipeline: rules first, then the local reply model (`mlx-community/Qwen2.5-3B-Instruct-4bit`, greedy, strict JSON) for messages that look like trade talk but don't parse. The model's output is validated like a rule parse.
+  - After that one scoring, a suite test keeps the held-out numbers of the rules-only path as a regression guard. Tests never load a model.
+- **Seeds:** VA5 test-only 301100-301199 (baselines.md). Uses get recorded there as they happen.
 
 ## Deviations
 - Talk rate priority (spec: "robbed" is always eligible): only robberies between the speaker and you are priority (you robbed the speaker, or the speaker robbed you). Bot-to-bot robberies are optional (0.35 x chattiness). With every robbed bot as priority, L2 games averaged 40 lines, 14 of them bot-to-bot robbery reactions, above the 15-35 target. Accepted answers to your offers are priority, rejections optional. Longest road / largest army: priority for the bot that takes or loses it and for every bot when you take it; optional for bystanders otherwise (including when you lose it to a bot); no line when you lose it and nobody takes it. Greetings (version 0) do not start a cooldown.
