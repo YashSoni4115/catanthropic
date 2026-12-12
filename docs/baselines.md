@@ -489,7 +489,7 @@ Branch `voice/va0-groundwork`, details in docs/voice.md ("VA4 tuning and gate de
 
 Final run (3 of 3, after the reviewer's round-1 fix that makes each bot's talk depend only on its own signals; thresholds untouched). Also: 0 repeats (lines, sentences, templates), 1-5 exchanges a game, regional words 0.110 with none doubled, 0 tone tags, soft cap respected (at most 30 unprompted lines a game). Truth tests per condition pass on the served lines (discard, "finally some X" after 8+ rolls, the roll plea's drought and number, apology rank, kingmaker below 0.05 with the leader at 8+, gang-up events, deflections, robbed or blocked while someone else leads). Leak (per bot), no-regress (off, full, quiet, chat spam, nudges on 300820-300829) and hash-seed determinism pass.
 
-**VA4 gates: PASS** (amount, quiet, politics, near win, swearing, truth, bluff fit, leak, no-regress, determinism). Full suite 528 passed, Playwright 21 of 21, `reviewer` APPROVE (round 2). Pending: Yash's play-test of full and quiet mode.
+**VA4 gates: PASS** (amount, quiet, politics, near win, swearing, truth, bluff fit, leak, no-regress, determinism). Full suite 528 passed, Playwright 21 of 21, `reviewer` APPROVE (round 2). Pending: Yash's play-test of full and quiet mode. PM review 2026-12-12: accepted; robber pleas and deflections now count as heated moments (Yash's own line back in the salty plea pool). The swearing and amount gates were rerun with thresholds unchanged and gave identical numbers.
 
 ## Reading the design effect
 

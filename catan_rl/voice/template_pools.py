@@ -120,6 +120,7 @@ POOLS: Dict[str, List[E]] = {
         E("{mover} i swear if that robber lands on me", "mover_bot"), E("dont do it {mover}", "mover_bot"),
         E("{mover} pls, anyone but me", "mover_bot"), E("{mover} think about who's actually winning", "mover_bot"),
         E("you better not put that {dmn}robber on me", "mover_you"), E("pls not me, im begging", "mover_you"),
+        E("you better not put that fucken robber on me", "mover_you", prof=SALTY),  # Yash's own line (PM 2026-12-12)
         E("not my {dmn}tiles again pls"), E("i just got my numbers going, dont"),
         E("whoever gets the robber, its not me right?", tones=SARC), E("robber on me would be so rude", tones=GRUMP),
         E("ROBBER STAYS AWAY FROM ME", tones=HYPE, caps=True),

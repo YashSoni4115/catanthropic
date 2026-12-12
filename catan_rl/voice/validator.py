@@ -51,10 +51,11 @@ HEATED_TYPES = frozenset({"discard_mine", "lr_lost", "la_lost", "win_mine", "win
 
 def heated(intent: Any) -> bool:
     """Spec VA4 heated moments (an Intent or its dict): the bot was robbed, discards, loses or steals a title, the
-    game is over, or the second idle nudge. Only they may carry strong words and the playful lines."""
+    game is over, the second idle nudge, or (PM decision 2026-12-12, Yash's own line) a robber plea or deflection
+    before the robber moves. Only they may carry strong words and the playful lines."""
     it = intent.to_dict() if hasattr(intent, "to_dict") else intent
     t, f = it.get("type"), it.get("facts") or {}
-    if t in HEATED_TYPES:
+    if t in HEATED_TYPES or t in ("robber_plea", "robber_deflect"):
         return True
     if t in ("robber_on_me", "you_robbed_me"):
         return f.get("victim") == "me"

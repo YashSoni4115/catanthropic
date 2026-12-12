@@ -490,6 +490,9 @@ def _bad_intent(key):
         "vp_mine": mk("vp_mine", {"subject": "me", "vp": 9}),
         "robber_by_me_you": mk("robber_by_me", {"subject": "me", "mover": "me", "victim": "you", "tile": tile, "blocked": ["you"],
                                                 "stolen": "brick"}),
+        "robber_plea_you": mk("robber_plea", {"subject": "me", "mover": "you", "my_vp": 5, "my_cards": 4}, "you"),
+        "robber_deflect_red": mk("robber_deflect", {"subject": "Red", "mover": "you", "target": "Red", "target_vp": 8,
+                                                    "my_vp": 5}, "you"),
     }[key]
 
 
@@ -500,6 +503,9 @@ def test_known_bad_lines_are_rejected(line, key, prof, reason):
 
 
 @pytest.mark.parametrize("line,key,prof", [
+    # PM decision 2026-12-12: Yash's own line; robber pleas and deflections are heated moments
+    ("you better not put that fucken robber on me", "robber_plea_you", "salty"),
+    ("put the fucking robber on red, hes cooking", "robber_deflect_red", "salty"),
     # Spec VA4: strong words and the playful forms in heated moments (robbed, a title taken from a bot, game over)
     ("Are you fucking kidding me, robbed again?", "you_robbed_me", "salty"),
     ("haha fuck you red", "lr_mine", "salty"), ("gg fuckers", "win_mine", "salty"),
