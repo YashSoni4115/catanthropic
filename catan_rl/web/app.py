@@ -11,7 +11,7 @@ from pathlib import Path
 from flask import Flask, abort, jsonify, request, send_from_directory
 
 from catan_rl.voice.reply import get_replier, start_replier
-from catan_rl.web.session import OPPONENTS, ChatRateLimited, GameSession, Store, is_test_seed
+from catan_rl.web.session import CHAT_MAX_CHARS, OPPONENTS, ChatRateLimited, GameSession, Store, is_test_seed
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -51,7 +51,7 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
         if seed is None:
             seed = int.from_bytes(os.urandom(4), "little")  # UI games are not evals; never recorded
         elif not is_test_seed(seed):
-            return err(400, "seed is test-only (300600-300699, 300800-301099)")
+            return err(400, "seed is test-only (300600-300699, 300800-301199)")
         # quiet mode (Spec VA4): the body's flag, else the voice panel's cookie, so a new game starts the way you left it
         quiet = body.get("quiet", request.cookies.get("catan_voice_quiet") == "1")
         if not isinstance(quiet, bool):
@@ -146,7 +146,23 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
             except (ValueError, TypeError) as e:
                 return err(400, str(e))
             store.save(s)
-            return jsonify(s.payload())
+            out = s.payload()
+            if s.offer_draft is not None:  # VA5: a typed offer only pre-fills the trade window; Offer sends it
+                out["offer_draft"] = s.offer_draft
+            return jsonify(out)
+
+    @app.post("/api/games/<gid>/parse")
+    def parse_offer(gid):
+        """The offer a chat line would make {text} -> {offer: {give, get, to, text} or null}. Stores nothing, sends
+        nothing, never changes the game (Spec VA5)."""
+        s = session_or_404(gid)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str) or not body["text"].strip():
+            return err(400, "JSON body with text required")
+        if len(body["text"]) > CHAT_MAX_CHARS:
+            return err(400, f"message longer than {CHAT_MAX_CHARS} characters")
+        with s.lock:
+            return jsonify({"offer": s.parse_offer(" ".join(body["text"].split()))})
 
     @app.post("/api/games/<gid>/voice")
     def voice_mode(gid):

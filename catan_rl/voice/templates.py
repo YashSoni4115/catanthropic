@@ -88,6 +88,8 @@ def fact_slots(intent) -> Dict[str, Optional[str]]:
     s["taken_me"] = _num((f.get("taken") or {}).get("me"))
     for k in ("give", "get", "you_give", "you_get", "cards"):
         s[k] = _cards_text(f.get(k))
+    for k in ("want_res", "spare_res", "lack_res"):  # VA5: cards an answer names (from the answering bot's own view)
+        s[k] = f.get(k)
     s["i_gave_res"] = _join(list(f["i_gave"])) if isinstance(f.get("i_gave"), dict) and f["i_gave"] else None
     s["i_got_res"] = _join(list(f["i_got"])) if isinstance(f.get("i_got"), dict) and f["i_got"] else None
     return s
@@ -128,7 +130,6 @@ def cond_ok(cond: Optional[str], f: Dict[str, Any]) -> bool:
         "monopoly_total": f.get("card") == "monopoly" and isinstance(f.get("total"), int),
         "monopoly_me": f.get("card") == "monopoly" and bool((f.get("taken") or {}).get("me")),
         "year": f.get("card") == "year of plenty", "roadb": f.get("card") == "road building",
-        "yes": f.get("answer") == "yes", "no": f.get("answer") == "no",
         "player_you": f.get("player") == "you", "player_bot": _bot(f.get("player")),
     }.get(cond) if cond in _VA2_CONDS else _va4_cond(cond, f)
 
@@ -139,7 +140,13 @@ _VA2_CONDS = frozenset({
     "blocker_you", "blocker_bot", "spot", "road", "blocker_you_spot", "blocker_you_road", "blocker_bot_spot",
     "blocker_bot_road", "robbed", "robbed_bot", "again", "again_bot", "tile_only", "tile_only_bot", "stolen",
     "victim_bot", "victim_you", "nosteal", "level1", "level2", "close", "holder", "previous", "knight", "monopoly",
-    "monopoly_total", "monopoly_me", "year", "roadb", "yes", "no", "player_you", "player_bot"})
+    "monopoly_total", "monopoly_me", "year", "roadb", "player_you", "player_bot"})
+
+
+def _you_lead(f: Dict[str, Any]) -> bool:
+    """You have strictly the most visible VP at the table (public)."""
+    t = f.get("table") or {}
+    return "you" in t and all(int(t["you"]["vp"]) > int(v["vp"]) for k, v in t.items() if k != "you")
 
 
 def _va4_cond(cond: str, f: Dict[str, Any]) -> bool:
@@ -168,6 +175,17 @@ def _va4_cond(cond: str, f: Dict[str, Any]) -> bool:
         "top_bot": _bot(v) and rank == 1, "top_you": v == "you" and rank == 1,
         "previous_bot": _bot(f.get("previous")), "previous_you": f.get("previous") == "you",
         "sum6": f.get("sum") == 6,
+        # VA5 answers to your offers: the decision is f["answer"] (the real one), the reason f["reason"] (maybe bluffed)
+        "yes_plain": f.get("answer") == "yes" and f.get("reason") != "need",
+        "yes_need": f.get("answer") == "yes" and f.get("reason") == "need",
+        "no_plain": f.get("answer") == "no" and f.get("reason") is None,
+        "no_need": f.get("answer") == "no" and f.get("reason") == "no_need",
+        "no_ripoff": f.get("answer") == "no" and f.get("reason") == "ripoff",
+        "no_worth": f.get("answer") == "no" and f.get("reason") == "not_worth",
+        "no_helps": f.get("answer") == "no" and f.get("reason") == "helps_you",
+        "no_leader": f.get("answer") == "no" and f.get("reason") == "leader",  # "too close to winning" (8+ VP)
+        "no_leader_top": f.get("answer") == "no" and f.get("reason") == "leader" and _you_lead(f),  # "the leader"
+        "no_cant": f.get("answer") == "no" and f.get("reason") == "cant",
     }[cond]
 
 

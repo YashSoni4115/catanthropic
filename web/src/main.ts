@@ -46,7 +46,7 @@ class App {
   modalOpen: "setup" | "over" | null = null;
   setupDismissable = false;
   trade: TradeUI;
-  voice = new VoiceUI({ gameId: () => this.state?.id ?? null });
+  voice = new VoiceUI({ gameId: () => this.state?.id ?? null, prefillOffer: (d) => this.trade.prefill(d.give, d.get, d.to) });
 
   constructor() {
     this.trade = new TradeUI({

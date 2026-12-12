@@ -7,9 +7,12 @@
 import "./voice.css";
 import type { GameState } from "./api";
 
-export interface ChatLine { id: number; n: number; color: string; kind: "bot" | "human"; text: string }
+export interface ChatLine { id: number; n: number; color: string; kind: "bot" | "human" | "system"; text: string }
 export interface VoiceSummary { accent: string; family: string; tone: string; rate: number }
-export type VoiceState = GameState & { chat?: ChatLine[]; voices?: Record<string, VoiceSummary>; voice_quiet?: boolean };
+/** Spec VA5: an offer parsed from your chat line. Nothing is sent: it only pre-fills the trade window. */
+export interface OfferDraft { give: Record<string, number>; get: Record<string, number>; to: string | null; desc: string; text: string }
+export type VoiceState = GameState & { chat?: ChatLine[]; voices?: Record<string, VoiceSummary>; voice_quiet?: boolean;
+  offer_draft?: OfferDraft | null };
 
 /** TTS groundwork: speak a line in a voice, resolving when done. Text-only now; a local TTS engine
  * (Kokoro-82M) implements the same interface later, and the glow follows it unchanged. */
@@ -89,7 +92,11 @@ export class WebSpeechInput implements SpeechInput {
   stop() { this.rec?.stop(); }
 }
 
-export interface VoiceHost { gameId(): string | null }
+export interface VoiceHost {
+  gameId(): string | null;
+  /** VA5: open the trade window pre-filled with a typed offer (never sends it); false if it can't open now. */
+  prefillOffer?(d: OfferDraft): boolean;
+}
 
 export class VoiceUI {
   readonly out: SpeechOutput = new TextSpeechOutput();
@@ -287,8 +294,9 @@ export class VoiceUI {
       li.dataset.color = l.color;
       li.dataset.n = String(l.n);
       li.style.setProperty("--vc", `var(--voice-${l.color.toLowerCase()}, #25e6ff)`);
+      if (l.kind === "system") li.dataset.testid = "chat-hint";
       const who = document.createElement("b");
-      who.textContent = this.name(l.color);
+      who.textContent = l.kind === "system" ? "Trade" : this.name(l.color);
       li.appendChild(who);
       const txt = document.createElement("span");
       txt.textContent = l.text;
@@ -312,12 +320,26 @@ export class VoiceUI {
       const r = await fetch(`/api/games/${gid}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) { this.flash((j as { error?: string }).error || "Could not send"); return; }
-      if ((j as VoiceState).id === this.gid) this.update(j as VoiceState);
+      if ((j as VoiceState).id === this.gid) {
+        this.update(j as VoiceState);
+        const d = (j as VoiceState).offer_draft;
+        if (d) this.draftReady(d);
+      }
     } catch {
       this.flash("Network error");
     } finally {
       this.sending = false;
     }
+  }
+
+  /** VA5: a typed offer: pre-fill the trade window and say so in the log (a local line, never stored or spoken). */
+  private draftReady(d: OfferDraft) {
+    const opened = this.host.prefillOffer?.(d) ?? false;
+    const text = opened ? d.text : `${d.desc}: you can only offer on your turn, after rolling`;
+    const last = this.chat.length ? this.chat[this.chat.length - 1] : null;
+    const hint: ChatLine = { id: (last?.id ?? 0) + 0.5, n: last?.n ?? 0, color: this.human, kind: "system", text };
+    this.chat = [...this.chat, hint].slice(-60);
+    this.render();
   }
 
   private flash(msg: string) {

@@ -23,6 +23,7 @@ from catan_rl.voice.validator import clean_line, validate
 log = logging.getLogger(__name__)
 DEFAULT_MODEL = "mlx-community/Qwen2.5-3B-Instruct-4bit"  # chosen by the VA2 benchmark (docs/voice.md)
 MAX_TOKENS, TEMP, TOP_P = 32, 0.7, 0.95
+OFFER_TOKENS = 64  # VA5: one line of JSON for a typed offer (greedy)
 
 
 def texting(line: str) -> str:
@@ -100,7 +101,7 @@ class ReplyModel:
             return list(self.tok.apply_chat_template(
                 [{"role": "user", "content": msgs[0]["content"] + "\n\n" + msgs[1]["content"]}], add_generation_prompt=True))
 
-    def _generate(self, msgs, seed: int, deadline: float) -> Optional[str]:
+    def _generate(self, msgs, seed: int, deadline: float, temp: float = TEMP, max_tokens: int = MAX_TOKENS) -> Optional[str]:
         from mlx_lm import stream_generate
         from mlx_lm.sample_utils import make_sampler
         ids = self._ids(msgs)
@@ -110,7 +111,7 @@ class ReplyModel:
             ids = ids[len(self.prefix):]
         self.mx.random.seed(seed)
         out = []
-        for r in stream_generate(self.model, self.tok, ids, max_tokens=MAX_TOKENS, sampler=make_sampler(TEMP, TOP_P),
+        for r in stream_generate(self.model, self.tok, ids, max_tokens=max_tokens, sampler=make_sampler(temp, TOP_P),
                                  prompt_cache=cache):
             out.append(r.text)
             if time.monotonic() > deadline:
@@ -148,6 +149,23 @@ class ReplyModel:
             return None
         self._count("ok")
         return Realized(line, "reply_model")
+
+    def offer_json(self, text: str) -> Optional[str]:
+        """Spec VA5: the model's JSON reading of a chat line as a trade offer (greedy), or None when it is not ready,
+        fails or runs out of time. ``trade_parse.check`` decides whether the answer counts; nothing is ever sent."""
+        if not self.ready.is_set():
+            return None
+        from catan_rl.voice.trade_parse import llm_messages
+        t0 = time.monotonic()
+        try:
+            with self.lock:
+                raw = self._generate(llm_messages(text), 0, t0 + self.budget_s, temp=0.0, max_tokens=OFFER_TOKENS)
+        except Exception:  # noqa: BLE001 - a failed reading means rules only, never a broken chat
+            log.exception("offer reading failed; rules only")
+            self._count("offer_error")
+            return None
+        self._count("offer_timeout" if raw is None else "offer")
+        return raw
 
     def _count(self, k: str) -> None:
         with self._stats_lock:

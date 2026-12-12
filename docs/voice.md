@@ -363,6 +363,33 @@ Gates (binary, before the VA5 commit):
   - **Next:** Yash play-tests full and quiet mode (questions below).
 - 2026-12-12 (pm review of VA4): accepted. Points 1-4 PM-accepted: the VP >= 6 rule, the three gate runs, soft cap 28 -> 26, and the pooled bluff check. Point 5 overruled: robber pleas and deflections are heated moments, and Yash's line "you better not put that fucken robber on me" is in the salty plea pool (see Deviations).
   - Dev rerun after that change (thresholds unchanged): the VA4 swearing and amount gates give the same numbers. No served line changed in the 50 gate games, because the new line needs a salty bot pleading with you as the robber mover. 27 of 27 VA4 tests pass.
+- 2026-12-12 (dev): **VA5 implemented: chat to trades.** Gates all PASS after review round 1 (details below; protocol and parser numbers under "VA5 labelled set and gate protocol").
+  - **What it does:**
+    - You type an offer ("red ill give u 2 wheat for an ore"). Rules parse it first; the local reply model (`Qwen2.5-3B`, greedy, strict JSON, checked like a rule parse) is asked only about trade talk the rules miss.
+    - The trade window opens pre-filled (give, get, target), and the chat shows "offer ready: 2 wheat for 1 ore to red, press Offer to send".
+    - Nothing goes out until you press Offer. The bots decide through the unchanged trade flow.
+    - Every bot you asked answers in chat. The answer agrees with its real decision, and the reason it states comes from its own trade logic. It may bluff about the reason, per its VA4 index, never about the decision.
+  - **Parser (held-out, scored once):** clear offers 65 of 65 exact (gate >= 0.95); false offers 0 of 30 (gate <= 0.02); hard cases 16 of 17 (reported only). The post-gate vetoes from review round 1 change none of the 224 labelled messages, so these numbers hold for the shipped parser too.
+  - **0 trades without confirmation:**
+    - API test: a typed offer through `/chat` and any `/parse` call never reach the engine (no `_apply` call, same version, no trade, no bot reply, the stored game unchanged).
+    - Playwright: typing pre-fills the window, and no `/trade` or `/action` request goes out until Offer is pressed; then exactly the draft is sent. An offer you can't afford shows the warning, and both the Offer and the bank buttons stay disabled.
+  - **No-regress:**
+    - Identical moves on 301112-301115 in four modes: typed offers parsed, the same offers sent with the buttons, voice off, and quiet mode.
+    - When the reasons fail, the moves are still identical (a test).
+    - `catan_rl/{trade,env,rl,agents,belief,policy}` are unchanged against `ca82e54`, tracked and new files (a test).
+  - **Truth** (gate run 2: 12 fresh typed-offer games, 301120-301131; 128 offers, 30 of them to one bot, 27 giving two kinds of card):
+    - Bots you asked: 324 answers (74 accepts, 250 rejects), every one said, and every one agrees with the real decision (100%; the gate needs at least 30 of each).
+    - Bots you didn't ask: 60 responses, all silent.
+    - 266 lines state a reason, and 0 are false. 67 of them are recorded bluffs, which change only the reason.
+    - Every claim is checked against ground truth read from the engine at the bot's decision, independently of the session's own reasons (see Deviations, review round 1). That ground truth also reproduces all 324 real decisions.
+  - **Bluffs about reasons:** 67 of 229 statements, rate 0.293 vs a statement-weighted index of 0.302 (gate within 0.10, pooled).
+  - **Leak:**
+    - 24 probes at answers to typed offers, on two L2 tables and a mixed one, every one with a real redeal of every other player's hidden cards (yours too; dev cards and deck order included): the same decision, candidates, reasons and line each time.
+    - A mutant that reads your hand for the reason fails at the first probe.
+  - **Gate run 1 FAILED (disclosed):** on the dev seeds 301100-301111, 8 of the 17 served "that helps u way more than me" lines were false, and the truth test only re-checked the code's own condition. The reviewer found it; fixed in review round 1 (see Deviations). The gate run above is the first on fresh seeds after the fix.
+  - **Tests and review:** full suite 584 passed; Playwright 22 of 22 (the new `va5.spec.ts` included); `reviewer` APPROVE (rounds 2 and 3; round 1 CHANGES REQUESTED, fixed).
+  - **Caveat:** the dev wrote both the labelled set and the parser, so the parser numbers likely flatter it. Your typed offers in the play-test are the real check.
+  - **Next:** Yash tries a few typed offers in his play-test (questions below).
 
 ### VA0 implementation notes
 - `catan_rl/voice/`: `profile.py` (sampler, voice RNG = numpy SeedSequence over integers only), `shared.py` (the only door from the game: public state, public action, shared events), `intents.py` (40 intent types; facts name players "me", "you" and colours; every intent carries the public stats table), `rate.py`, `templates.py`, `validator.py`, `backends.py` (`template` default, `llm`, `off`; `CATAN_VOICE`, `CATAN_VOICE_ADAPTER`, `CATAN_VOICE_BUDGET`), `prompts.py` (pure Python: student and teacher prompts), `director.py` (per-game state).
@@ -576,6 +603,23 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
   - The gate number is the served pipeline: rules first, then the local reply model (`mlx-community/Qwen2.5-3B-Instruct-4bit`, greedy, strict JSON) for messages that look like trade talk but don't parse. The model's output is validated like a rule parse.
   - After that one scoring, a suite test keeps the held-out numbers of the rules-only path as a regression guard. Tests never load a model.
 - **Seeds:** VA5 test-only 301100-301199 (baselines.md). Uses get recorded there as they happen.
+- **Parser frozen (dev, 2026-12-12, before the held-out half is scored):** `catan_rl/voice/trade_parse.py` sha256 `4f65a78078e21f22...`.
+  - Dev, rules only: clear 65 of 65 exact, false offers 0 of 30, hard 15 of 17.
+  - Dev, served (rules plus `Qwen2.5-3B-Instruct-4bit`): the same. One model call ("wheat 4 ore anyone", answered "not an offer"), 0.47 s.
+  - Dev changes during tuning:
+    - "if" no longer vetoes an offer (conditional offers count);
+    - "with" joins two sides like "for";
+    - a bare "X pls" asks for X when the other part says what you give;
+    - only lines with an exchange word (for, give, trade, have, got, pay, ...) may go to the model. "need" or "want" alone is one-sided: on dev the model was asked about "i need ore and brick so bad rn" and its resources were grounded, so only its own "no" kept it from being a false offer.
+- **Held-out gate (scored once, 2026-12-12, on the frozen parser; `runs/VA5/parser_heldout.json`): PASS.**
+  - Served pipeline (the gate): clear offers 65 of 65 exact (1.000, gate >= 0.95); false offers 0 of 30 (0.000, gate <= 0.02); hard cases 16 of 17 (reported only).
+  - Rules only: clear 65 of 65, false offers 0 of 30, hard 15 of 17. A suite test keeps these numbers as a regression guard.
+  - Two model calls, p50 1.02 s:
+    - "i got extra wheat if anyone needs it, need ore tho" became 1 wheat for 1 ore to everyone, matching its label;
+    - "some wheat for ore" got "not an offer", matching its label (count unclear).
+  - The one hard miss: "ill do 2 for 1, wheat for ore" parses as 1 wheat for 1 ore; the label is 2 wheat for 1 ore.
+  - Caveat: the dev wrote both the set and the parser, so shared phrasing likely flatters these numbers. Yash's typed offers in the play-test are the real check.
+- **Post-gate parser change (review round 1):** vetoes for refusals, take-backs and unreadable counts, plus apostrophes dropped inside words (details in Deviations, VA5). Identical results on all 224 labelled messages, so the numbers above describe the shipped parser too.
 
 ## Deviations
 - Talk rate priority (spec: "robbed" is always eligible): only robberies between the speaker and you are priority (you robbed the speaker, or the speaker robbed you). Bot-to-bot robberies are optional (0.35 x chattiness). With every robbed bot as priority, L2 games averaged 40 lines, 14 of them bot-to-bot robbery reactions, above the 15-35 target. Accepted answers to your offers are priority, rejections optional. Longest road / largest army: priority for the bot that takes or loses it and for every bot when you take it; optional for bystanders otherwise (including when you lose it to a bot); no line when you lose it and nobody takes it. Greetings (version 0) do not start a cooldown.
@@ -710,6 +754,85 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
   - **Seeds:** the quiet-mode API and Playwright tests use 301098-301099 and the review-round unit tests 301096-301097, all inside the tuning range; no tuning data comes from them.
   - **`VP_CITED` came from gate-seed lines (PM-accepted 2026-12-12).** I noticed "red is at 2" while reading sample lines of the first gate run (301000-301049) for the report. It is a content fix (a threat line citing a low VP reads wrong), not a tune toward any gate number, and every gate number recorded since comes from runs on code that includes it. The PM should accept or reject that the final gate numbers come from seeds that informed this one template condition.
 
+- **VA5 (dev, 2026-12-12):**
+  - **Who answers:**
+    - Every bot you asked answers an offer you typed: 3 lines for an offer to everyone, 1 for an offer to one bot. Bots you didn't ask stay silent.
+    - These answers are must-say. They are said in quiet mode, at 8+ VP, past the soft cap and with no room left, ahead of anything else the bot could say then.
+    - They are prompted lines (you started them), so they never count toward the soft cap.
+    - Answers to offers made with the buttons keep their VA2 chances (0.15 accept, 0.05 reject), and only bots you asked answer.
+  - **"Typed" means sent as typed, on the same turn:**
+    - An offer counts as typed only when the window sends exactly the draft (give, get, target) on the turn you typed it. After you edit it, or on a later turn, it is a button offer.
+    - A typed offer gets no chat reply; the bots answer the offer itself once you send it.
+    - When the window can't open (not your turn, before you roll, or an offer already out), the chat says "<the offer>: you can only offer on your turn, after rolling", and the page keeps nothing.
+  - **Target and affordability:**
+    - Main's builder always offered to everyone. A draft that names a bot now goes to that bot (`to` in the `/trade` body, shown as "Offer to Red"). Edits keep the target; closing the window clears it.
+    - An offer you can't afford is shown as typed, with the builder's warning. The Offer and bank buttons are both disabled, and the chat line says "offer ready: ..., but you don't have those cards".
+  - **Reasons, from the answering bot's own view only** (`GameSession._answer_why`: its own hand, its own signals, its own value head, your public view). Each reason is the claim its lines make:
+    - Accept: `need` if a card it gets is one of its own needs (the line names a needed card); otherwise `good`, which states no reason ("deal").
+    - L2 reject, the first that holds:
+      - `cant`: it holds fewer of a card you asked for than you asked;
+      - `leader`: the near-win rule (you are at 8+ visible VP and the trade could complete a build for you);
+      - `no_need`: no card it gets has any marginal value to it;
+      - `ripoff`: its own value change is negative;
+      - `helps_you`: it gains, but you gain more by its estimate;
+      - `not_worth`: it gains, at least as much as you, but not by enough to trade (within the trader's margin).
+    - Rule bots (value_function, weighted_random): `good`, `cant`, `leader`, `ripoff` (trade value below 0) or `not_worth` (trade value 0).
+    - Cards it names: for `need`, a needed card (the one it values most); for `no_need`, the card it values least; for `cant`, a card you asked for that it holds too few of. Every `cant` line is true whether it holds none or just too few.
+    - "Not helping the leader", "ur winning" and "not trading with the leader" only when you strictly lead in visible VP. Otherwise a `leader` refusal says you are too close to winning.
+  - **Reason bluffs:**
+    - Reasons have their own schedule (`bluffable: "reason"`), separate from VA4's threats and odds, with the same floor rule and their own phase from the voice RNG.
+    - A reject may claim another reason. L2: `no_need`, `ripoff`, `not_worth`, `helps_you`, `cant`, or `leader` (only when you are at 8+ visible VP and its own top threat, so the public part stays true). Rule bots: `ripoff`, `not_worth` or `cant`.
+    - Which one it claims is a draw from the bot's own voice stream (one per statement), never from another bot's.
+    - An accept whose truth is `good` may claim `need`. A true `need` has no alternative, so it is not a bluffable statement.
+    - The schedule moves only on lines that state a reason; "deal" states none.
+  - **Repeats:**
+    - For answers to typed offers the no-repeat memory is sentence-level only: a template may come back with other cards ("not enough ore", later "not enough brick"), but an exact sentence never repeats in a game.
+    - When every line for its reason has been said this game, the bot gives a plain yes or no. That states no reason, so it takes no step of the bluff schedule.
+    - Pools: 9 plain accepts, 9 plain refusals, 3-5 lines per reason.
+    - In the 12 gate games (27 typed answers a game on average) no answer went unsaid. A test allows silence only after 25 typed answers in a game (every line used up).
+  - **The opt-in LLM voice** (`CATAN_VOICE=llm`) serves every answer to your offers (typed or not, with or without a reason) from templates, so the line always matches the real decision on every backend. The VA1/VA3 students never learned reasons.
+  - **Reasons are talk only:** if computing them fails, the bot still moves and answers plainly (a logged error, never a stuck game).
+  - **Parser:**
+    - The model is asked only about lines with two different resources, an exchange word and nothing ruling an offer out (past trades, the bank, "never", ...).
+    - Its JSON counts only if it names resources that are in the line, counts above 1 that the line says, and the same target the rules read.
+    - A target that is you, or not in the game, means "not an offer". A vague count ("some wheat for ore") is not an offer unless the model gives a grounded one.
+    - **Post-gate change (review rounds 1-2, after the one held-out scoring; for the PM to accept or reject):**
+      - Refusals and take-backs are never offers: "not", "cant", "wouldnt", "stop", "jk", "nvm" and similar words.
+        - Like the frozen vetoes ("dont", "never", "bank", ...), these apply to the whole message.
+        - So a real offer that also says "not picky" or "cant build without it" is not an offer either. You get a chat reply instead of a draft.
+        - That is the safe direction (fewer drafts, never a false one), but it will happen in play.
+      - A count of a resource that the parser can't read exactly makes the line not an offer: "12 wheat", "five of my ore", "ore x5", 0, "dozen".
+        - A number about anything else stays fine: "ill give a sheep for a brick, im on 11 cards" is still an offer.
+      - Apostrophes are dropped inside words, so "don't" and "can't" match the existing "dont" and "wont" vetoes. Before this, "i don't want wheat for ore" parsed as the reverse offer.
+      - These vetoes only turn offers into non-offers. Checked against the frozen copy: on all 224 labelled messages, dev and held-out, the rule parses and the model eligibility are identical. The recorded gate numbers therefore describe the shipped parser too.
+      - They came from the reviewer's probes, not from the labelled set. Shipped sha256 `90f6dc7ccc67a907...`, frozen `4f65a78078e21f22...` (kept in the session files).
+  - **Review round 1 (reviewer CHANGES REQUESTED, then fixed before any further gate run):**
+    - **Blocking:** "that helps u way more than me" was chosen for any L2 refusal where the bot gains. But `respond()` refuses whenever its gain minus yours is within the margin, so the bot could gain more than you and still say it. On the dev seeds 301100-301111, 8 of the 17 served lines were false, so gate run 1 FAILED on stated reasons. The truth test missed it because it re-checked the code's own branch condition.
+    - **Fix:**
+      - `helps_you` now needs your gain to be larger. A new `not_worth` reason covers the rest ("not worth it for me", "u gotta give me more than that"), and rip-off lines need a real loss.
+      - The truth test now checks every claim against ground truth read from the engine at the bot's decision (a test-side hook): its hand, whether it can pay, the near-win rule, everyone's visible VP, its own needs and marginal values, and the value head for each side, or the trade value for rule bots.
+      - That ground truth also reproduces every real decision. Three mutants are caught: the old helps-you rule, always claiming `cant`, and a reason that reads your hand (the leak probes).
+      - Gate run 2 used fresh seeds 301120-301131.
+    - **Also fixed:**
+      - The bank button no longer trades a draft you can't afford. Before, it made the first bank trade of a draft like "4 wheat for 2 ore" while you held 2 wheat at a 2:1 port.
+      - The LLM voice now routes every answer to templates.
+      - A draft expires with its turn.
+      - "The leader" lines appear only when you lead.
+      - Reason bluffs draw which reason to claim.
+      - Failed reasons give plain answers.
+      - New tests for typed games across hash seeds, for reasons and bluff records never reaching the browser, and for each of the fixes above.
+    - **Round 2: APPROVE.** Three non-blocking notes, all addressed:
+      - The leak probes include a mixed table again (301122), covering the rule-bot reasons.
+      - The count veto now applies only to a count of a resource, and the whole-message scope of the negation vetoes is stated above.
+      - A unit test covers the "leader" lines and bluff alternatives. A true near-win refusal never came up in the gate games (0 of 324), so that path is unit-tested only.
+    - **Round 3: APPROVE**, with one narrow note, fixed: the count veto now reads past the same words as the count reader ("that", "mine", "any"), so "ill give u 10 of that wheat for an ore" is not an offer (it pre-filled 1 wheat before). Still identical on all 224 labelled messages.
+  - **Seeds:**
+    - `TEST_SEEDS` adds 301100-301199, so the API and Playwright tests can start VA5 games.
+    - 301100-301111 were the dev harness and gate run 1 (FAIL). They showed the answer pools running dry under heavy typing, which led to the sentence-level memory and the plain fallback. The reviewer's blocking finding was also measured on them.
+    - Gate run 2 used fresh seeds 301120-301131, never run before the fixes.
+    - No threshold moved. The spec's gates (100% agreement, bluff fit within 0.10) are not tuned rates.
+  - **Test design:** the truth simulation's scripted human types an offer on 60% of its turns: one a turn, from cards it holds, a quarter of them to one bot, a fifth giving two kinds of card. That is heavier than real play on purpose, to stress the answer pools. The bot lines per game there (34-58, mean 46.5) are not a VA4 amount measure.
+
 ## Questions for Yash
 - Answered 2026-12-10 (see "Yash's play-test and answers"): the VA1 next step (VA2 + VA3 instead of the retry), talk rate (less: 15-25 lines), labels (hidden). Still open below: the chat panel position, robbery reactions between bots (VA2's exchanges cover them), validator strictness and the policy calls.
 - VA1 next step (G1 FAIL at 0.920, everything else PASS). (a) The pre-registered retry: a Qwen2.5-1.5B-Instruct student on the same data, judged on fresh 522250-522499 (about 2-3 h of compute). PM expectation: G1 improves but G5 likely fails (about 3x the parameters puts p95 near 1.3-1.6 s), which triggers the pre-registered 4-bit step and a second range 522500-522749. (b) A new spec for a serving policy: the data trim at serving time, then the validator, then one resample before the template fallback, gated on served lines on a fresh range (no training, about 30 min). (c) Keep templates as they are and move to local TTS (Kokoro), the end goal. PM recommendation: play one game with the opt-in LLM voice (command under "VA1 results") and read 50 lines from `runs/VA1/overnight/eval/student_lines.jsonl`; if you like them, (b); if not, (c).
@@ -734,3 +857,9 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
   - "yo target red" keeps its "yo" for every accent (your line), though "yo" is otherwise the New York word. OK, or New York bots only?
   - Your VA0 example line "You better not put that fucken robber on me" was blocked by VA4's first rule (strong words only in heated moments). **Answered by the PM 2026-12-12:** robber pleas and deflections count as heated moments, so your line is back, in the salty plea pool.
   - In quiet mode a bot still answers your trade offers, but says nothing when a trade with you completes ("pleasure doing business"); in full mode that line is silent too (a routine trade). Want it back in either mode?
+- VA5 (dev, 2026-12-12), for trying typed offers:
+  - An offer to everyone gets an answer from all 3 bots, every time. Too much? The alternative: the bots that accept answer, plus at most one refusal.
+  - Typing an offer when it isn't your turn, or before you roll: the trade window can't open, so the chat just says so. Should the offer wait and open by itself once you have rolled?
+  - Refusals give a reason from the bot's own trade logic ("not enough brick for that", "thats a rip off", "not worth it for me", "that helps u more than me", "ur too close to winning, no"). Accepts are mostly a plain "deal", or "deal, i need ore" when it really needs it. About 3 in 10 stated reasons are bluffs; the decision never is. Fun, or confusing?
+  - The one held-out message the parser gets wrong: "ill do 2 for 1, wheat for ore" pre-fills 1 wheat for 1 ore (you would see it before sending). Worth a "2 for 1" rule?
+  - A message with "not", "cant", "jk" or similar anywhere in it is never read as an offer, so "wheat for ore, not picky" gets a normal chat reply instead of a pre-filled window (the safe direction: a refusal like "not giving u my wheat for ore" never opens one). Fine, or does it get in the way when you play?

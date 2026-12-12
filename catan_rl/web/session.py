@@ -25,6 +25,7 @@ roll, a robber move or a trade they are frozen for the old state. Replays comput
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -44,8 +45,11 @@ from catan_rl.voice.backends import get_backend
 from catan_rl.voice.director import VoiceDirector
 from catan_rl.voice.reply import get_replier
 from catan_rl.voice.shared import StaticBoard, public_action, public_state, shared_events
+from catan_rl.voice import trade_parse
 from catan_rl.voice.signals import SignalSource
 from catan_rl.web.board import RES_NAME, describe_action, static_board
+
+log = logging.getLogger(__name__)
 
 _ckpt = Path(os.environ.get("CATAN_WEB_CHECKPOINT", "checkpoints/ppo_FINAL.pt"))
 DEFAULT_CHECKPOINT = str(_ckpt if _ckpt.is_absolute() else Path(__file__).resolve().parents[2] / _ckpt)
@@ -56,7 +60,7 @@ OPPONENTS = {  # UI name -> agent factory key in catan_rl.eval.agents
     "weighted_random": "weighted_random",
 }
 TEST_SEEDS = (range(300600, 300700), range(300800, 300900), range(300900, 301000),
-              range(301000, 301100))  # test-only (baselines.md: U0, VA0, VA2, VA4)
+              range(301000, 301100), range(301100, 301200))  # test-only (baselines.md: U0, VA0, VA2, VA4, VA5)
 PRE_SIGNALS = (ActionType.ROLL, ActionType.MOVE_ROBBER, ActionType.CONFIRM_TRADE)  # VA4 lines that read the old state
 CHAT_MAX_CHARS = 200
 CHAT_MIN_INTERVAL_S = 1.0
@@ -114,7 +118,8 @@ def is_test_seed(seed) -> bool:
 
 class GameSession:
     def __init__(self, gid: str, seed: int, human_seat: int, opponents: List[str], actions=None,
-                 voice_state: Optional[Dict[str, Any]] = None, voice_backend=None, replier="default", quiet: bool = False):
+                 voice_state: Optional[Dict[str, Any]] = None, voice_backend=None, replier="default", quiet: bool = False,
+                 typed_offers: Optional[List[int]] = None, parse_offers: bool = True):
         if not 0 <= human_seat <= 3:
             raise ValueError("human_seat must be 0..3")
         if len(opponents) != 3 or any(o not in OPPONENTS for o in opponents):
@@ -130,6 +135,12 @@ class GameSession:
         self._agents: Dict[str, Any] = {}
         self._traders: Dict[str, Any] = {}
         self.trade: Optional[Dict[str, Any]] = None  # the open offer (public)
+        # VA5: offers typed in the chat. ``parse_offers`` False: chat is never parsed (the no-regress baseline).
+        self.parse_offers = bool(parse_offers)
+        self.typed_offers = set(int(k) for k in (typed_offers or []))  # action indices of offers sent from a typed draft
+        self._draft: Optional[Dict[str, Any]] = None  # the last typed offer, until sent or replaced (never executed)
+        self.offer_draft: Optional[Dict[str, Any]] = None  # the draft made by the latest chat line (for the endpoint)
+        self._why: Dict[str, Dict[str, Any]] = {}  # VA5: the answering bot's own reasons for this action (talk only)
         self._window: Dict[Tuple[int, str], Dict[str, Any]] = {}  # (turn, AI color) -> offers made, tried, closed
         self.env = CatanEnv(auto_forced=False, record_events=False)
         self.env.on_event = self._on_event
@@ -162,12 +173,13 @@ class GameSession:
     # ------------------------------------------------------------ persistence
     def to_dict(self) -> Dict[str, Any]:
         return {"id": self.gid, "seed": self.seed, "human_seat": self.human_seat,
-                "opponents": self.opponents, "actions": self.actions, "voice": self.voice.to_dict()}
+                "opponents": self.opponents, "actions": self.actions, "voice": self.voice.to_dict(),
+                "typed_offers": sorted(self.typed_offers)}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any], voice_backend=None) -> "GameSession":
         return cls(d["id"], int(d["seed"]), int(d["human_seat"]), list(d["opponents"]), list(d["actions"]),
-                   voice_state=d.get("voice", {}), voice_backend=voice_backend)
+                   voice_state=d.get("voice", {}), voice_backend=voice_backend, typed_offers=d.get("typed_offers"))
 
     # ------------------------------------------------------------ engine
     @property
@@ -254,6 +266,7 @@ class GameSession:
             w["offers"] += 1
             w["tried"].append((give, get))
             self.trade = {"offerer": actor, "give": give, "get": get, "to": entry[3] if len(entry) > 3 else None,
+                          "typed": len(self.actions) - 1 in self.typed_offers,
                           "responses": {c: "pending" for c in self._order if c != actor}}
         elif t in (ActionType.ACCEPT_TRADE, ActionType.REJECT_TRADE):
             if self.trade and actor != self.trade["offerer"]:
@@ -271,10 +284,11 @@ class GameSession:
         post = public_state(self.env.game.state, Color(self.human))
         w = self.env.winner
         live = not self._replaying
+        why, self._why = self._why, {}
         self.voice.observe(len(self.actions), self._vpub, post, public_action(rec, self.trade),
                            shared_events(self._pending, self.human), None if w is None else w.value, live=live,
                            sig=self._sig.get if live and self._sig is not None else None,
-                           pre_sig=pre.get if live and pre is not None else None)
+                           pre_sig=pre.get if live and pre is not None else None, why=why.get if live else None)
         self._vpub = post
 
     # ------------------------------------------------------------ chat (output only: never read by a bot)
@@ -290,7 +304,37 @@ class GameSession:
         if now - self._last_chat_t < CHAT_MIN_INTERVAL_S:
             raise ChatRateLimited("at most one message per second")
         self._last_chat_t = now
-        return self.voice.human(self.version, text, self._vpub)
+        self.offer_draft = None
+        offer = self.parse_offer(text) if self.parse_offers else None
+        if offer is None:
+            return self.voice.human(self.version, text, self._vpub)
+        # VA5: an offer is only a draft: it pre-fills the trade window, and the bots answer once you send it
+        self._draft = {"give": _vec(offer["give"]), "get": _vec(offer["get"]), "to": offer["to"],
+                       "turn": int(self.env.game.state.num_turns)}  # a draft belongs to the turn it was typed in
+        self.offer_draft = offer
+        return self.voice.human(self.version, text, self._vpub, reply=False)
+
+    def parse_offer(self, text: str) -> Optional[Dict[str, Any]]:
+        """Spec VA5: the offer a chat line makes, from your side ({give, get, to (a bot colour or None), desc, text}),
+        or None. Rules first, then the local reply model (when it is loaded) for trade talk the rules miss. A target
+        that is not one of the bots (yourself) means it is not an offer. Never changes the game."""
+        offer = trade_parse.parse(text, llm=self._offer_llm())
+        if offer is None:
+            return None
+        to = offer["to"].upper() if offer["to"] else None
+        if to is not None and (to == self.human or to not in self._order):
+            return None
+        name = lambda c: c.lower() if c else "everyone"
+        out = {"give": offer["give"], "get": offer["get"], "to": to}
+        out["desc"] = trade_parse.describe(out, name)
+        hand = TR.own_hand(self.env.game.state, Color(self.human))
+        short = any(n > hand[RES5.index(r)] for r, n in offer["give"].items())
+        out["text"] = f"offer ready: {out['desc']}, " + ("but you don't have those cards" if short else "press Offer to send")
+        return out
+
+    def _offer_llm(self):
+        r = self.voice.replier
+        return getattr(r, "offer_json", None) if r is not None else None
 
     def nudge_human(self, version, level) -> Optional[Dict[str, Any]]:
         """An idle nudge (Spec VA2), only on the human's own turn while they are to move at this exact version (not
@@ -325,6 +369,9 @@ class GameSession:
             raise ValueError("you don't have those cards")
         if to is not None and (to not in self._order or to == self.human):
             raise ValueError("unknown player")
+        d, self._draft = self._draft, None
+        if d is not None and (d["give"], d["get"], d["to"], d["turn"]) == (g, r, to, int(self.env.game.state.num_turns)):
+            self.typed_offers.add(len(self.actions))  # VA5: sent from a typed draft (the answers are must-say)
         self._apply(["offer", list(g), list(r), to])
 
     def respond_human(self, accept: bool) -> None:
@@ -363,9 +410,15 @@ class GameSession:
         c = self._current()
         if st.current_prompt == ActionPrompt.DECIDE_TRADE:
             tr = self.trade
-            yes = (c not in (tr["offerer"], self.human) and tr["to"] in (None, c)
-                   and any(a.action_type == ActionType.ACCEPT_TRADE for a in g.playable_actions)
-                   and self._trader(c).respond(self.env, Color(tr["offerer"]), tr["give"], tr["get"]))
+            asked = c not in (tr["offerer"], self.human) and tr["to"] in (None, c)
+            can = any(a.action_type == ActionType.ACCEPT_TRADE for a in g.playable_actions)
+            yes = asked and can and self._trader(c).respond(self.env, Color(tr["offerer"]), tr["give"], tr["get"])
+            if asked and tr["offerer"] == self.human and self._talks():
+                try:
+                    self._why = {c: self._answer_why(c, tr, yes, can)}
+                except Exception:  # noqa: BLE001 - talk only: a failed reason means a plain answer, never a stuck bot
+                    log.exception("reasons for %s's answer failed; plain answer", c)
+                    self._why = {}
             self._apply(["accept" if yes else "reject"])
             return True
         if st.current_prompt == ActionPrompt.DECIDE_ACCEPTEES:
@@ -382,6 +435,52 @@ class GameSession:
                     self._apply(["offer", list(props[0][0]), list(props[0][1]), None])
                     return True
         return False
+
+    def _answer_why(self, c: str, tr: Dict[str, Any], yes: bool, can: bool) -> Dict[str, Any]:
+        """Spec VA5: why bot ``c`` answers your offer the way it does, from its own trade logic only (its own hand,
+        its own signals and value head, your public view). Talk only: the decision ``yes`` is already made and never
+        changes. ``reason``, each the claim its lines make:
+        accept: ``need`` (a card it gets is one of its own needs) or ``good`` (it says no reason);
+        reject: ``cant`` (it holds fewer of a card you asked for than you asked), ``leader`` (the near-win rule: you
+        are at 8+ visible VP and the trade could complete a build for you), ``no_need`` (L2: no card it gets has
+        any marginal value to it), ``ripoff`` (it would lose value: its value head for L2, its trade value for rule
+        bots), ``helps_you`` (L2: it gains, but you gain more by its estimate) or ``not_worth`` (it gains too
+        little to be worth it). ``want``: the card it gets that it values most (a needed one for ``need``);
+        ``spare``: the one it values least; ``lack``: a card you asked for that it holds too few of (else the first
+        you asked for)."""
+        st, g = self.env.game.state, self.env.game
+        me, you = Color(c), Color(tr["offerer"])
+        hand = TR.own_hand(st, me)
+        gets = [RES5[i] for i, n in enumerate(tr["give"]) if n]
+        asks = [RES5[i] for i, n in enumerate(tr["get"]) if n]
+        lack = next((r for r in asks if hand[RES5.index(r)] < tr["get"][RES5.index(r)]), asks[0])
+        near = TR.near_win_refusal(st, you, tr["give"], tr["get"])
+        out: Dict[str, Any] = {"src": self.seat_kind[c], "lack": lack, "want": gets[0], "spare": gets[0], "top": None}
+        if self.seat_kind[c] != "L2":
+            tv = float(TR.trade_value(st, me, give=tr["get"], get=tr["give"]))
+            out["reason"] = ("good" if yes else "cant" if not can else "leader" if near
+                             else "ripoff" if tv < 0 else "not_worth")
+            out["value"] = round(tv, 6)
+            return out
+        sg = self._sig.get(c) if self._sig is not None else self._signal_source().get(c)
+        marg = {r: sg.marginal[RES5.index(r)] for r in gets}
+        needed = [r for r in gets if r in sg.needs]
+        out.update(want=max(needed or gets, key=lambda r: (marg[r], -RES5.index(r))),
+                   spare=min(gets, key=lambda r: (marg[r], RES5.index(r))), top=sg.top)
+        d_self, d_part = self._trader(c).valuer.parts(g, me, [(tuple(tr["get"]), tuple(tr["give"]))], [you])
+        ds, dp = float(d_self[0, 0]), float(d_part[0, 0])
+        if yes:
+            out["reason"] = "need" if needed else "good"
+        elif not can:
+            out["reason"] = "cant"
+        elif near:
+            out["reason"] = "leader"
+        elif all(marg[r] <= 0 for r in gets):
+            out["reason"] = "no_need"
+        else:
+            out["reason"] = "ripoff" if ds < 0 else "helps_you" if dp > ds else "not_worth"
+        out.update(d_self=round(ds, 6), d_part=round(dp, 6))
+        return out
 
     def step_ai(self) -> None:
         if self.awaiting() != "ai":

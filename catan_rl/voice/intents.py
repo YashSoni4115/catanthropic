@@ -316,13 +316,28 @@ class IntentExtractor:
         for r in res:
             self.waited[c][RES5.index(r)] = 0
 
+    def _answer_meta(self, f: Dict[str, Any], w: Dict[str, Any], you_vp: int) -> Dict[str, Any]:
+        """VA5: the answering bot's own reason for its real decision (``w`` from the session: its own hand, signals
+        and value head), and the reasons it may claim instead when it bluffs about why (never about the decision
+        itself). Saying you are too close to winning needs you at 8+ visible VP (public) and as its own top threat."""
+        f.update(reason=w["reason"], want_res=w["want"], spare_res=w["spare"], lack_res=w["lack"])
+        r = w["reason"]
+        if f["answer"] == "yes":
+            alts = ["need"] if r == "good" else []  # "deal, i need ore" when it does not
+        else:
+            pool = (["no_need", "ripoff", "not_worth", "helps_you", "leader", "cant"] if w.get("src") == "L2"
+                    else ["ripoff", "not_worth", "cant"])
+            close = you_vp >= NEAR_WIN and w.get("top") == self.listener  # your visible VP (public)
+            alts = [x for x in pool if x != r and (x != "leader" or close)]
+        return {"bluff_kind": "reason", "field": "reason", "truth": r, "alts": alts, "why": dict(w)}
+
     def _remember(self, n_kind: str, **kw) -> None:
         self.recent.append({"kind": n_kind, **kw})
         del self.recent[:-RECENT_KEEP]
 
     # ------------------------------------------------------------------ main step
     def step(self, pre: Dict[str, Any], post: Dict[str, Any], act: Dict[str, Any], events: List[Dict[str, Any]],
-             winner: Optional[str], sig=None, pre_sig=None) -> List[Intent]:
+             winner: Optional[str], sig=None, pre_sig=None, why=None) -> List[Intent]:
         """``sig`` / ``pre_sig``: colour -> the bot's own signals after / before this action (VA4; None while replaying
         or without signals: then no VA4 intent is made, and every tracker is still updated)."""
         out: List[Intent] = []
@@ -484,8 +499,11 @@ class IntentExtractor:
 
         elif t in ("ACCEPT_TRADE", "REJECT_TRADE") and act.get("offerer") == L and actor != L:
             yes = t == "ACCEPT_TRADE"
-            f = {"subject": "me", "answer": "yes" if yes else "no", "you_give": act["give"], "you_get": act["get"]}
-            out.append(self._mk("answer_yours", actor, "you", f, post, priority=yes))
+            f = {"subject": "me", "answer": "yes" if yes else "no", "you_give": act["give"], "you_get": act["get"],
+                 "typed": bool(act.get("typed")), "to_me": act.get("to") in (None, actor)}
+            w = why(actor) if why else None
+            out.append(self._mk("answer_yours", actor, "you", f, post, priority=yes,
+                                meta=self._answer_meta(f, w, self._vp(post, L)) if w and f["to_me"] else None))
 
         elif t == "CONFIRM_TRADE" and "offerer" in act:
             o, p = act["offerer"], act["partner"]

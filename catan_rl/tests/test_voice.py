@@ -152,6 +152,7 @@ def synthetic_intents():
            mk("offer_mine", {"subject": "me", "give": {"wood": 1}, "get": {"sheep": 1}, "to": "Red"}, "Red"),
            mk("answer_yours", {"subject": "me", "answer": "yes", "you_give": {"ore": 1}, "you_get": {"wheat": 1}}, "you"),
            mk("answer_yours", {"subject": "me", "answer": "no", "you_give": {"sheep": 1}, "you_get": {"ore": 2}}, "you"),
+           *va5_answers(),
            mk("trade_done", {"subject": "me", "partner": "you", "i_gave": {"wheat": 1}, "i_got": {"ore": 1}}, "you"),
            mk("discard_mine", {"subject": "me", "count": 4}), mk("discard_yours", {"subject": "you", "count": 5}, "you"),
            mk("vp_threat", {"subject": "you", "player": "you", "vp": 8,
@@ -163,6 +164,25 @@ def synthetic_intents():
     it += va2_intents(tile)
     it += va4_intents(tile)
     return it
+
+
+def va5_answers():
+    """Spec VA5: answers to an offer you typed, one per reason (the facts the extractor adds from the bot's own view)."""
+    out = []
+    tied = tbl(you={"vp": 8, "cards": 7, "dev": 2, "knights": 2, "road": 6})  # Red is on 8 too
+    lead = tbl(you={"vp": 9, "cards": 7, "dev": 2, "knights": 2, "road": 6})
+    for answer, reason, give, get, t in (
+            ("yes", "good", {"wheat": 2}, {"ore": 1}, tbl()), ("yes", "need", {"brick": 1}, {"sheep": 1}, tbl()),
+            ("no", "no_need", {"sheep": 1}, {"ore": 1}, tbl()), ("no", "ripoff", {"wood": 1}, {"ore": 2}, tbl()),
+            ("no", "not_worth", {"wheat": 1}, {"wood": 1}, tbl()),
+            ("no", "helps_you", {"wheat": 1, "sheep": 1}, {"brick": 1}, tbl()),
+            ("no", "leader", {"ore": 1}, {"wood": 1}, tied), ("no", "leader", {"ore": 1}, {"wood": 1}, lead),
+            ("no", "cant", {"sheep": 2}, {"wheat": 2}, tbl())):
+        res = list(give)
+        out.append(mk("answer_yours", {"subject": "me", "answer": answer, "you_give": give, "you_get": get, "typed": True,
+                                       "to_me": True, "reason": reason, "want_res": res[0], "spare_res": res[-1],
+                                       "lack_res": list(get)[0], "table": t}, "you"))
+    return out
 
 
 def va4_intents(tile):

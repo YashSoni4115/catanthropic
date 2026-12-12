@@ -116,7 +116,7 @@ def public_action(rec, trade: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     elif t in (ActionType.OFFER_TRADE, ActionType.ACCEPT_TRADE, ActionType.REJECT_TRADE, ActionType.CONFIRM_TRADE):
         if trade:
             out.update(offerer=trade["offerer"], give=_vec_res(trade["give"]), get=_vec_res(trade["get"]),
-                       to=trade["to"])
+                       to=trade["to"], typed=bool(trade.get("typed")))  # VA5: typed in the chat (you said it)
         if t == ActionType.CONFIRM_TRADE:
             out["partner"] = a.value[10].value
     return out

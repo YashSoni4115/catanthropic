@@ -24,6 +24,10 @@ body.voice-chat-hidden { --voice-chat-h: 38px; }
 .voice-log li { padding: 3px 0 3px 8px; border-left: 2px solid var(--vc, var(--cyan)); margin-bottom: 3px; overflow-wrap: anywhere; }
 .voice-log li b { color: var(--vc, var(--cyan)); font-weight: 600; margin-right: 6px; }
 .voice-log li[data-kind="human"] { border-left-style: dashed; }
+/* VA5: the local "offer ready" line and the trade window's notes for a typed offer */
+.voice-log li[data-kind="system"] { border-left-style: dotted; color: var(--muted); font-style: italic; }
+.tw-note { font-size: 12px; color: var(--muted); padding: 4px 10px 0; }
+.tw-note.warn { color: #ffb4c0; }
 #voice-chat form { display: flex; gap: 6px; padding: 6px 10px 10px; }
 #voice-chat input { flex: 1; min-width: 0; font: inherit; font-size: 13px; color: var(--text); background: #08121f;
   border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }

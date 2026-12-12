@@ -156,7 +156,8 @@ class LLMBackend:
 
     def realize(self, intent, profile: VoiceProfile, seed_ints: Tuple[int, ...], accept: Accept = None,
                 chat: Optional[List[Dict]] = None) -> Optional[Realized]:
-        if self.prompt == "v3" and intent.type in V3_TEMPLATE_TYPES:
+        if (self.prompt == "v3" and intent.type in V3_TEMPLATE_TYPES) or intent.type == "answer_yours":
+            # VA5: answers to your offers are templates, so the line always matches the real decision and reason
             return self.template.realize(intent, profile, seed_ints, accept)
         try:
             gen = self._generator()

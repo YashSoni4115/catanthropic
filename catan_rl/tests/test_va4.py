@@ -44,7 +44,7 @@ def tracer(s: GameSession) -> None:
     d = s.voice
     observe, realize = d.observe, d._realize
 
-    def obs(n, pre, post, act, events, winner, live, sig=None, pre_sig=None):
+    def obs(n, pre, post, act, events, winner, live, sig=None, pre_sig=None, why=None):
         tr["vp"][n] = {c: int(p["victory_points"]) for c, p in post["players"].items()}
         tr["act"][n] = act
         tr["prod"][n] = {e["player"]: e["cards"] for e in events if e["kind"] == "production"}
@@ -52,7 +52,7 @@ def tracer(s: GameSession) -> None:
         cur = post["current_player"]
         tr["turn"][n] = (cur, bool(post["players"][cur].get("has_rolled")))
         k = len(d.chat)
-        out = observe(n, pre, post, act, events, winner, live, sig=sig, pre_sig=pre_sig)
+        out = observe(n, pre, post, act, events, winner, live, sig=sig, pre_sig=pre_sig, why=why)
         if len(d.chat) > k and sig is not None:  # still this action's state: the next one has not been applied
             tr["sig"][n] = {c: sig(c).to_dict() for c in d.bots}
             if pre_sig is not None:

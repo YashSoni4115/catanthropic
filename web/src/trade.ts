@@ -1,6 +1,8 @@
 // Player-to-player trading UI (Spec T1). Colonist-style trade window in the bottom dashboard: click your
 // cards to offer them and bank cards to ask for them, then trade with the bank or offer to everyone.
 // Your offer's answers + confirm, and incoming offers with Accept / Decline (auto-decline after RESPOND_MS).
+// Spec VA5: an offer typed in the chat opens the window pre-filled (``prefill``) with its target; it is sent only by
+// the normal Offer button, and one you can't afford stays as typed with a warning (never sent).
 import "./trade.css";
 import type { GameState } from "./api";
 import { PLAYER_COLORS } from "./scene";
@@ -30,6 +32,8 @@ export class TradeUI {
   building = false; // the trade window is open
   give: Record<string, number> = {};
   get: Record<string, number> = {};
+  to: string | null = null; // VA5: the player a typed offer names (null: everyone)
+  private draft = false; // VA5: the window holds a typed offer as typed (not clamped to your hand until you edit it)
   private entered = false;
   private s: GameState | null = null;
   private timer = 0;
@@ -51,7 +55,27 @@ export class TradeUI {
   private reset() {
     this.give = Object.fromEntries(RES.map((r) => [r, 0]));
     this.get = Object.fromEntries(RES.map((r) => [r, 0]));
+    this.to = null;
+    this.draft = false;
     this.entered = false;
+  }
+
+  /** VA5: open the window with an offer typed in the chat (nothing is sent). False if the window can't open now. */
+  prefill(give: Record<string, number>, get: Record<string, number>, to: string | null): boolean {
+    if (!this.canOpen(this.s)) return false;
+    this.reset();
+    for (const r of RES) { this.give[r] = Math.min(9, give[r] ?? 0); this.get[r] = this.give[r] ? 0 : Math.min(9, get[r] ?? 0); }
+    this.to = to;
+    this.draft = true;
+    this.building = true;
+    this.host.refresh();
+    return true;
+  }
+
+  /** Cards the offer gives that you don't hold (a typed offer you can't afford). */
+  private short(s: GameState): string[] {
+    const h = this.hand(s);
+    return RES.filter((r) => this.give[r] > (h[r] ?? 0)).map((r) => `${this.give[r] - (h[r] ?? 0)} ${ICON[r]}`);
   }
 
   /** Your turn, no offer in flight, and the players or the bank will trade with you. */
@@ -63,7 +87,7 @@ export class TradeUI {
   sync(s: GameState | null): boolean {
     this.s = s;
     if (this.building && !this.canOpen(s)) this.building = false;
-    if (this.building && s) { const h = this.hand(s); for (const r of RES) this.give[r] = Math.min(this.give[r], h[r] ?? 0); }
+    if (this.building && s && !this.draft) { const h = this.hand(s); for (const r of RES) this.give[r] = Math.min(this.give[r], h[r] ?? 0); }
     return this.building;
   }
 
@@ -74,6 +98,7 @@ export class TradeUI {
   addGive(r: string) {
     if (!this.s || (!this.building && !this.canOpen(this.s))) return;
     if (!this.building) { this.reset(); this.building = true; }
+    this.draft = false;
     if (this.give[r] < (this.hand(this.s)[r] ?? 0)) { this.give[r]++; this.get[r] = 0; }
     this.host.refresh();
   }
@@ -103,6 +128,7 @@ export class TradeUI {
 
   /** The offer as a list of bank trades (each: rate x give for 1 get), or null if the bank can't do it. */
   bankPlan(s: GameState): { give: string; get: string }[] | null {
+    if (this.short(s).length) return null; // a typed offer you can't afford is never traded, with the bank either
     const units: string[] = [];
     for (const r of RES) {
       if (!this.give[r]) continue;
@@ -125,6 +151,9 @@ export class TradeUI {
     };
     const enter = this.entered ? "" : " enter"; // the open animation plays once, not on every re-render
     this.entered = true;
+    const short = this.short(s);
+    const note = (this.to ? `<div class="tw-note" data-testid="trade-to">Offer to ${esc(this.host.pname(this.to))}</div>` : "")
+      + (short.length ? `<div class="tw-note warn" data-testid="trade-warning">You don't have ${short.join(" + ")} for this offer</div>` : "");
     return `<div class="tw${enter}" data-testid="trade-window">
       <div class="dpanel tw-bankrow">${RES.map((r) => resCard(r, 0, `data-t="want" data-r="${r}" data-testid="want-${r}" ${this.get[r] >= 9 ? "disabled" : ""}`,
         `Ask for 1 ${r} (bank has ${s.bank[r] ?? 0})`)).join("")}
@@ -133,20 +162,21 @@ export class TradeUI {
       <div class="dpanel tw-offer">
         <div class="tw-line" role="group" aria-label="You get"><span class="tw-who" aria-hidden="true">👥</span><span class="tw-arrow in" aria-hidden="true">▼</span>${line("get")}</div>
         <div class="tw-line" role="group" aria-label="You give"><span class="tw-who me" style="--pc:${PLAYER_COLORS[s.human] || "#fff"}" aria-hidden="true"></span><span class="tw-arrow out" aria-hidden="true">▲</span>${line("give")}</div>
-      </div></div>`;
+      </div>${note}</div>`;
   }
 
   /** Right-hand column while trading: bank, players (each ticked when that trade is possible), close. */
   column(s: GameState): string {
     const sum = (o: Record<string, number>) => RES.reduce((a, r) => a + o[r], 0);
     const bankOk = !!this.bankPlan(s);
-    const playersOk = s.can_offer && sum(this.give) > 0 && sum(this.get) > 0;
+    const playersOk = s.can_offer && sum(this.give) > 0 && sum(this.get) > 0 && !this.short(s).length;
+    const who = this.to ? `Offer to ${esc(this.host.pname(this.to))}` : "Offer to all players";
     const rates = RES.filter((r) => isFinite(this.rate(s, r))).map((r) => `${this.rate(s, r)} ${ICON[r]}`).join(", ");
     const bankTip = rates ? `Trade with the bank: ${rates} for 1 card` : "Trade with the bank: needs 4 of a kind (3 or 2 at your ports)";
     const ok = `<i class="ok" aria-hidden="true">✓</i>`;
     return `<div class="dash-side tw-col">
       <button class="tw-btn" data-t="bank" data-testid="trade-bank" ${bankOk ? "" : "disabled"} aria-label="Trade with the bank" title="${esc(bankTip)}"><span aria-hidden="true">🏛</span>${bankOk ? ok : ""}</button>
-      <button class="tw-btn" data-t="players" data-testid="trade-players" ${playersOk ? "" : "disabled"} aria-label="Offer to all players" title="${s.can_offer ? "Offer to all players" : "Players only trade after you roll"}"><span aria-hidden="true">👥</span>${playersOk ? ok : ""}</button>
+      <button class="tw-btn" data-t="players" data-testid="trade-players" ${playersOk ? "" : "disabled"} aria-label="${who}" title="${s.can_offer ? who : "Players only trade after you roll"}"><span aria-hidden="true">👥</span>${playersOk ? ok : ""}</button>
       <button class="tw-btn close" data-t="close" data-testid="trade-close" aria-label="Close trade" title="Close (Esc)">✕</button></div>`;
   }
 
@@ -189,6 +219,7 @@ export class TradeUI {
     if (b.disabled || this.host.busy()) return;
     const r = b.dataset.r!;
     const bump = (mine: Record<string, number>, other: Record<string, number>, d: number) => {
+      this.draft = false; // edited: the usual clamping to your hand applies again
       mine[r] = Math.max(0, Math.min(9, mine[r] + d));
       if (mine[r]) other[r] = 0; // a resource is either given or asked for
       this.host.refresh();
@@ -204,7 +235,7 @@ export class TradeUI {
         break;
       }
       case "players": {
-        const body = { kind: "offer", give: { ...this.give }, get: { ...this.get }, to: null };
+        const body = { kind: "offer", give: { ...this.give }, get: { ...this.get }, to: this.to };
         this.building = false;
         void this.host.send(body);
         break;

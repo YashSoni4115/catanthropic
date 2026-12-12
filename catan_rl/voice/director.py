@@ -46,6 +46,8 @@ MAX_NUDGES = 2  # per turn
 MAX_PLAYFUL = 2  # VA4: "fuck you <player>" / "gg fuckers" lines per game
 BLUFF_STREAM = 6  # VA4: each bot's bluff-schedule phase (voice RNG)
 ODDS_CONDS = frozenset({"odds_low", "odds_high", "robbed_odds_low", "robbed_odds_high"})
+REASON_CONDS = frozenset({"yes_need", "no_need", "no_ripoff", "no_worth", "no_helps", "no_leader", "no_leader_top",
+                          "no_cant"})  # VA5: the answer says why
 VOCATIVES = frozenset({"bro", "guys", "everyone", "all", "yall", "red", "blue", "white", "orange"}) | MARKER_WORDS
 
 
@@ -199,12 +201,15 @@ class VoiceDirector:
     def _phase(self, c: str) -> float:
         return float(voice_rng(BLUFF_STREAM, self.seed, self.seats[c]).random())
 
-    def statements(self, c: str) -> int:
-        """Bluffable statements bot ``c`` has made this game (the saved chat is the only record)."""
-        return sum(1 for x in self.chat if x.get("color") == c and x.get("bluffable"))
+    def statements(self, c: str, reason: bool = False) -> int:
+        """Bluffable statements bot ``c`` has made this game (the saved chat is the only record): VA4's (threats, odds,
+        needs) or, with ``reason``, VA5's reasons for its answers to your offers (a schedule of their own)."""
+        return sum(1 for x in self.chat if x.get("color") == c and x.get("bluffable")
+                   and (x["bluffable"] == "reason") == reason)
 
-    def _bluff_now(self, c: str) -> bool:
-        k, b, u = self.statements(c), self.profiles[c].bluff, self._phase(c)
+    def _bluff_now(self, c: str, reason: bool = False) -> bool:
+        k, b = self.statements(c, reason), self.profiles[c].bluff
+        u = float(voice_rng(BLUFF_STREAM, self.seed, self.seats[c], 1).random()) if reason else self._phase(c)
         return math.floor((k + 1) * b + u) > math.floor(k * b + u)
 
     def _apply_bluff(self, it: Intent) -> Tuple[Intent, Optional[Dict[str, Any]]]:
@@ -214,9 +219,12 @@ class VoiceDirector:
         if not kind or not alts:
             return it, None  # nothing it could say instead: not a bluffable statement
         rec = {"bluffable": kind, "truth": m["truth"], "said": m["truth"], "bluff": False}
-        if not self._bluff_now(it.speaker):
+        if not self._bluff_now(it.speaker, reason=kind == "reason"):
             return it, rec
         alt, f = alts[0], dict(it.facts)
+        if kind == "reason":  # VA5: which other reason it claims, from its own stream (one draw a statement)
+            k = self.statements(it.speaker, reason=True)
+            alt = alts[int(voice_rng(BLUFF_STREAM, self.seed, self.seats[it.speaker], 2, k).integers(len(alts)))]
         if kind == "threat":
             nm = name_for(alt, it.speaker, self.listener)
             vp = int(f["table"][nm]["vp"])
@@ -244,9 +252,20 @@ class VoiceDirector:
         self._stated = intent  # as said (after any bluff): an exchange answers what was said, not the truth
         sp = intent.speaker
         room = self.playful_lines() < MAX_PLAYFUL
-        r = self.backend.realize(intent, self.profiles[sp], (self.seed, n, self.seats[sp], slot),
-                                 accept=lambda tid, text: self.memory.ok(sp, tid, text) and (room or not playful(text)),
+        # VA5: an answer to an offer you typed may reuse its template with other cards ("not enough ore", later "not
+        # enough brick"); a sentence already said this game is still refused
+        same_tid = not (intent.type == "answer_yours" and intent.facts.get("typed"))
+        accept = lambda tid, text: self.memory.ok(sp, tid if same_tid else None, text) and (room or not playful(text))
+        r = self.backend.realize(intent, self.profiles[sp], (self.seed, n, self.seats[sp], slot), accept=accept,
                                  chat=self.context())
+        if r is None and intent.type == "answer_yours" and intent.facts.get("reason") not in (None, "good"):
+            # VA5: every line for this reason already said this game: a plain yes or no (it states no reason, so it
+            # takes no step of the bluff schedule)
+            yes = intent.facts.get("answer") == "yes"
+            intent = replace(intent, facts={**intent.facts, "reason": "good" if yes else None})
+            self._stated = intent
+            r = self.backend.realize(intent, self.profiles[sp], (self.seed, n, self.seats[sp], slot), accept=accept,
+                                     chat=self.context())
         if r is None:
             return None
         self.sources[r.source] = self.sources.get(r.source, 0) + 1
@@ -259,11 +278,15 @@ class VoiceDirector:
             meta["playful"] = True
         if heated(intent):
             meta["heated"] = True  # VA4: a moment that may swear (server side, for the swearing gate)
-        if bluff is not None and (bluff["bluffable"] != "odds" or (r.tid in ENTRY_BY_TID
-                                                                   and ENTRY_BY_TID[r.tid].cond in ODDS_CONDS)):
+        stated = {"odds": ODDS_CONDS, "reason": REASON_CONDS}.get(bluff["bluffable"]) if bluff is not None else None
+        if bluff is not None and (stated is None or (r.tid in ENTRY_BY_TID and ENTRY_BY_TID[r.tid].cond in stated)):
             meta.update(bluff)  # it made the statement: one step of its bluff schedule
         if intent.meta and intent.meta.get("sig"):
             meta["sig"] = intent.meta["sig"]  # the speaker's own beliefs then (server side, for the truth checks)
+        if intent.meta and intent.meta.get("why"):
+            meta["why"] = intent.meta["why"]  # VA5: its own reasons for its answer (server side, for the truth checks)
+        if intent.type == "answer_yours" and intent.facts.get("typed"):
+            meta["typed"] = True  # VA5: you started it: not counted toward the soft cap
         return self._add(n, sp, "bot", r.text, **meta)
 
     def _responder(self, it: Intent, n: int) -> Optional[tuple]:
@@ -367,20 +390,25 @@ class VoiceDirector:
         return out
 
     def observe(self, n: int, pre: Dict[str, Any], post: Dict[str, Any], act: Dict[str, Any],
-                events: List[Dict[str, Any]], winner: Optional[str], live: bool, sig=None, pre_sig=None
+                events: List[Dict[str, Any]], winner: Optional[str], live: bool, sig=None, pre_sig=None, why=None
                 ) -> List[Dict[str, Any]]:
-        cands = self.extractor.step(pre, post, act, events, winner, sig if live else None, pre_sig if live else None)
+        cands = self.extractor.step(pre, post, act, events, winner, sig if live else None, pre_sig if live else None,
+                                    why if live else None)
         self.last_candidates = cands
         self._pub = post
         return self._speak(cands, n, game_over=winner is not None) if live else []
 
     # ------------------------------------------------------------------ the human
-    def human(self, n: int, text: str, pub: Dict[str, Any]) -> List[Dict[str, Any]]:
+    def human(self, n: int, text: str, pub: Dict[str, Any], reply: bool = True) -> List[Dict[str, Any]]:
         """Store the human's line and add at most one bot reply (the local reply model when it is ready,
-        otherwise a template)."""
+        otherwise a template). ``reply`` False (VA5: a typed offer): no chat reply; the bots answer the offer itself
+        once you send it."""
         self._pub = pub
         k = sum(1 for x in self.chat if x["kind"] == "human")
         out = [self._add(n, self.listener, "human", text)]
+        if not reply:
+            self.last_candidates = []
+            return out
         named = [c for c in self.bots if re.search(rf"\b{c.lower()}\b", text.lower())]
         if named:
             speaker = named[0]

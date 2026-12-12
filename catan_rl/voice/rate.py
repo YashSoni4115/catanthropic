@@ -62,9 +62,14 @@ def prob(i: Intent) -> float:
         return 0.35 if f.get("card") == "monopoly" else 0.05
     if t in ("win_yours", "win_other") and f.get("close"):
         return 1.0
-    if t == "answer_yours" and f.get("answer") == "no":
-        return 0.05
+    if t == "answer_yours":  # VA5: only bots you asked answer; an offer you typed is answered always
+        return 0.0 if not f.get("to_me", True) else 1.0 if f.get("typed") else 0.05 if f.get("answer") == "no" else 0.15
     return P.get(t, 0.0)
+
+
+def must_say(i: Intent) -> bool:
+    """Game over, and (VA5) the answer to an offer you typed: always said, in quiet mode, near a win and past the cap."""
+    return i.type in MUST_SAY or (i.type == "answer_yours" and bool(i.facts.get("typed")) and i.facts.get("to_me", True))
 
 
 def near_win(i: Intent) -> bool:
@@ -86,8 +91,9 @@ def last_spoke(chat: Sequence[dict]) -> Dict[str, int]:
 
 
 def unprompted(chat: Sequence[dict]) -> List[dict]:
-    """The game's unprompted bot lines (event lines and exchanges), oldest first."""
-    return [x for x in chat if x.get("kind") == "bot" and x.get("intent") not in PROMPTED]
+    """The game's unprompted bot lines (event lines and exchanges), oldest first. Answers to an offer you typed are
+    prompted (VA5): you started them."""
+    return [x for x in chat if x.get("kind") == "bot" and x.get("intent") not in PROMPTED and not x.get("typed")]
 
 
 def capped(chat: Sequence[dict]) -> bool:
@@ -116,11 +122,11 @@ def plan(cands: List[Intent], n: int, seed: int, seats: Dict[str, int], profiles
     """What each bot wants to say at action ``n``: at most one intent a bot, decided by that bot alone from its own
     candidates, its own voice-RNG stream (seed, action, seat) and public state (VA4: another bot's private signals
     never shape its line). In serving order: ``RANK``, then this action's public seat order. ``Budget`` serves them."""
-    cands = [i for i in cands if i.type in MUST_SAY or not near_win(i)]  # VA4: a bot at 8+ stays quiet
+    cands = [i for i in cands if must_say(i) or not near_win(i)]  # VA4: a bot at 8+ stays quiet
     if quiet:
         cands = [i for i in cands if quiet_ok(i)]
     if capped(chat):
-        cands = [i for i in cands if after_cap(i)]
+        cands = [i for i in cands if after_cap(i) or must_say(i)]
     last = last_spoke(chat)
     order = sorted(set(seats.values()))  # every seat (0-3 in a game): one permutation an action, always drawn
     pos = {order[j]: k for k, j in enumerate(voice_rng(RATE_STREAM, seed, n, 9).permutation(len(order)).tolist())}
@@ -139,6 +145,9 @@ def _wish(mine: List[Intent], rng, profile: VoiceProfile, rested: bool) -> Optio
     (chance 1) ignores chattiness and cooldown."""
     def chance(p: float) -> float:
         return min(1.0, p * profile.chattiness)
+    for i in mine:  # VA5: the answer to an offer you typed comes before anything else the bot could say
+        if i.type == "answer_yours" and must_say(i):
+            return i
     for i in mine:  # the extractor makes at most one gang-up call a bot
         if i.type == "leader_target" and rng.random() < chance(LEADER_TARGET[i.facts["event"]]):
             return i
@@ -169,13 +178,13 @@ class Budget:
 
     def admits(self, i: Intent) -> bool:
         return (self.lines < MAX_LINES_PER_ACTION and not (i.type == "leader_target" and self.calls)
-                and not (i.type in PLEA_TYPES and self.pleas >= MAX_PLEAS) and (i.type in MUST_SAY or self.room > 0))
+                and not (i.type in PLEA_TYPES and self.pleas >= MAX_PLEAS) and (must_say(i) or self.room > 0))
 
     def served(self, i: Intent) -> None:
         self.lines += 1
         self.calls += i.type == "leader_target"
         self.pleas += i.type in PLEA_TYPES
-        self.room -= i.type not in MUST_SAY
+        self.room -= not must_say(i)
 
 
 def select(cands: List[Intent], n: int, seed: int, seats: Dict[str, int], profiles: Dict[str, VoiceProfile],
