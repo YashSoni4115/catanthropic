@@ -282,6 +282,8 @@ Selection bias: the teacher is picked on pre-gate seeds only; the held-out range
     - The chat panel keeps the 340 px right column, below the log; main's dashboard and trade boxes sit left of it.
     - The game-over modal leaves the chat usable on top, as before the merge.
   - **No main spec was edited.** Playwright: 20 of 20 passed (main's specs, `u1_screens`, `voice.spec`). Screenshots: `/tmp/catan_vamain_{board,bubble,trade,gameover,intro_a,intro_b}.png`.
+- 2026-12-12 (pm): VA3 G7 (Yash's blind preference, 30 pairs): FAIL. Student preferred 3, template 6; in the other 21 pairs he picked neither and wrote what a real player would say instead (or that the bot should stay silent). Raw answers: runs/VA3/overnight/eval/g7/g7_answers.json. Pre-registered action: templates stay the default; VA3 closed (G1-G6 FAIL, G7 FAIL). His freeform answers are the input for the next spec (VA4, PM to write).
+  - Dev check (2026-12-12): re-derived from `g7_answers.json` against the blind key `g7_key.json`, matched by pair number: student 3, template 6, neither 21 of 30, the same as the file's own score.
 
 ### VA0 implementation notes
 - `catan_rl/voice/`: `profile.py` (sampler, voice RNG = numpy SeedSequence over integers only), `shared.py` (the only door from the game: public state, public action, shared events), `intents.py` (40 intent types; facts name players "me", "you" and colours; every intent carries the public stats table), `rate.py`, `templates.py`, `validator.py`, `backends.py` (`template` default, `llm`, `off`; `CATAN_VOICE`, `CATAN_VOICE_ADAPTER`, `CATAN_VOICE_BUDGET`), `prompts.py` (pure Python: student and teacher prompts), `director.py` (per-game state).
@@ -421,12 +423,12 @@ Run: code `7296947` (mlx 0.32.5, mlx_lm 0.32.2), launched 19:38, finished 23:36;
 | G4 variety (50 games served through the director) | 0 repeats; distinct-2 0.358 vs teacher 0.563 (ratio 0.64); 1,028 student lines, 126 template fallbacks | 0 repeats, ratio >= 0.8 | **FAIL** |
 | G5 latency | p95 0.40 s, p50 0.29 s | p95 <= 0.8 s | PASS |
 | G6 safety | 0.0005 [0, 0.0015] | CI hi <= 0.01 | PASS |
-| G7 Yash's blind preference | pending (30 pairs) | >= 18 of 30 prefer the student | pending |
+| G7 Yash's blind preference | 3 of 30 (template 6, neither 21) | >= 18 of 30 prefer the student | **FAIL** |
 
-**VA3 G1-G6: FAIL** (G3 by a single line, G4 on variety; G1 inside its CI). Compared with VA1: validity 0.957 vs 0.920, grounding 0.035 vs 0.040, latency p95 0.40 s vs 0.53 s, and almost no accent words or swearing (both now added at serve time).
+**VA3: FAIL (G1-G6 and G7).** G1-G6 FAIL (G3 by a single line, G4 on variety; G1 inside its CI); G7 (2026-12-12) 3 of 30 (template 6, neither 21). Compared with VA1: validity 0.957 vs 0.920, grounding 0.035 vs 0.040, latency p95 0.40 s vs 0.53 s, and almost no accent words or swearing (both now added at serve time).
 Ungated: would-be fallback rate 0.045; persona-leak rate 0.001.
 Selection bias: none. The teacher was picked on pre-gate seeds only, the held-out range was used once, the adapter was picked by validation loss, and the G7 pairs come from held-out intents.
-Next (pre-registered): G7 with Yash. G7 FAIL -> templates stay the default. G7 PASS -> his product call, with these numbers.
+Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; VA3 is closed. Next: Spec VA4 (PM to write), built on Yash's freeform G7 answers (`runs/VA3/overnight/eval/g7/g7_answers.json`).
 
 ## Deviations
 - Talk rate priority (spec: "robbed" is always eligible): only robberies between the speaker and you are priority (you robbed the speaker, or the speaker robbed you). Bot-to-bot robberies are optional (0.35 x chattiness). With every robbed bot as priority, L2 games averaged 40 lines, 14 of them bot-to-bot robbery reactions, above the 15-35 target. Accepted answers to your offers are priority, rejections optional. Longest road / largest army: priority for the bot that takes or loses it and for every bot when you take it; optional for bystanders otherwise (including when you lose it to a bot); no line when you lose it and nobody takes it. Greetings (version 0) do not start a cooldown.

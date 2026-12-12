@@ -473,9 +473,9 @@ Overnight run at `7296947`: teacher 4,191 kept lines from data games in 523000-5
 
 | G1 validity | G2 unsupported | G3 markers / swearing / tags | G4 repeats / distinct-2 ratio | G5 p95 | G6 blocklist | G7 |
 |---|---|---|---|---|---|---|
-| 0.957 [0.947, 0.965] | 0.035 [0.027, 0.044] | 0.0005 / 0.0025 / **1 line** | 0 / **0.64** (0.358 vs 0.563) | 0.40 s | 0.0005 [0, 0.0015] | pending |
+| 0.957 [0.947, 0.965] | 0.035 [0.027, 0.044] | 0.0005 / 0.0025 / **1 line** | 0 / **0.64** (0.358 vs 0.563) | 0.40 s | 0.0005 [0, 0.0015] | 3 of 30 (template 6, neither 21): **FAIL** |
 
-**VA3 G1-G6: FAIL** (G3 by one tone-tag line, G4 variety; G1 AMBIGUOUS); G2, G5, G6 PASS. G7 (Yash's blind preference, >= 18 of 30) decides the next step. The retry confirmation range 524250-524499 is unused.
+**VA3: FAIL (G1-G6 and G7).** G1-G6 FAIL (G3 by one tone-tag line, G4 variety; G1 AMBIGUOUS); G2, G5, G6 PASS. G7 (Yash's blind preference, 2026-12-12; needs >= 18 of 30): student 3, template 6, neither 21. Pre-registered action: templates stay the default and VA3 is closed; next is Spec VA4 (PM to write), from his freeform answers. The retry confirmation range 524250-524499 is unused.
 
 ## Reading the design effect
 
