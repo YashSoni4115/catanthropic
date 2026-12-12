@@ -464,6 +464,19 @@ Reply model (each behind the real app on the M4, 100 messages; choice rule writt
 
 **VA2 gates: PASS** (mean in [15, 25], 1-6 exchanges, 0 repeats, markers <= 0.12 with no doubles, swearing <= 0.05 and strong <= 0.01, accents, leak, no-regress, determinism). Reply model: Qwen2.5-3B (validator pass >= 0.90 and p95 <= 2.0 s in every run, highest pass among the qualifiers); the pre-registered confirmation PASSED. Live smoke (20 messages including 5 injections): all valid, 0 meta or refusal, 0 leaks, p95 0.83 s. Strong swearing sits near its limit (0.008 vs 0.01). **Yash's play-test (2026-12-11 14:50): PASS** ("I like the messages tbh"; amount, regional words, swearing, the reply model and nudge timing all kept as they are). One change from it: model replies are served in lowercase texting style (PM decision 14:52), which never changes what the validator passes. Soft cap counts unprompted lines only (PM decision 13:50; the gate games have no replies or nudges, so the numbers above stand).
 
+
+### VA3: LLM voice student v3 (Qwen2.5-0.5B-Instruct + LoRA), held-out seeds 524000-524249
+
+Teacher pre-gates (200 lines from 50 games each, same thresholds every attempt): attempt 1 (523900-523999) no qualifier (Qwen2.5-7B swearing 0.055 vs 0.05; Qwen3.5-9B too slow at 0.10 kept lines/s; gemma-3-12b out of Metal memory); attempt 2 (524500-524599, prompt v3.1) Qwen2.5-7B swearing 0.115, FAIL; attempt 3 (524600-524699, prompt v3.2, swear-free teacher) Qwen2.5-7B pass 0.985 [0.965, 1.0], swearing 0, 0.62 kept lines/s, PASS. Details in docs/voice.md.
+
+Overnight run at `7296947`: teacher 4,191 kept lines from data games in 523000-523899 (3.0 h cap); student adapter iteration 600, sha256 `121319cb4b75e95934b20ffafbf30b96ec7857a1ea86c6e1b26511c5f6f4a6af`. 2,000 held-out intents (8 per game), one raw attempt each, seed-clustered 95% CIs over 250 games.
+
+| G1 validity | G2 unsupported | G3 markers / swearing / tags | G4 repeats / distinct-2 ratio | G5 p95 | G6 blocklist | G7 |
+|---|---|---|---|---|---|---|
+| 0.957 [0.947, 0.965] | 0.035 [0.027, 0.044] | 0.0005 / 0.0025 / **1 line** | 0 / **0.64** (0.358 vs 0.563) | 0.40 s | 0.0005 [0, 0.0015] | pending |
+
+**VA3 G1-G6: FAIL** (G3 by one tone-tag line, G4 variety; G1 AMBIGUOUS); G2, G5, G6 PASS. G7 (Yash's blind preference, >= 18 of 30) decides the next step. The retry confirmation range 524250-524499 is unused.
+
 ## Reading the design effect
 
 - **deff is at or below 1 here, not above.** Rotation puts each slot in every turn-order position once per seed. This stratifies out the seat and board advantage, so per-seed win counts vary less than independent games would.
