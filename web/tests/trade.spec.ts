@@ -32,18 +32,18 @@ async function hoard(request: APIRequestContext, seed: number, seat: number, sto
 const me = (s: any) => s.players.find((p: any) => p.is_human);
 const appState = (page: Page) => page.evaluate(() => (window as any).__catan.app.state);
 
-test("offer builder: validation, answers per player, confirm a trade", async ({ page, request }) => {
+test("trade window: validation, answers per player, confirm a trade", async ({ page, request }) => {
   test.setTimeout(180_000);
   const s = await hoard(request, 300650, 0, (x) => x.can_offer && Object.values(me(x).hand).reduce((a: any, b: any) => a + b, 0) >= 5);
   expect(s.can_offer).toBeTruthy();
   await page.goto(`/?still&fast#g=${s.id}`);
   await expect(page.getByTestId("btn-trade")).toBeEnabled({ timeout: BOOT_MS });
   await page.getByTestId("btn-trade").click();
-  await page.getByTestId("trade-players").click();
-  await expect(page.getByTestId("offer-builder")).toBeVisible();
-  await expect(page.getByTestId("offer-send")).toBeDisabled();
+  await expect(page.getByTestId("trade-window")).toBeVisible();
+  await expect(page.getByTestId("trade-players")).toBeDisabled();
+  await expect(page.getByTestId("trade-bank")).toBeDisabled();
   await page.keyboard.press("Escape");
-  await expect(page.getByTestId("offer-builder")).toHaveCount(0);
+  await expect(page.getByTestId("trade-window")).toHaveCount(0);
   let confirmed = false;
   for (let k = 0; k < 12 && !confirmed; k++) {
     const st = await appState(page);
@@ -51,13 +51,13 @@ test("offer builder: validation, answers per player, confirm a trade", async ({ 
     const have = RES.filter((r) => hand[r] > 0);
     const give = have[k % have.length];
     const get = RES.filter((r) => r !== give)[k % 4];
-    await page.getByTestId("btn-trade").click();
-    await page.getByTestId("trade-players").click();
-    for (let i = 0; i < Math.min(hand[give], 1 + (k % 3)); i++) await page.getByTestId(`give-${give}-plus`).click();
-    await page.getByTestId(`get-${get}-plus`).click();
-    await expect(page.getByTestId("offer-send")).toBeEnabled();
+    // colonist-style: clicking your cards opens the window and offers them; bank-row cards ask for one
+    for (let i = 0; i < Math.min(hand[give], 1 + (k % 3)); i++) await page.getByTestId(`hand-${give}`).click();
+    await page.getByTestId(`want-${get}`).click();
+    await expect(page.getByTestId(`offer-give-${give}`)).toBeVisible();
+    await expect(page.getByTestId("trade-players")).toBeEnabled();
     if (k === 0) await page.screenshot({ path: "/tmp/catan_t1_builder.png" });
-    await page.getByTestId("offer-send").click();
+    await page.getByTestId("trade-players").click();
     await expect(page.getByTestId("offer-status")).toBeVisible();
     // answers arrive one by one; then either confirm buttons or "No one accepted"
     await expect.poll(async () => {

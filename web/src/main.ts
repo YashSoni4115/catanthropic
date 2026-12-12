@@ -1,14 +1,19 @@
 import "./style.css";
 import { api, ApiError, type GameState, type Legal } from "./api";
 import { HoloScene, PLAYER_COLORS, type MarkerSpec } from "./scene";
-import { TradeUI, cardsText } from "./trade";
+import { TradeUI, cardsText, resCard } from "./trade";
 import { VoiceUI } from "./voice";
 
 const params = new URLSearchParams(location.search);
 const FAST = params.has("fast");
 const TEST_SEED = params.get("seed") ? Number(params.get("seed")) : undefined;
-const AI_DELAY = FAST ? 15 : 420;
-const FORCED_DELAY = FAST ? 10 : 160;
+// UI games face only our best model, L2 (checkpoints/ppo_FINAL.pt); ?opp= is a test hook for faster bots.
+const OPP = params.get("opp") || "L2";
+const INTRO = !params.has("still") && !FAST && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+// pause before each AI step: slow enough to follow every bot move (and your own auto-moves)
+const AI_DELAY = FAST ? 15 : 1200;
+const FORCED_DELAY = FAST ? 10 : 500;
+const TRADE_DELAY = FAST ? 10 : 700;
 // roll / steal effect durations (colonist-style: the game pauses for the show)
 const FX_ROLL = FAST ? 60 : 1500;
 const FX_STEAL = FAST ? 60 : 1700;
@@ -17,6 +22,7 @@ const RES_ICON: Record<string, string> = { wood: "🌲", brick: "🧱", sheep: "
 const DEV_NAME: Record<string, string> = {
   KNIGHT: "Knight", YEAR_OF_PLENTY: "Year of plenty", MONOPOLY: "Monopoly", ROAD_BUILDING: "Road building", VICTORY_POINT: "Victory point",
 };
+const DEV_ICON: Record<string, string> = { KNIGHT: "⚔", YEAR_OF_PLENTY: "✚", MONOPOLY: "◎", ROAD_BUILDING: "⟋", VICTORY_POINT: "★" };
 const KIND_NAME: Record<string, string> = { L2: "L2", value_function: "ValueFn", alpha_beta: "AlphaBeta", weighted_random: "WRandom", human: "You" };
 const LS_KEY = "catanthropic.game";
 // 3x3 pip grids for die faces 1..6 (index 0 unused)
@@ -43,11 +49,15 @@ class App {
   voice = new VoiceUI({ gameId: () => this.state?.id ?? null });
 
   constructor() {
-    this.trade = new TradeUI({ send: (b) => this.tradeSend(b), pname: (c) => this.pname(c), busy: () => this.busy || this.modalOpen !== null });
+    this.trade = new TradeUI({
+      send: (b) => this.tradeSend(b), bank: (p) => this.bankTrade(p), refresh: () => this.render(),
+      pname: (c) => this.pname(c), busy: () => this.busy || this.modalOpen !== null,
+    });
     this.scene = new HoloScene($("stage"), {
       onPick: (key, x, y) => this.onPick(key, x, y),
       onHover: (label, x, y) => this.tooltip(label, x, y),
-    }, { drift: !params.has("still") });
+    }, { drift: !params.has("still"), intro: INTRO });
+    if (INTRO) this.bootIntro();
     // All listeners are registered once here (delegation), never per render.
     $("actionbar").addEventListener("click", (e) => this.onBarClick(e));
     $("panel").addEventListener("click", (e) => this.onBarClick(e));
@@ -62,6 +72,22 @@ class App {
       project: (key: string) => this.scene.project(key),
       markers: () => this.markerSpecs().map((m) => m.key),
     };
+  }
+
+  /** Hologram boot on page open: CSS reveals the HUD while the scene scans in. Any key or click skips it. */
+  bootIntro() {
+    document.body.classList.add("booting");
+    const end = (skipped: boolean) => {
+      document.body.classList.remove("booting");
+      window.removeEventListener("pointerdown", skip, true);
+      window.removeEventListener("keydown", skip, true);
+      clearTimeout(timer);
+      if (skipped) this.scene.skipIntro();
+    };
+    const skip = () => end(true);
+    const timer = window.setTimeout(() => end(false), 1900);
+    window.addEventListener("pointerdown", skip, true);
+    window.addEventListener("keydown", skip, true);
   }
 
   async boot() {
@@ -135,7 +161,8 @@ class App {
   }
 
   playerAnchor(color: string, res: string | null): HTMLElement | null {
-    if (this.state && color === this.state.human && res) return document.querySelector(`[data-testid=hand-${res}]`);
+    if (this.state && color === this.state.human && res)
+      return document.querySelector(`[data-testid=hand-${res}]`) ?? document.querySelector("[data-testid=hand]");
     return document.querySelector(`[data-testid=player-${color}]`);
   }
 
@@ -226,7 +253,7 @@ class App {
       while (this.aiLoop === token && this.state && this.state.awaiting === "ai") {
         const s0 = this.state;
         const forced = s0.current === s0.human;
-        const pace = s0.trade ? (FAST ? 10 : 280) : forced ? FORCED_DELAY : AI_DELAY;
+        const pace = s0.trade ? TRADE_DELAY : forced ? FORCED_DELAY : AI_DELAY;
         await sleep(Math.max(pace, this.fxUntil - performance.now()));
         if (this.aiLoop !== token || this.state !== s0) break;
         try {
@@ -357,9 +384,11 @@ class App {
     if (!btn || btn.disabled) return;
     const pi = btn.dataset.pop;
     if (pi !== undefined) { const it = this.popItems[Number(pi)]; this.closePopover(); it?.onSelect(); return; }
+    if (btn.dataset.t) { this.trade.handle(btn); return; } // trade window (bank row, offer, column)
     const act = btn.dataset.act;
     if (!act) return;
     if (act === "new") { this.openSetup(true); return; }
+    if (act === "card") { if (this.canAct()) this.trade.addGive(btn.dataset.res!); return; }
     if (btn === this.popAnchor) { this.closePopover(); return; } // toggle
     const one = (g: string) => { const a = this.legal(g)[0]; if (a) void this.submit(a.index); };
     switch (act) {
@@ -380,12 +409,7 @@ class App {
       case "dev": this.openPopover(btn, "Play a development card", this.legal("play_dev").map((a) => ({
         label: a.label, testid: `dev-${a.index}`, onSelect: () => void this.submit(a.index),
       })), btn); break;
-      case "trade": this.openPopover(btn, "Trade", [
-        ...(this.state?.can_offer ? [{ label: "Offer to players…", testid: "trade-players", onSelect: () => this.trade.openBuilder() }] : []),
-        ...this.legal("trade").map((a) => ({
-          label: `Bank: ${a.target!.n} ${RES_ICON[a.target!.give!]} → 1 ${RES_ICON[a.target!.get!]}  (${a.label})`,
-          testid: `trade-${a.index}`, onSelect: () => void this.submit(a.index),
-        }))], btn); break;
+      case "trade": this.trade.open(); break;
     }
   }
 
@@ -394,14 +418,12 @@ class App {
     this.closePopover();
     this.modalOpen = "setup";
     this.setupDismissable = dismissable && !!this.state && !this.state.done;
-    const opp = ["L2", "value_function", "alpha_beta", "weighted_random"];
-    const sel = (i: number) => `<label>Opponent ${i + 1}<select data-testid="opp-${i}" id="opp-${i}">${opp.map((o) =>
-      `<option value="${o}">${o === "L2" ? "L2 (our PPO agent)" : o}</option>`).join("")}</select></label>`;
+    const opp = OPP === "L2" ? "L2, our best PPO agent" : `${OPP} (test override)`;
     $("modal-root").innerHTML = `<div class="modal" data-testid="setup-modal"><div class="modal-box">
       <h1>CATANTHROPIC <span>holo table</span></h1>
-      <p>You vs three AIs. Trade with the bank, your ports, or the players (Trade > Offer to players); the bots will offer you trades too.</p>
+      <p>You vs three AIs. After rolling, click your cards at the bottom to trade with the bank, your ports, or the players; the bots will offer you trades too.</p>
       <label>Your seat (turn order)<select id="seat" data-testid="seat"><option value="r" selected>Random</option>${[0, 1, 2, 3].map((s) => `<option value="${s}">${["1st", "2nd", "3rd", "4th"][s]}</option>`).join("")}</select></label>
-      ${[0, 1, 2].map(sel).join("")}
+      <div class="modal-row" data-testid="opponents"><span>Opponents</span><b>3 × ${esc(opp)}</b></div>
       <div class="modal-actions">${this.setupDismissable ? `<button data-modal="cancel" class="ghost">Cancel</button>` : ""}
       <button data-modal="start" data-testid="start" class="primary">Start game</button></div></div></div>`;
     this.render();
@@ -439,7 +461,7 @@ class App {
       btn.disabled = true;
       const sv = ($("seat") as HTMLSelectElement).value;
       const seat = sv === "r" ? crypto.getRandomValues(new Uint32Array(1))[0] % 4 : Number(sv);
-      const opp = [0, 1, 2].map((i) => ($(`opp-${i}`) as HTMLSelectElement).value);
+      const opp = [OPP, OPP, OPP];
       try {
         const s = await api.newGame(seat, opp, TEST_SEED);
         this.aiLoop = 0;
@@ -467,6 +489,18 @@ class App {
     } catch (e) {
       this.busy = false;
       await this.recover(e);
+    }
+  }
+
+  /** Runs the trade window's bank offer as consecutive bank/port trades at your best rate. */
+  async bankTrade(plan: { give: string; get: string }[]) {
+    for (const u of plan) {
+      const a = this.legal("trade").filter((x) => x.target?.give === u.give && x.target?.get === u.get)
+        .sort((x, y) => x.target!.n! - y.target!.n!)[0];
+      if (!a) { this.toast("The bank can't make that trade"); this.render(); return; }
+      const v = this.state!.version;
+      await this.submit(a.index);
+      if (this.state?.version === v) return; // failed; recover() already reported it
     }
   }
 
@@ -531,17 +565,26 @@ class App {
         + b("build", `⬡ Build${f} ▾`, ["road", "settlement", "city"].some((g) => this.legal(g).length > 0), `aria-haspopup="menu" aria-expanded="false"`)
         + b("buy", "✦ Buy dev", this.legal("buy_dev").length > 0)
         + b("dev", "◈ Play dev ▾", this.legal("play_dev").length > 0, `aria-haspopup="menu" aria-expanded="false"`)
-        + b("trade", "⇄ Trade ▾", this.legal("trade").length > 0 || s.can_offer, `aria-haspopup="menu" aria-expanded="false"`)
+        + b("trade", "⇄ Trade", this.trade.canOpen(s))
         + b("end", "⏭ End turn", this.legal("end").length > 0);
     }
     bar += `<span class="spacer"></span><button data-act="new" data-testid="btn-new" class="ghost" ${this.busy ? "disabled" : ""}>New game</button>`;
-    // keep an open popover's anchor element alive: only re-render the bar when no popover is open
-    if ($("popover").hidden) $("actionbar").innerHTML = bar;
-
     const me = s.players.find((p) => p.is_human)!;
-    const hand = RES.map((r) => `<div class="card res-${r}" data-testid="hand-${r}"><span>${RES_ICON[r]}</span><b>${me.hand?.[r] ?? 0}</b><small>${r}</small></div>`).join("");
-    const devs = Object.entries(me.dev_hand || {}).filter(([, n]) => n > 0)
-      .map(([k, n]) => `<li>${DEV_NAME[k] || k} × ${n}</li>`).join("") || `<li class="muted">none</li>`;
+    const trading = this.trade.sync(this.modalOpen ? null : s);
+    const tradable = can && this.trade.canOpen(s);
+    const cards = RES.map((r) => [r, (me.hand?.[r] ?? 0) - (trading ? this.trade.give[r] : 0)] as const).filter(([, n]) => n > 0)
+      .map(([r, n]) => resCard(r, n, `data-act="card" data-res="${r}" data-testid="hand-${r}" ${tradable ? "" : "disabled"}`,
+        tradable ? `Offer 1 ${r} in a trade (you have ${n})` : `${n} ${r}`)).join("");
+    const devs = Object.entries(me.dev_hand || {}).filter(([, n]) => n > 0).map(([k, n]) =>
+      `<span class="rcard dev" role="img" aria-label="${DEV_NAME[k] || k} × ${n}" title="${DEV_NAME[k] || k}"><span aria-hidden="true">${DEV_ICON[k] || "?"}</span><b>${n}</b></span>`).join("");
+    const hand = `<div class="dpanel dash-hand" data-testid="hand" aria-label="Your cards">${cards || `<span class="muted">No resource cards</span>`}${
+      devs ? `<span class="dash-sep" aria-hidden="true"></span>${devs}` : ""}</div>`;
+    // keep an open popover's anchor element alive: only re-render the bar when no popover is open
+    const focused = document.activeElement instanceof HTMLElement && document.activeElement.closest("#actionbar") ? document.activeElement.dataset.testid : undefined;
+    if ($("popover").hidden) $("actionbar").innerHTML = `<div class="dash-stack">${trading ? this.trade.panels(s) : ""}${hand}</div>`
+      + (trading ? this.trade.column(s) : `<div class="dash-side">${bar}</div>`);
+    if (focused) $("actionbar").querySelector<HTMLElement>(`[data-testid="${focused}"]`)?.focus({ preventScroll: true }); // keyboard users keep their place
+
     const opps = s.players.map((p) => {
       const c = PLAYER_COLORS[p.color];
       const badges = (p.longest_road ? `<span class="badge">Longest road</span>` : "") + (p.largest_army ? `<span class="badge">Largest army</span>` : "");
@@ -551,9 +594,7 @@ class App {
     }).join("");
     const bank = RES.map((r) => `${RES_ICON[r]}${s.bank[r]}`).join(" ") + ` · dev deck ${s.dev_deck}`;
     const log = s.log.map((l) => `<li style="--c:${PLAYER_COLORS[l.color]}">${esc(l.text)}</li>`).join("");
-    $("panel").innerHTML = `<section><h2>Your hand <span class="muted">(${me.actual_vp} VP incl. hidden, ${s.vp_to_win} to win)</span></h2><div class="hand">${hand}</div>
-      <h3>Development cards</h3><ul class="devs" data-testid="devs">${devs}</ul></section>
-      <section><h2>Players</h2><ul class="players">${opps}</ul><div class="bank muted">Bank ${bank}</div></section>
+    $("panel").innerHTML = `<section><h2>Players <span class="muted">(first to ${s.vp_to_win} VP)</span></h2><ul class="players">${opps}</ul><div class="bank muted">Bank ${bank}</div></section>
       <section class="logsec"><h2>Log</h2><ol class="log" data-testid="log">${log}</ol></section>`;
     const lg = $("panel").querySelector(".log");
     if (lg) lg.scrollTop = lg.scrollHeight;

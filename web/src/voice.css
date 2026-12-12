@@ -8,6 +8,8 @@
   border-top: 1px solid var(--line);
 }
 #panel { padding-bottom: calc(var(--voice-chat-h) + 14px); }
+/* the page-open hologram boot (style.css, body.booting): the chat scans in just after the side panel above it */
+body.booting #voice-chat { animation: holo-in .45s var(--ease-holo) .7s backwards; }
 body.voice-chat-hidden { --voice-chat-h: 38px; }
 #voice-chat header { display: flex; align-items: center; gap: 6px; padding: 6px 10px; height: 38px; box-sizing: border-box;
   font-size: 12px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--cyan); }

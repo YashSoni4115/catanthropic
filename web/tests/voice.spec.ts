@@ -1,5 +1,6 @@
 // Specs VA0 and VA2 voice UI. Test seeds 300850-300869 (VA0 range 300800-300899) and 300960-300969 (VA2).
-import { expect, test, type Page } from "@playwright/test";
+// Opponents come from the ?opp= test hook (main's setup dialog has no opponent picker).
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 const WR = "weighted_random";
 const errors = new WeakMap<Page, string[]>();
@@ -7,16 +8,19 @@ test.beforeEach(({ page }) => {
   const errs: string[] = [];
   errors.set(page, errs);
   page.on("pageerror", (e) => errs.push(String(e)));
-  page.on("console", (m) => { if (m.type() === "error" && !/status of 40[49]/.test(m.text())) errs.push(m.text()); });
+  page.on("console", (m) => {
+    // main's index.html loads Google Fonts: offline, that request's console error is not a voice failure
+    if (m.type() === "error" && !/status of 40[49]/.test(m.text()) && !/fonts\.(googleapis|gstatic)\.com/.test(m.location().url || ""))
+      errs.push(m.text());
+  });
 });
 test.afterEach(({ page }) => { expect(errors.get(page)).toEqual([]); });
 
 async function startGame(page: Page, seed: number, seat: number, fast = true, extra = "") {
-  await page.goto(`/?still${fast ? "&fast" : ""}&seed=${seed}${extra}`);
+  await page.goto(`/?still${fast ? "&fast" : ""}&opp=${WR}&seed=${seed}${extra}`);
   await page.evaluate(() => localStorage.clear());
-  await page.goto(`/?still${fast ? "&fast" : ""}&seed=${seed}${extra}`);
+  await page.goto(`/?still${fast ? "&fast" : ""}&opp=${WR}&seed=${seed}${extra}`);
   await page.getByTestId("seat").selectOption(String(seat));
-  for (const i of [0, 1, 2]) await page.getByTestId(`opp-${i}`).selectOption(WR);
   await page.getByTestId("start").click();
   await expect(page.getByTestId("setup-modal")).toHaveCount(0);
 }
@@ -144,7 +148,6 @@ test("idle nudges: level 1, then level 2 from a different bot, at most 2 per tur
   // a new game started from this page (same seat: it also opens on your move at turn 0) gets its own nudges
   await page.getByTestId("btn-new").click();
   await page.getByTestId("seat").selectOption("0");
-  for (const i of [0, 1, 2]) await page.getByTestId(`opp-${i}`).selectOption(WR);
   await page.getByTestId("start").click();
   await expect(page.getByTestId("setup-modal")).toHaveCount(0);
   await expect.poll(async () => (await app(page)).awaiting, { timeout: 30_000 }).toBe("human");
@@ -174,4 +177,37 @@ test("idle nudges reset on input and after an action, and pause while a modal is
   await page.locator("[data-modal=cancel]").click();
   await expect(page.getByTestId("setup-modal")).toHaveCount(0);
   await expect(botLines(page)).toHaveCount(n0 + 1, { timeout: 10_000 }); // resumes once it is closed
+});
+
+/** A scripted API human that never builds after setup (so it holds cards) until it may offer a trade. */
+async function toTradeTurn(request: APIRequestContext, seed: number) {
+  let s = await (await request.post("/api/games", { data: { seed, human_seat: 0, opponents: [WR, WR, WR] } })).json();
+  const post = async (path: string, data: object) =>
+    (await request.post(`/api/games/${s.id}/${path}`, { data: { version: s.version, ...data } })).json();
+  for (let i = 0; i < 4000 && !s.done && !s.can_offer; i++) {
+    if (s.awaiting === "ai") s = await post("step", { n: 1 });
+    else if (!s.legal.length) s = await post("trade", { kind: s.trade.stage === "responding" ? "reject" : "cancel" });
+    else {
+      const g = (s.initial_phase ? ["settlement", "road"] : ["discard", "robber", "roll", "end"])
+        .find((x) => s.legal.some((a: any) => a.group === x));
+      s = await post("action", { index: (g ? s.legal.find((a: any) => a.group === g) : s.legal[0]).index });
+    }
+  }
+  return s;
+}
+
+test("idle nudges pause while the trade window is open", async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const s = await toTradeTurn(request, 300962);
+  expect(s.can_offer).toBeTruthy();
+  await page.goto(`/?still&fast&nudge_ms=6000#g=${s.id}`);
+  await expect(page.getByTestId("btn-trade")).toBeEnabled({ timeout: 30_000 });
+  await page.getByTestId("btn-trade").click();
+  await expect(page.getByTestId("trade-window")).toBeVisible();
+  const n0 = await botLines(page).count();
+  await page.waitForTimeout(8000);
+  await expect(botLines(page)).toHaveCount(n0); // 8 s without input, but the trade window is open
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("trade-window")).toHaveCount(0);
+  await expect(botLines(page)).toHaveCount(n0 + 1, { timeout: 15_000 }); // resumes once it is closed
 });

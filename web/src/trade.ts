@@ -1,7 +1,9 @@
-// Player-to-player trading UI (Spec T1): offer builder, your offer's answers + confirm, and
-// incoming offers with Accept / Decline (auto-declines after RESPOND_MS).
+// Player-to-player trading UI (Spec T1). Colonist-style trade window in the bottom dashboard: click your
+// cards to offer them and bank cards to ask for them, then trade with the bank or offer to everyone.
+// Your offer's answers + confirm, and incoming offers with Accept / Decline (auto-decline after RESPOND_MS).
 import "./trade.css";
 import type { GameState } from "./api";
+import { PLAYER_COLORS } from "./scene";
 
 const RES = ["wood", "brick", "sheep", "wheat", "ore"];
 const ICON: Record<string, string> = { wood: "🌲", brick: "🧱", sheep: "🐑", wheat: "🌾", ore: "⛰️" };
@@ -11,18 +13,24 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 export const cardsText = (c: Record<string, number>) =>
   RES.filter((r) => c[r]).map((r) => `${c[r]} ${ICON[r]}`).join(" + ");
 
+/** A resource card with an optional count badge. */
+export const resCard = (r: string, n: number, attrs: string, label: string) =>
+  `<button class="rcard res-${r}" ${attrs} aria-label="${label}" title="${label}"><span aria-hidden="true">${ICON[r]}</span>${n ? `<b>${n}</b>` : ""}</button>`;
+
 export interface TradeHost {
   send(body: Record<string, unknown>): Promise<void>;
+  bank(plan: { give: string; get: string }[]): Promise<void>;
+  refresh(): void;
   pname(color: string): string;
   busy(): boolean;
 }
 
 export class TradeUI {
   root: HTMLElement;
-  building = false;
+  building = false; // the trade window is open
   give: Record<string, number> = {};
   get: Record<string, number> = {};
-  to = "all";
+  private entered = false;
   private s: GameState | null = null;
   private timer = 0;
   private timerKey = "";
@@ -33,10 +41,9 @@ export class TradeUI {
     this.root = document.createElement("div");
     this.root.id = "trade-root";
     document.body.appendChild(this.root);
-    this.root.addEventListener("click", (e) => this.onClick(e));
-    this.root.addEventListener("change", (e) => {
-      const t = e.target as HTMLSelectElement;
-      if (t.dataset.testid === "offer-to") this.to = t.value;
+    this.root.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest("button") as HTMLButtonElement | null;
+      if (b) this.handle(b);
     });
     this.reset();
   }
@@ -44,11 +51,32 @@ export class TradeUI {
   private reset() {
     this.give = Object.fromEntries(RES.map((r) => [r, 0]));
     this.get = Object.fromEntries(RES.map((r) => [r, 0]));
-    this.to = "all";
+    this.entered = false;
   }
 
-  openBuilder() { this.reset(); this.building = true; this.render(this.s); }
-  close() { this.building = false; this.render(this.s); }
+  /** Your turn, no offer in flight, and the players or the bank will trade with you. */
+  canOpen(s: GameState | null): boolean {
+    return !!s && s.awaiting === "human" && !s.trade && (s.can_offer || s.legal.some((a) => a.group === "trade"));
+  }
+
+  /** Closes the window once trading stops being possible and clamps the offer to your hand. */
+  sync(s: GameState | null): boolean {
+    this.s = s;
+    if (this.building && !this.canOpen(s)) this.building = false;
+    if (this.building && s) { const h = this.hand(s); for (const r of RES) this.give[r] = Math.min(this.give[r], h[r] ?? 0); }
+    return this.building;
+  }
+
+  open() { if (!this.canOpen(this.s)) return; this.reset(); this.building = true; this.host.refresh(); }
+  close() { this.building = false; this.host.refresh(); }
+
+  /** One of your cards was clicked: open the window if needed and offer one more of it. */
+  addGive(r: string) {
+    if (!this.s || (!this.building && !this.canOpen(this.s))) return;
+    if (!this.building) { this.reset(); this.building = true; }
+    if (this.give[r] < (this.hand(this.s)[r] ?? 0)) { this.give[r]++; this.get[r] = 0; }
+    this.host.refresh();
+  }
 
   /** True while an incoming offer waits for the human (the action bar is empty then). */
   incomingOpen(s: GameState | null = this.s) {
@@ -60,8 +88,6 @@ export class TradeUI {
     let html = "", kind = "";
     if (s && this.incomingOpen(s)) { html = this.incoming(s); kind = "incoming"; }
     else if (s && s.trade && s.trade.offerer === s.human) { html = this.status(s); kind = "status"; }
-    else if (s && this.building && s.can_offer) { html = this.builder(s); kind = "builder"; }
-    else this.building = false;
     if (kind && kind === this.kind) html = html.replace('class="trade-box', 'class="trade-box steady'); // animate only on entry
     if (html !== this.html) this.root.innerHTML = this.html = html; // identical: keep the DOM (and the countdown)
     this.kind = kind;
@@ -70,24 +96,58 @@ export class TradeUI {
 
   private hand(s: GameState) { return s.players.find((p) => p.is_human)?.hand || {}; }
 
-  private builder(s: GameState) {
-    const h = this.hand(s);
-    const chip = (side: "give" | "get", r: string) => {
-      const n = (side === "give" ? this.give : this.get)[r];
-      const max = side === "give" ? h[r] ?? 0 : 9;
-      return `<div class="tchip res-${r}"><button data-t="${side}-minus" data-r="${r}" data-testid="${side}-${r}-minus" ${n ? "" : "disabled"}>−</button>`
-        + `<span>${ICON[r]}<b>${n}</b></span>`
-        + `<button data-t="${side}-plus" data-r="${r}" data-testid="${side}-${r}-plus" ${n < max ? "" : "disabled"}>+</button></div>`;
+  /** Lowest bank/port rate for giving r right now (Infinity if you can't). */
+  private rate(s: GameState, r: string) {
+    return Math.min(...s.legal.filter((a) => a.group === "trade" && a.target?.give === r).map((a) => a.target!.n!));
+  }
+
+  /** The offer as a list of bank trades (each: rate x give for 1 get), or null if the bank can't do it. */
+  bankPlan(s: GameState): { give: string; get: string }[] | null {
+    const units: string[] = [];
+    for (const r of RES) {
+      if (!this.give[r]) continue;
+      const n = this.rate(s, r);
+      if (!isFinite(n) || this.give[r] % n) return null;
+      for (let i = 0; i < this.give[r] / n; i++) units.push(r);
+    }
+    const wants = RES.flatMap((r) => Array<string>(this.get[r]).fill(r));
+    if (!units.length || units.length !== wants.length || RES.some((r) => this.get[r] > (s.bank[r] ?? 0))) return null;
+    return units.map((g, i) => ({ give: g, get: wants[i] }));
+  }
+
+  /** Bank row (click to ask for a card) and the offer: players ▼ what you get, you ▲ what you give. */
+  panels(s: GameState): string {
+    const line = (side: "get" | "give") => {
+      const o = side === "get" ? this.get : this.give;
+      const cards = RES.filter((r) => o[r]).map((r) => resCard(r, o[r], `data-t="${side}-minus" data-r="${r}" data-testid="offer-${side}-${r}"`,
+        `${side === "get" ? "Asking for" : "Offering"} ${o[r]} ${r}, click to remove one`)).join("");
+      return cards || `<span class="muted">${side === "get" ? "Click a card above to ask for it" : "Click your cards below to offer them"}</span>`;
     };
-    const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
-    const opps = s.players.filter((p) => !p.is_human);
-    return `<div class="trade-box" data-testid="offer-builder"><h3>Offer a trade</h3>
-      <div class="trade-row"><span class="lbl">You give</span>${RES.map((r) => chip("give", r)).join("")}</div>
-      <div class="trade-row"><span class="lbl">You get</span>${RES.map((r) => chip("get", r)).join("")}</div>
-      <label class="trade-to">To <select data-testid="offer-to"><option value="all">Everyone</option>${opps.map((p) =>
-        `<option value="${p.color}" ${this.to === p.color ? "selected" : ""}>${esc(this.host.pname(p.color))}</option>`).join("")}</select></label>
-      <div class="trade-actions"><button data-t="close" class="ghost" data-testid="offer-close">Close</button>
-      <button data-t="send" class="primary" data-testid="offer-send" ${sum(this.give) && sum(this.get) ? "" : "disabled"}>Send offer</button></div></div>`;
+    const enter = this.entered ? "" : " enter"; // the open animation plays once, not on every re-render
+    this.entered = true;
+    return `<div class="tw${enter}" data-testid="trade-window">
+      <div class="dpanel tw-bankrow">${RES.map((r) => resCard(r, 0, `data-t="want" data-r="${r}" data-testid="want-${r}" ${this.get[r] >= 9 ? "disabled" : ""}`,
+        `Ask for 1 ${r} (bank has ${s.bank[r] ?? 0})`)).join("")}
+        <button class="rcard dev" disabled aria-label="Development cards can't be traded" title="Development cards can't be traded"><span aria-hidden="true">?</span></button>
+        <span class="tw-bankico" aria-hidden="true" title="Bank">🏛</span></div>
+      <div class="dpanel tw-offer">
+        <div class="tw-line" role="group" aria-label="You get"><span class="tw-who" aria-hidden="true">👥</span><span class="tw-arrow in" aria-hidden="true">▼</span>${line("get")}</div>
+        <div class="tw-line" role="group" aria-label="You give"><span class="tw-who me" style="--pc:${PLAYER_COLORS[s.human] || "#fff"}" aria-hidden="true"></span><span class="tw-arrow out" aria-hidden="true">▲</span>${line("give")}</div>
+      </div></div>`;
+  }
+
+  /** Right-hand column while trading: bank, players (each ticked when that trade is possible), close. */
+  column(s: GameState): string {
+    const sum = (o: Record<string, number>) => RES.reduce((a, r) => a + o[r], 0);
+    const bankOk = !!this.bankPlan(s);
+    const playersOk = s.can_offer && sum(this.give) > 0 && sum(this.get) > 0;
+    const rates = RES.filter((r) => isFinite(this.rate(s, r))).map((r) => `${this.rate(s, r)} ${ICON[r]}`).join(", ");
+    const bankTip = rates ? `Trade with the bank: ${rates} for 1 card` : "Trade with the bank: needs 4 of a kind (3 or 2 at your ports)";
+    const ok = `<i class="ok" aria-hidden="true">✓</i>`;
+    return `<div class="dash-side tw-col">
+      <button class="tw-btn" data-t="bank" data-testid="trade-bank" ${bankOk ? "" : "disabled"} aria-label="Trade with the bank" title="${esc(bankTip)}"><span aria-hidden="true">🏛</span>${bankOk ? ok : ""}</button>
+      <button class="tw-btn" data-t="players" data-testid="trade-players" ${playersOk ? "" : "disabled"} aria-label="Offer to all players" title="${s.can_offer ? "Offer to all players" : "Players only trade after you roll"}"><span aria-hidden="true">👥</span>${playersOk ? ok : ""}</button>
+      <button class="tw-btn close" data-t="close" data-testid="trade-close" aria-label="Close trade" title="Close (Esc)">✕</button></div>`;
   }
 
   private status(s: GameState) {
@@ -124,23 +184,27 @@ export class TradeUI {
     if (key) this.timer = window.setTimeout(() => { if (this.timerKey === key && !this.host.busy()) void this.host.send({ kind: "reject" }); }, RESPOND_MS);
   }
 
-  private onClick(e: Event) {
-    const b = (e.target as HTMLElement).closest("button") as HTMLButtonElement | null;
-    if (!b || b.disabled || this.host.busy()) return;
+  /** Clicks from the trade window (dashboard) and from #trade-root (answers, incoming offers). */
+  handle(b: HTMLButtonElement) {
+    if (b.disabled || this.host.busy()) return;
     const r = b.dataset.r!;
     const bump = (mine: Record<string, number>, other: Record<string, number>, d: number) => {
-      mine[r] = Math.max(0, mine[r] + d);
+      mine[r] = Math.max(0, Math.min(9, mine[r] + d));
       if (mine[r]) other[r] = 0; // a resource is either given or asked for
-      this.render(this.s);
+      this.host.refresh();
     };
     switch (b.dataset.t) {
-      case "give-plus": bump(this.give, this.get, 1); break;
-      case "give-minus": bump(this.give, this.get, -1); break;
-      case "get-plus": bump(this.get, this.give, 1); break;
+      case "want": bump(this.get, this.give, 1); break;
       case "get-minus": bump(this.get, this.give, -1); break;
+      case "give-minus": bump(this.give, this.get, -1); break;
       case "close": this.close(); break;
-      case "send": {
-        const body = { kind: "offer", give: { ...this.give }, get: { ...this.get }, to: this.to === "all" ? null : this.to };
+      case "bank": {
+        const plan = this.s && this.bankPlan(this.s);
+        if (plan) { this.building = false; void this.host.bank(plan); }
+        break;
+      }
+      case "players": {
+        const body = { kind: "offer", give: { ...this.give }, get: { ...this.get }, to: null };
         this.building = false;
         void this.host.send(body);
         break;

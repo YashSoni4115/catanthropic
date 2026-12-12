@@ -299,9 +299,9 @@ export class VoiceUI {
     this.version = s.version;
   }
 
-  /** Paused while a modal, a popover or the offer builder is open, or the tab is hidden. */
+  /** Paused while a modal, a popover or the trade window (bank and player offers) is open, or the tab is hidden. */
   private nudgePaused(): boolean {
-    return document.hidden || !!document.querySelector("#modal-root .modal, [data-testid=offer-builder]")
+    return document.hidden || !!document.querySelector("#modal-root .modal, [data-testid=trade-window]")
       || !document.getElementById("popover")?.hidden;
   }
 
