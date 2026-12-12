@@ -369,7 +369,7 @@ Gates (binary, before the VA5 commit):
     - The trade window opens pre-filled (give, get, target), and the chat shows "offer ready: 2 wheat for 1 ore to red, press Offer to send".
     - Nothing goes out until you press Offer. The bots decide through the unchanged trade flow.
     - Every bot you asked answers in chat. The answer agrees with its real decision, and the reason it states comes from its own trade logic. It may bluff about the reason, per its VA4 index, never about the decision.
-  - **Parser (held-out, scored once):** clear offers 65 of 65 exact (gate >= 0.95); false offers 0 of 30 (gate <= 0.02); hard cases 16 of 17 (reported only). The post-gate vetoes from review round 1 change none of the 224 labelled messages, so these numbers hold for the shipped parser too.
+  - **Parser (held-out, scored once):** clear offers 65 of 65 exact (gate >= 0.95); false offers 0 of 30 (gate <= 0.02); hard cases 16 of 17 (reported only). The post-gate vetoes from the review (PM-accepted 2026-12-12) change none of the 224 labelled messages, so these numbers hold for the shipped parser too.
   - **0 trades without confirmation:**
     - API test: a typed offer through `/chat` and any `/parse` call never reach the engine (no `_apply` call, same version, no trade, no bot reply, the stored game unchanged).
     - Playwright: typing pre-fills the window, and no `/trade` or `/action` request goes out until Offer is pressed; then exactly the draft is sent. An offer you can't afford shows the warning, and both the Offer and the bank buttons stay disabled.
@@ -390,6 +390,7 @@ Gates (binary, before the VA5 commit):
   - **Tests and review:** full suite 584 passed; Playwright 22 of 22 (the new `va5.spec.ts` included); `reviewer` APPROVE (rounds 2 and 3; round 1 CHANGES REQUESTED, fixed).
   - **Caveat:** the dev wrote both the labelled set and the parser, so the parser numbers likely flatter it. Your typed offers in the play-test are the real check.
   - **Next:** Yash tries a few typed offers in his play-test (questions below).
+- 2026-12-12 (pm review of VA5): accepted. The post-gate parser change (vetoes for refusals and take-backs and for unreadable counts, plus "don't" matching the old veto) is **PM-accepted 2026-12-12**: the vetoes only stop drafts, all 224 labelled parses stay identical, and nothing executes without your click, so a missed draft costs little. VA6 (trust) and VA7 (acting on talk) wait for Yash's play-test and feedback.
 
 ### VA0 implementation notes
 - `catan_rl/voice/`: `profile.py` (sampler, voice RNG = numpy SeedSequence over integers only), `shared.py` (the only door from the game: public state, public action, shared events), `intents.py` (40 intent types; facts name players "me", "you" and colours; every intent carries the public stats table), `rate.py`, `templates.py`, `validator.py`, `backends.py` (`template` default, `llm`, `off`; `CATAN_VOICE`, `CATAN_VOICE_ADAPTER`, `CATAN_VOICE_BUDGET`), `prompts.py` (pure Python: student and teacher prompts), `director.py` (per-game state).
@@ -619,7 +620,7 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
     - "some wheat for ore" got "not an offer", matching its label (count unclear).
   - The one hard miss: "ill do 2 for 1, wheat for ore" parses as 1 wheat for 1 ore; the label is 2 wheat for 1 ore.
   - Caveat: the dev wrote both the set and the parser, so shared phrasing likely flatters these numbers. Yash's typed offers in the play-test are the real check.
-- **Post-gate parser change (review round 1):** vetoes for refusals, take-backs and unreadable counts, plus apostrophes dropped inside words (details in Deviations, VA5). Identical results on all 224 labelled messages, so the numbers above describe the shipped parser too.
+- **Post-gate parser change (review rounds 1-3; PM-accepted 2026-12-12):** vetoes for refusals, take-backs and unreadable counts, plus apostrophes dropped inside words (details in Deviations, VA5). Identical results on all 224 labelled messages, so the numbers above describe the shipped parser too.
 
 ## Deviations
 - Talk rate priority (spec: "robbed" is always eligible): only robberies between the speaker and you are priority (you robbed the speaker, or the speaker robbed you). Bot-to-bot robberies are optional (0.35 x chattiness). With every robbed bot as priority, L2 games averaged 40 lines, 14 of them bot-to-bot robbery reactions, above the 15-35 target. Accepted answers to your offers are priority, rejections optional. Longest road / largest army: priority for the bot that takes or loses it and for every bot when you take it; optional for bystanders otherwise (including when you lose it to a bot); no line when you lose it and nobody takes it. Greetings (version 0) do not start a cooldown.
@@ -796,7 +797,7 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
     - The model is asked only about lines with two different resources, an exchange word and nothing ruling an offer out (past trades, the bank, "never", ...).
     - Its JSON counts only if it names resources that are in the line, counts above 1 that the line says, and the same target the rules read.
     - A target that is you, or not in the game, means "not an offer". A vague count ("some wheat for ore") is not an offer unless the model gives a grounded one.
-    - **Post-gate change (review rounds 1-2, after the one held-out scoring; for the PM to accept or reject):**
+    - **Post-gate change (review rounds 1-3, after the one held-out scoring). PM-accepted 2026-12-12:** the vetoes only stop drafts, all 224 labelled parses stay identical, and nothing executes without your click, so a missed draft costs little.
       - Refusals and take-backs are never offers: "not", "cant", "wouldnt", "stop", "jk", "nvm" and similar words.
         - Like the frozen vetoes ("dont", "never", "bank", ...), these apply to the whole message.
         - So a real offer that also says "not picky" or "cant build without it" is not an offer either. You get a chat reply instead of a draft.
