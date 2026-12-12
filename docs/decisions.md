@@ -55,3 +55,9 @@ Evidence: Yash played a full game on the branch and was not a fan. In that game:
 Design: his answers (docs/voice.md): game-night vibe, light accents from a 4-accent PDF (General American 0.30, New York 0.10, Canadian 0.10, British London 0.50) with at least one American and one British bot per game, rare swearing, 15-25 lines a game with bot-to-bot exchanges, no repeats, hidden labels, idle nudges, real replies from a local model. VA3 drops the accent-marker gate and adds Yash's blind preference (G7) as the deciding gate.
 Alternatives rejected: the VA1 1.5B retry (same stiff style); a cloud teacher or live cloud model (Yash: local and free only); keeping accents in the words (Yash: light; the accent will come from TTS).
 Source gate: VA1 (FAIL), Yash's play-test; VA2, VA3 (docs/voice.md).
+
+## 2026-12-12: Close VA3 (templates stay) and build VA4: table politics grounded in the playing model, rules and templates, talk only.
+Evidence: VA3 FAIL on G1-G6 and on G7: in Yash's 30 blind pairs he preferred the student 3 times, the template 6 times and neither 21 times, writing what a real player would say instead (table politics, silence on boring moments, lines that fire only when true).
+Design: Spec VA4 (docs/voice.md): the bots' talk reads each bot's own playing model (L2's value head for its own odds and its ranking of the threats, the trade valuer's needs), read-only and leak-tested; a hidden per-bot bluff index (Beta(2, 5)); gang-ups, robber deflection, kingmaker talk, near-win quiet, truth conditions, heated and playful swearing, and a quiet-mode toggle. Moves never change. Roadmap after it: VA5 chat to trades, VA6 trust beliefs, VA7 acting on talk, each with its own gated spec.
+Alternatives rejected: another LLM retrain now (Yash: rules and templates first, an LLM maybe later trained on this style); changing moves in VA4 (that is VA7, with win-rate gates).
+Source gate: VA3 (FAIL, G1-G6 and G7); Yash's answers after VA3 (docs/voice.md).

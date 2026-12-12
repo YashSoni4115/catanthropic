@@ -234,6 +234,52 @@ Actions:
 Runtime: pre-gate about 20 min per candidate; teacher at most 3 h; SFT 1-2 h; eval about 20 min. The Mac must be plugged in with the lid open (clamshell sleep paused VA1 for 3 h).
 Selection bias: the teacher is picked on pre-gate seeds only; the held-out range is used once; G7 pairs come from held-out intents.
 
+## Yash's answers after VA3 (2026-12-12)
+- G7 FAIL (student 3, template 6, neither 21 of 30). His 21 freeform answers (runs/VA3/overnight/eval/g7/g7_answers.json) describe table politics, silence on boring moments, and lines that fire only when true.
+- Next step: rules + templates now (an LLM maybe later, trained on this style). Swearing: more in heated moments, plus playful lines at players ("haha fuck you red", "gg fuckers") now and then; never about who someone is. Kingmaker talk: yes.
+- "I really want the playing model and the LLM to communicate with each other": all three stages, in order: (a) the playing model tells the talk what it really thinks; (b) typed trade offers become real offers that the bot's trade brain answers; (c) bots act on their talk (with win-rate testing).
+- Honesty: "a bluffing index for every bot", and each player keeps a belief about each other player's bluffing that updates as lies come out. A bluff index ships in VA4; the trust beliefs are their own stage (VA6).
+- "A toggleable version with just chat ... that speaks way less": a quiet mode toggle.
+
+## Spec VA4: table politics grounded in the playing model (talk only)
+Goal: bots talk like real players about the real game: who the playing model really thinks is the threat, their real odds and needs (bluffing per a hidden per-bot bluff index), heated and playful swearing, kingmaker talk, silence when there is nothing to say, and a quiet-mode toggle. Moves never change.
+Why now: Yash's answers above.
+Scope: `catan_rl/voice/` (profile, intents, rate, templates and pools, validator, director), `catan_rl/web/session.py` (model signals for the director), `web/src/voice.ts` and `voice.css` (quiet toggle), tests, docs. Out of scope: any change to moves (L2, the trade valuer, trade rules, env, engine), LLM training, chat-to-trade (VA5), trust beliefs (VA6), acting on talk (VA7), audio, merging to main.
+Design:
+1. Model signals, read-only, computed for each L2 bot after each action from its own playing model:
+   - own_odds: L2's value head on the bot's own per-viewer observation.
+   - threat: for each other player, the value head on that player's PUBLIC view, using the trade valuer's dV_partner machinery (hidden hand filled from public counts and estimates, never true identities). This is the bot's own ranking of who is winning.
+   - needs: the valuer's marginal value per resource for the bot (its top 1-2 wanted resources), and the dice number whose production helps it most (its own buildings' numbers weighted by needs).
+   - move reasons: for the bot's own robber moves, the victim's rank in its threat list.
+   Non-L2 bots fall back to public heuristics (visible VP, card counts). Signals are deterministic (no RNG). They are the speaker's own beliefs, so saying them reveals nothing about anyone else's hidden cards; the speaker's own hand may shape its own odds and needs (its own information).
+2. Bluff index: a hidden per-bot trait drawn once per game from the voice RNG, Beta(2, 5) (mean about 0.29). It is the chance that a statement about the bot's own odds, needs or plans is a bluff (swapped or inverted, e.g. asks for brick when it needs ore, "im cooked" when it is ahead). Stored in the saved game, never sent to the browser.
+3. Politics and truth (his freeform answers as the source; his lines become templates, verbatim where they fit):
+   - leader_target: when the bot's top threat (bot or you) builds, takes a title or reaches 7+ visible VP, another bot calls for a gang-up: "someone get this guy", "yo target red", "bro someone block this guy", "this guy needs to be stopped". No call if the caller itself is the bigger threat.
+   - robber_deflect: after someone else's 7 or knight, a bot that is not the top threat points the robber at the top threat: "put it on red hes cooking". Never names itself.
+   - robbed_or_blocked_not_leader: robbed or blocked while someone else is the bigger threat: "why'd you rob me and not red, he's at 8".
+   - kingmaker: when a bot's own_odds are very low and the top threat is at 8+ VP, at most once per game it declares for the runner-up: "bro orange im gonna sell my soul to blue to make sure u dont win". Talk only.
+   - near_win_quiet: a bot at 8+ visible VP says only must-say lines (replies, game over); none at 9 on its own builds.
+   - Silence: no line for the bot's own opening settlements, own routine trades or own dev buys, except when a truth condition below fires.
+   - Truth conditions: a discard line only when the bot really discards ("fuck i gotta discard my shit now", swearing per profile); "finally some <res>" only when the bot gets a resource among its top needs (or asked for it in its own offers at least twice this game); "haha fuck you <previous>" only when the bot takes a title FROM someone; "can i get a <N> bro please" before a roll after a drought, with N from its needs; "had to do it my bad" after it robs someone who is not its top threat.
+   - Slang pool in his voice: "ur cooked", "we love 6s" (a 6 pays it), "we eating good" (big production), "gg fuckers" (game over, salty only), "you're getting targetted all game now ngl".
+4. Swearing (heated and playful): profanity draw none 0.30, mild 0.40, salty 0.30. Heated moments (robbed, discarding, losing or stealing a title, game over, the second idle nudge) may swear; salty bots may use strong words there and playful lines at players. Validator: allow "fuck you <player>" and "gg fuckers" only in heated intents, at most 2 such lines per game; never about identity, looks or family, no slurs, threats or sexual content (known-bad tests stay).
+5. Quiet mode: a toggle in the chat panel (saved in localStorage and sent to the server for the game). In quiet mode bots speak only when you talk to them, about trades with you, idle nudges, and game over. Default: full.
+6. Amount in full mode: mean 15-25 bot lines per game, max 30, 0 repeats.
+Seeds: VA4 test-only 301000-301099 (gates on 301000-301049, tuning on 301050-301099).
+Gates (binary, before the VA4 commit; 50 simulated L2 games on 301000-301049):
+- Full Python suite and all Playwright tests green. Leak tests for every new intent AND the model signals: redeal the other players' hidden hands (same counts) and all signals and lines are identical. No-regress: moves identical with voice off, full, quiet, chat spam and nudges on at least 10 games. Template determinism across PYTHONHASHSEED.
+- Truth: 0 lines whose trigger condition is false (a test per condition). Threat lines name the bot's top threat unless that line is a bluff; pooled over the 50 games, each bot's realized bluff rate is within +-0.10 of its index.
+- Politics: in >= 80% of games where someone reaches 7+ visible VP, at least one leader_target or robber_deflect line.
+- Near win: bots at 8+ visible VP produce 0 optional lines.
+- Amount: full mode mean in [15, 25] and max <= 30; quiet mode mean <= 5 unprompted lines per game.
+- Swearing: 0 swears from none-profile bots; 0 strong swears outside heated intents; at most 2 "fuck you <player>"-type lines per game; overall swear rate <= 12% and strong <= 6% of lines.
+- `reviewer` APPROVE. Then Yash play-tests full and quiet mode and says whether it is better (recorded here).
+
+## Roadmap after VA4 (each gets its own spec with gates before any work)
+- VA5, chat to trades (b): a typed offer ("red ill give u 2 wheat for an ore") is parsed (rules first, the local reply model for fuzzy text) into a structured offer, shown in the trade builder for you to confirm, then sent through the engine's trade flow; the bot's valuer decides and it answers in chat. Gates: parse accuracy on a labelled set, 0 trades without your confirmation, the valuer unchanged.
+- VA6, trust beliefs: bots make checkable claims about themselves (resources, dev cards, plans); a claim is proven true or false only from public evidence (the belief tracker); each bot keeps a Beta trust score per other player (including you, from your chat claims) that updates when claims resolve; talk reacts ("red you lied about the wheat", ignoring a known liar's plea). Per-observer leak tests.
+- VA7, acting on talk (c): ganging up, kingmaking and trust change bot actions (robber targets, refusing trades with the leader) as a rule overlay on L2. Win-rate evals on fresh seeds with paired, seed-clustered CIs and gates written first (for example: the overlay must not cut L2's win rate unless it is in kingmaker mode, and must lower the leader's win rate).
+
 ## Status
 - 2026-12-09: VA0 and VA1 specs written (pm). Implementation handed to the worker chat "Voice agents worker (VA0 + VA1)" in this worktree. The PM chat ("LLM training for voice agents") checks in periodically and may send steering messages.
 - 2026-12-09 (dev): baseline at ca82e54 measured before any change: 150 passed in 174 s (the "about 18 min" above was an older machine state).
