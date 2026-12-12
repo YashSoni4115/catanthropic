@@ -6,7 +6,9 @@ entries for other tones are left out. One flavour draw is shared by all options 
 regional word from the bot's accent (probability ``MARKER_P``), and for bots that swear a rare mild word in
 ``{dmn}`` slots (``SWEAR_P``). Escalation entries (robbed in two robber moves in a row, lost one point short, the
 second idle nudge) carry ``{wow}``: strong only for salty bots. The director serves the first option that passes
-the validator and its no-repeat memory. Pools live in ``template_pools.py``; ``force`` (tests) picks the entry
+the validator and its no-repeat memory. VA3 student lines get the same flavour from this code at serve time: the
+swearing the template line for the same intent, bot and line seed would carry (``with_swear``) and a regional word
+(``with_marker``). Pools live in ``template_pools.py``; ``force`` (tests) picks the entry
 and flavour instead of the RNG so the content gate can sweep every combination.
 """
 from __future__ import annotations
@@ -206,13 +208,42 @@ def options(intent, profile: VoiceProfile, rng: Optional[np.random.Generator], f
         return [_render(e, slots, lvl, force.get("dmn", 0) if lvl else 0, force.get("wow", 0),
                         marks[k % len(marks)] if k >= 0 else None, intent.type)]
     assert rng is not None
+    marker, dmn, wow, order = _draws(pool, profile, rng)
+    return [_render(pool[i], slots, lvl, dmn, wow, marker, intent.type) for i in order]
+
+
+def _draws(pool: List[E], profile: VoiceProfile, rng: np.random.Generator) -> Tuple[Optional[tuple], int, int, List[int]]:
+    """A template line's flavour draw and entry order, in this exact sequence (template lines depend on it): the
+    regional word, the mild word for bots that swear, the escalation word, then the weighted random order."""
     marker = draw_marker(profile, rng)
-    dmn = int(lvl > 0 and rng.random() < SWEAR_P)
+    dmn = int(LEVEL[profile.profanity] > 0 and rng.random() < SWEAR_P)
     wow = int(rng.integers(3))
     w = np.array([TONE_WEIGHT if e.tones is not None else 1.0 for e in pool])
     keys = rng.random(len(pool)) ** (1.0 / w)  # weighted random order (Efraimidis-Spirakis)
-    order = sorted(range(len(pool)), key=lambda i: -keys[i])
-    return [_render(pool[i], slots, lvl, dmn, wow, marker, intent.type) for i in order]
+    return marker, dmn, wow, sorted(range(len(pool)), key=lambda i: -keys[i])
+
+
+def swear_flavour(intent, profile: VoiceProfile, seed_ints: Tuple[int, ...]) -> Optional[str]:
+    """The swearing the template line for this intent, bot and line seed carries (PM decision 2026-12-11 16:55, for
+    v3 student lines): the template line's own draw on its own stream, and its first entry decides. An escalation
+    entry gives its ``{wow}`` word at the bot's level (bro / holy crap / holy shit ...), a ``{dmn}`` entry the mild
+    word when drawn (``SWEAR_P``, never for clean profiles), any other entry nothing."""
+    pool = entries(intent, profile.tone)
+    if not pool:
+        return None
+    _, dmn, wow, order = _draws(pool, profile, voice_rng(LINE_STREAM, *seed_ints))
+    e, lvl = pool[order[0]], LEVEL[profile.profanity]
+    if "{wow}" in e.text:
+        return WOW[lvl][wow % len(WOW[lvl])]
+    return DMN[lvl].strip() if dmn and "{dmn}" in e.text else None
+
+
+def with_swear(text: str, intent, profile: VoiceProfile, seed_ints: Tuple[int, ...]) -> str:
+    """A v3 student line as served: the template line's swearing (``swear_flavour``) opens it ("holy crap, ...")."""
+    w = swear_flavour(intent, profile, seed_ints) if text.strip() else None
+    if not w or text.lower().startswith(w):
+        return text
+    return f"{w.upper()}, {text}" if text.isupper() else f"{w}, {text[:1].lower() + text[1:]}"
 
 
 def realize(intent, profile: VoiceProfile, rng: Optional[np.random.Generator], force: Optional[Dict[str, int]] = None) -> str:

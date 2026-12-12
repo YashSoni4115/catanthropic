@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Spec VA3 overnight chain (docs/voice.md): intent games (VA2 director, chat context) -> teacher (prompt v3, sequential
-# best of 3) -> SFT data (v3 student prompt) -> LoRA SFT of the 0.5B student -> held-out eval (G1-G6; G4 served through
+# Spec VA3 overnight chain (docs/voice.md): intent games (VA2 director, chat context) -> teacher (prompt v3.2, sequential
+# best of 3, swear-free) -> SFT data (v3 student prompt) -> LoRA SFT of the 0.5B student -> held-out eval (G1-G6; G4 served through
 # the director) -> gates.json, plus Yash's G7 file (eval/g7/g7_pairs.md, key apart).
 # Launch (worktree root; Mac plugged in, lid open, nothing else heavy; only after the PM's go):
 #   scripts/notify_run.sh VA3_overnight -- env TEACHER=<pre-gate pick> bash scripts/va3_overnight.sh
@@ -74,7 +74,7 @@ stamp "(a) intents: data $DATA_SEED_BASE.. ($DATA_GAMES games), held-out $HELD_S
 "$PY" -m catan_rl.voice.va3 select --pool "$OUT/pool_data.jsonl" --per-game "$PER_GAME" --target "$TARGET_INTENTS" --out "$OUT/intents_data.jsonl"
 "$PY" -m catan_rl.voice.va3 select --pool "$OUT/pool_heldout.jsonl" --per-game "$HELD_PER_GAME" --target 0 --out "$OUT/intents_heldout.jsonl"
 
-stamp "(b) teacher $TEACHER (prompt v3, sequential best of 3, batch $TEACHER_BATCH, at most ${TEACHER_MAX_S}s)"
+stamp "(b) teacher $TEACHER (prompt v3.2, sequential best of 3, swear-free, batch $TEACHER_BATCH, at most ${TEACHER_MAX_S}s)"
 "$PY" -m catan_rl.voice.va3 teacher --model "$TEACHER" --intents "$OUT/intents_data.jsonl" --out "$OUT/teacher_lines.jsonl" \
     --batch "$TEACHER_BATCH" --max-seconds "$TEACHER_MAX_S"
 

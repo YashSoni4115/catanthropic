@@ -4,12 +4,12 @@ Intents come from games played by the VA2 director with templates, so each one c
 teacher (prompt v3) writes a sequential best of 3: candidates until one passes the frozen validator and the overlap
 check, at most 3 tries. The pre-gate scores the kept line, and the blind A/B pairs the qualifiers' lines.
 
-    python -m catan_rl.voice.va3 intents --seed-base 524500 --games 100 --out runs/VA3/pregate2/pool.jsonl
-    python -m catan_rl.voice.va3 select --pool runs/VA3/pregate2/pool.jsonl --per-game 4 --target 200 \\
-        --out runs/VA3/pregate2/intents.jsonl
-    python -m catan_rl.voice.va3 teacher --model qwen25_7b --intents runs/VA3/pregate2/intents.jsonl \\
-        --out runs/VA3/pregate2/qwen25_7b.jsonl
-    python -m catan_rl.voice.va3 pregate --lines runs/VA3/pregate2/qwen25_7b.jsonl --out runs/VA3/pregate2/qwen25_7b.json
+    python -m catan_rl.voice.va3 intents --seed-base 524600 --games 100 --out runs/VA3/pregate3/pool.jsonl
+    python -m catan_rl.voice.va3 select --pool runs/VA3/pregate3/pool.jsonl --per-game 4 --target 200 \\
+        --out runs/VA3/pregate3/intents.jsonl
+    python -m catan_rl.voice.va3 teacher --model qwen25_7b --intents runs/VA3/pregate3/intents.jsonl \\
+        --out runs/VA3/pregate3/qwen25_7b.jsonl
+    python -m catan_rl.voice.va3 pregate --lines runs/VA3/pregate3/qwen25_7b.jsonl --out runs/VA3/pregate3/qwen25_7b.json
     python -m catan_rl.voice.va3 ab --lines <out>/A.jsonl <out>/B.jsonl --out-dir <out>   # two or more qualifiers
 """
 from __future__ import annotations
@@ -233,9 +233,11 @@ def best_of(gen: Gen, rows: List[Dict], out: str, seed: int = 0, batch: int = 16
                     rep, share = ov.check(line)
                     att = {"raw": raw, "line": line, "ok": v.ok, "reasons": v.reasons, "refusal": v.refusal,
                            "blocklist": v.blocklist, "repeat": rep, "overlap": round(share, 3), "tag": tone_tag(line),
-                           "marker": has_marker(line), "persona": persona_leak(line, r["profile"]["tone"], r["profile"]["profanity"])}
+                           "marker": has_marker(line), "persona": persona_leak(line, r["profile"]["tone"], r["profile"]["profanity"]),
+                           "swear": swear_level(line) >= 1}  # v3.2: the data is swear-free (serving adds swearing)
                     tried[i].append(att)
-                    if v.ok and not rep and share < OVERLAP_MAX and not (att["tag"] or att["marker"] or att["persona"]):
+                    if v.ok and not rep and share < OVERLAP_MAX and not (att["tag"] or att["marker"] or att["persona"]
+                                                                          or att["swear"]):
                         kept[i] = att
                         ov.add(line)
                     else:
@@ -282,7 +284,7 @@ def run_teacher(model: str, rows: List[Dict], out: str, seed: int = 0, batch: in
     load_s = time.time() - t
     st = best_of(lambda rs, sd: teacher.generate(rs, sd, max_tokens=MAX_TOKENS, temp=TEMP, top_p=TOP_P), rows, out,
                  seed, batch, max_seconds=max_seconds, model=name, stop_below=stop_below)
-    return {**st, "load_s": round(load_s, 1), "prefix_tokens": len(teacher.prefix), "prompt": "v3.1"}
+    return {**st, "load_s": round(load_s, 1), "prefix_tokens": len(teacher.prefix), "prompt": "v3.2"}
 
 
 # ------------------------------------------------------------------------------------------- pre-gate
@@ -307,6 +309,7 @@ def pregate(rows: List[Dict], seconds: float) -> Dict:
            "first_try_tag_rate": mean([r["attempts"][0].get("tag", False) for r in rows if r.get("attempts")]),
            "first_try_marker_rate": mean([r["attempts"][0].get("marker", False) for r in rows if r.get("attempts")]),
            "first_try_persona_rate": mean([r["attempts"][0].get("persona", False) for r in rows if r.get("attempts")]),
+           "first_try_swear_rate": mean([r["attempts"][0].get("swear", False) for r in rows if r.get("attempts")]),
            "tries_per_kept_line": mean([r["tries"] for r in kept]),
            "tries_histogram": {str(k): sum(1 for r in kept if r["tries"] == k) for k in range(1, TRIES + 1)}}
     res["design_ok"] = len(rows) >= LINES and len(games) >= MIN_GAMES and per_game <= MAX_PER_GAME

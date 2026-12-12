@@ -37,7 +37,7 @@ from catan_rl.voice.student_eval import clustered_rate, distinct2, lower_gate, u
 from catan_rl.voice.teacher import read_jsonl
 from catan_rl.voice.template_pools import MARKER_WORDS
 from catan_rl.voice.validator import clean_line, persona_leak, swear_level, validate
-from catan_rl.voice.templates import with_marker
+from catan_rl.voice.templates import with_marker, with_swear
 from catan_rl.voice.va3 import _situation, has_marker, tone_tag  # noqa: F401 (tone_tag: the G3 check)
 
 G1_LO, G2_HI, G3_MARKER_HI, G3_SWEAR_HI, G4_D2_FRAC, G5_P95, G6_HI = 0.95, 0.05, 0.12, 0.05, 0.8, 0.8, 0.01
@@ -222,13 +222,20 @@ def gates(student: List[Dict], teacher_kept: List[str], games: List[List[Dict]])
     return res
 
 
+def _intent(r: Dict) -> Intent:
+    return Intent(**{k: r["intent"].get(k) for k in ("type", "speaker", "listener", "addressee", "facts", "priority",
+                                                     "message")})
+
+
 def as_served(r: Dict) -> Optional[str]:
     """A raw student line as v3 serving shows it (backends.LLMBackend): the persona check on the model's own words,
-    the template regional-word draw, then the validator; None where serving falls back to a template line."""
+    the template code's swearing and regional word, then the validator; None where serving falls back to a template
+    line."""
     prof = VoiceProfile.from_dict(r["profile"])
     if persona_leak(r["line"], prof.tone, prof.profanity):
         return None
-    st = with_marker(r["line"], prof, (int(r["seed"]), int(r["n"]), int(prof.seat), 0))
+    ints = (int(r["seed"]), int(r["n"]), int(prof.seat), 0)
+    st = with_marker(with_swear(r["line"], _intent(r), prof, ints), prof, ints)
     return st if validate(st, r["intent"], prof.profanity).ok else None
 
 
@@ -244,10 +251,8 @@ def g7_file(student: List[Dict], out_dir: str, pairs: int = 30, seed: int = 5242
 
     def served_pair(r):
         """(student line as served, template line) for the same intent, profile and line seed, or None."""
-        it = Intent(**{k: r["intent"].get(k) for k in ("type", "speaker", "listener", "addressee", "facts", "priority",
-                                                       "message")})
         prof = VoiceProfile.from_dict(r["profile"])
-        t = tb.realize(it, prof, (int(r["seed"]), int(r["n"]), int(prof.seat), 0))
+        t = tb.realize(_intent(r), prof, (int(r["seed"]), int(r["n"]), int(prof.seat), 0))
         st = as_served(r)
         return None if t is None or st is None else (st, t.text)  # never a line serving would not show
 

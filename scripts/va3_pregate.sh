@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
-# Spec VA3 teacher pre-gate (docs/voice.md "VA3 pre-gate", recorded before any run), attempt 2 (PM decision
-# 2026-12-11 16:15; attempt 1 spent 523900-523999, outputs in runs/VA3/pregate): intent games 524500-524599 (the
-# first 50 give the 200 intents, 4 per game), then Qwen2.5-7B's sequential best of 3 with prompt v3.1 and the same
-# scores and thresholds. A single candidate, so no A/B file (with two or more qualifiers it would be built with
+# Spec VA3 teacher pre-gate (docs/voice.md "VA3 pre-gate", recorded before any run), attempt 3 (PM decision
+# 2026-12-11 16:55; attempts 1 and 2 spent 523900-523999 and 524500-524599, outputs in runs/VA3/pregate and
+# runs/VA3/pregate2): intent games 524600-524699 (the first 50 give the 200 intents, 4 per game), then Qwen2.5-7B's
+# sequential best of 3 with prompt v3.2 (swear-free lines; a candidate that swears is not kept) and the same scores
+# and thresholds. A single candidate, so no A/B file (with two or more qualifiers it would be built with
 #   .venv-rl/bin/python -m catan_rl.voice.va3 ab --lines <out>/<q1>.jsonl <out>/<q2>.jsonl --out-dir <out>).
-# Launch (worktree root, nothing else heavy running): scripts/notify_run.sh VA3_pregate2 -- bash scripts/va3_pregate.sh
+# Launch (worktree root, nothing else heavy running): scripts/notify_run.sh VA3_pregate3 -- bash scripts/va3_pregate.sh
 set -euo pipefail
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1   # the candidates must already be in the HF cache
 cd "$(dirname "$0")/.."
 PY="$PWD/.venv-rl/bin/python"
-OUT="${OUT:-$PWD/runs/VA3/pregate2}"
-SEED_BASE="${SEED_BASE:-524500}"
+OUT="${OUT:-$PWD/runs/VA3/pregate3}"
+SEED_BASE="${SEED_BASE:-524600}"
 GAMES="${GAMES:-100}"
 TARGET="${TARGET:-200}"
 PER_GAME="${PER_GAME:-4}"
 MODELS="${MODELS:-qwen25_7b}"
-# reserved (docs/baselines.md): pre-gate attempt 2 uses games 524500-524599 only (attempt 1's 523900-523999 is spent)
-if (( SEED_BASE < 524500 || SEED_BASE + GAMES > 524600 )); then
-  echo "seed guard: the pre-gate games must stay in 524500-524599"; exit 2
+# reserved (docs/baselines.md): pre-gate attempt 3 uses games 524600-524699 only (523900-523999 and 524500-524599 are spent)
+if (( SEED_BASE < 524600 || SEED_BASE + GAMES > 524700 )); then
+  echo "seed guard: the pre-gate games must stay in 524600-524699"; exit 2
 fi
 if [[ "${GUARDS_ONLY:-0}" == 1 ]]; then echo "seed guards ok"; exit 0; fi   # tests: check the guard, run nothing
 git -C "$PWD" rev-parse --short HEAD

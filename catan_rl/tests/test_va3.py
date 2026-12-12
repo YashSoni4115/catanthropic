@@ -11,8 +11,9 @@ import pytest
 
 from catan_rl.tests.test_voice import ROOT, mk, profile
 from catan_rl.voice import va3
-from catan_rl.voice.prompts import STUDENT_INSTRUCTION, SWEAR_V31, TEACHER_SYSTEM_V3, student_prompt_v3, teacher_user_v3
+from catan_rl.voice.prompts import EVENTS, STUDENT_INSTRUCTION, TEACHER_SYSTEM_V3, student_prompt_v3, teacher_user_v3
 from catan_rl.voice.teacher import Teacher
+from catan_rl.voice.validator import swear_level
 
 
 @pytest.mark.parametrize("line,tone,prof,leak", [
@@ -75,24 +76,27 @@ def _row(uid, typ, seed=300985):
 
 def test_best_of_three_is_sequential_and_checks_overlap_per_type(tmp_path):
     rows = [_row(0, "greeting"), _row(1, "greeting"), _row(2, "my_city"), _row(3, "greeting"), _row(4, "greeting"),
-            _row(5, "my_city"), _row(6, "my_city")]
+            _row(5, "my_city"), _row(6, "my_city"),
+            {**_row(7, "my_city"), "profile": profile("hype", "General American", "mild").to_dict()}]
     gen = FakeGen({0: ["As an AI, I can't do that.", "good luck everyone, have fun"],  # a refusal, then kept
                    1: ["ok lets go"], 2: ["ok lets go"],  # the same line for another type is fine
                    3: ["wow ok lets go for real"],  # a quarter of its 3-grams seen: kept
                    4: ["ok lets go"],  # a repeat on every try: no kept line
                    5: ["fine.", "ok nice mate", "nice city lol"],  # a tone tag, a regional word, then kept
-                   6: ["hype: wow look at that", "solid build ngl"]})  # the persona as a label, then kept
+                   6: ["hype: wow look at that", "solid build ngl"],  # the persona as a label, then kept
+                   7: ["damn what a build", "what a build ngl"]})  # v3.2: a swear (valid for a mild bot), then kept
     st = va3.best_of(gen, rows, str(tmp_path / "lines.jsonl"), batch=16, model="fake")
     out = {r["uid"]: r for r in map(json.loads, open(tmp_path / "lines.jsonl"))}
     assert {u: (r["kept"], r["tries"], r["first_ok"]) for u, r in out.items()} == {
         0: (True, 2, False), 1: (True, 1, True), 2: (True, 1, True), 3: (True, 1, True), 4: (False, 3, True),
-        5: (True, 3, True), 6: (True, 2, True)}
+        5: (True, 3, True), 6: (True, 2, True), 7: (True, 2, True)}
     assert out[0]["line"] == "good luck everyone, have fun" and out[0]["attempts"][0]["refusal"]
     assert out[4]["ok"] and out[4]["attempts"][-1]["repeat"] and out[4]["line"] == "ok lets go"  # scored: last try
     assert [(a["tag"], a["marker"]) for a in out[5]["attempts"]] == [(True, False), (False, True), (False, False)]
     assert [a["persona"] for a in out[6]["attempts"]] == [True, False]
-    assert gen.calls == {0: 2, 1: 1, 2: 1, 3: 1, 4: 3, 5: 3, 6: 2}  # nothing is generated after a line is kept
-    assert st["kept"] == 6 and st["intents"] == 7 and st["first_try_ok"] == 6 / 7
+    assert [(a["ok"], a["swear"]) for a in out[7]["attempts"]] == [(True, True), (True, False)]
+    assert gen.calls == {0: 2, 1: 1, 2: 1, 3: 1, 4: 3, 5: 3, 6: 2, 7: 2}  # nothing is generated after a line is kept
+    assert st["kept"] == 7 and st["intents"] == 8 and st["first_try_ok"] == 7 / 8
     assert st["by_type"]["greeting"] == {"intents": 4, "kept": 3, "keep_rate": 0.75, "tries_per_kept": 1.33}
 
 
@@ -112,17 +116,18 @@ def _alpha(u):
 
 
 def _scored(seed, k, ok=True, line="ok nice", kept=True, first_ok=True, tries=1, refusal=False, first_refusal=False,
-            first_tag=False, first_marker=False, first_persona=False):
+            first_tag=False, first_marker=False, first_persona=False, first_swear=False):
     return {"seed": seed, "n": k, "ok": ok, "line": line, "kept": kept, "first_ok": first_ok, "tries": tries,
             "refusal": refusal, "reasons": [] if ok else ["format:too_long"],
-            "attempts": [{"refusal": first_refusal, "tag": first_tag, "marker": first_marker, "persona": first_persona}]}
+            "attempts": [{"refusal": first_refusal, "tag": first_tag, "marker": first_marker, "persona": first_persona,
+                          "swear": first_swear}]}
 
 
 def test_pregate_scores_and_gates():
     rows = [_scored(300900 + g, k, ok=(g * 4 + k) % 10 != 0, kept=(g * 4 + k) % 20 != 0, first_ok=(g * 4 + k) % 4 != 0,
                     tries=1 + (k == 3), line="ok nice mate" if (g * 4 + k) % 25 == 0 else "ok nice",
                     first_refusal=k == 0 and g < 5, first_tag=k == 1 and g < 10, first_marker=k == 2 and g < 2,
-                    first_persona=k == 3 and g < 4)
+                    first_persona=k == 3 and g < 4, first_swear=k == 0 and g >= 45)
             for g in range(50) for k in range(4)]
     res = va3.pregate(rows, seconds=500.0)
     assert res["design_ok"] and res["lines"] == 200 and res["games"] == 50 and res["max_lines_per_game"] == 4
@@ -130,7 +135,7 @@ def test_pregate_scores_and_gates():
     assert res["single_sample_pass_rate"] == 0.75 and res["keep_rate"] == 0.95 and res["marker_rate"] == 0.04
     assert res["kept_per_s"] == 190 / 500 and res["QUALIFIES"] and res["first_try_refusal_rate"] == 0.025
     assert res["first_try_tag_rate"] == 0.05 and res["first_try_marker_rate"] == 0.01
-    assert res["first_try_persona_rate"] == 0.02
+    assert res["first_try_persona_rate"] == 0.02 and res["first_try_swear_rate"] == 0.025
     assert res["tries_histogram"] == {"1": sum(1 for r in rows if r["kept"] and r["tries"] == 1),
                                       "2": sum(1 for r in rows if r["kept"] and r["tries"] == 2), "3": 0}
     slow = va3.pregate(rows, seconds=1000.0)
@@ -175,8 +180,8 @@ def test_blind_ab_spreads_intent_types_across_pairings(tmp_path, monkeypatch):
     assert len({types[p["uid"]] for p in pairs}) == 12  # 7 types in the first pairing, the other 5 in the second
 
 
-@pytest.mark.parametrize("env,ok", [({}, True), ({"SEED_BASE": "523900"}, False), ({"GAMES": "101"}, False),
-                                    ({"SEED_BASE": "524550", "GAMES": "50"}, True)])  # attempt 1's range is spent
+@pytest.mark.parametrize("env,ok", [({}, True), ({"SEED_BASE": "524500"}, False), ({"GAMES": "101"}, False),
+                                    ({"SEED_BASE": "524650", "GAMES": "50"}, True)])  # attempts 1-2 ranges are spent
 def test_va3_pregate_seed_guard(env, ok, tmp_path):
     r = subprocess.run(["bash", str(ROOT / "scripts" / "va3_pregate.sh")], capture_output=True, text=True, timeout=60,
                        env={**os.environ, "OUT": str(tmp_path / "out"), "GUARDS_ONLY": "1", **env})
@@ -190,11 +195,11 @@ def test_prompt_v3_names_the_chat_from_the_speakers_side():
     chat = [{"color": "ORANGE", "kind": "human", "text": "lol"}, {"color": "RED", "kind": "bot", "text": "ugh not again"},
             {"color": "BLUE", "kind": "bot", "text": "sorry"}]
     u = teacher_user_v3(it, profile("cocky", "New York", "mild").to_dict(), chat)
-    assert "You are blue and your mood is cocky. You rarely swear; at most a mild word like damn, and most" in u
-    for prof in ("none", "mild", "salty"):  # v3.1: the setting is described, never named (its label leaked)
+    assert "You are blue and your mood is cocky. You never swear." in u
+    for prof in ("none", "mild", "salty"):  # v3.2: every bot writes clean lines; serving adds the profile's swearing
         p = teacher_user_v3(it, profile("cocky", "New York", prof).to_dict(), chat)
-        assert SWEAR_V31[prof] in p and "Swearing:" not in p and "salty" not in p
-    assert "salty" not in TEACHER_SYSTEM_V3 and "mild =" not in TEACHER_SYSTEM_V3 and "none =" not in TEACHER_SYSTEM_V3
+        assert "You never swear." in p and swear_level(p) == 0 and "salty" not in p and "mild" not in p
+    assert swear_level(TEACHER_SYSTEM_V3) == 0 and not any(swear_level(v) for v in EVENTS.values())  # names none
     assert "Recent chat:\nyou: lol\nred: ugh not again\nme: sorry" in u
     assert "New York" not in u and "never mate" in TEACHER_SYSTEM_V3
     st = student_prompt_v3(it, profile("cocky", "New York", "mild").to_dict(), chat)

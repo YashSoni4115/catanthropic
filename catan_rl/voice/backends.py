@@ -168,9 +168,9 @@ class LLMBackend:
                 reason = "timeout"
             else:
                 line = clean_line(out)
-                leak = self.prompt == "v3" and persona_leak(line, profile.tone, profile.profanity)  # before a marker
-                if self.prompt == "v3":  # regional words come from the template code, as for template lines
-                    line = templates.with_marker(line, profile, seed_ints)
+                leak = self.prompt == "v3" and persona_leak(line, profile.tone, profile.profanity)  # its own words
+                if self.prompt == "v3":  # swearing and regional words come from the template code, as for templates
+                    line = templates.with_marker(templates.with_swear(line, intent, profile, seed_ints), profile, seed_ints)
                 if leak or not validate(line, intent, profile.profanity).ok:
                     reason = "invalid"
                 elif accept is not None and not accept(None, line):

@@ -2,6 +2,7 @@
 file, the student served with the recent chat, and the overnight script's seed guards. No model is loaded."""
 from __future__ import annotations
 
+import collections
 import json
 import os
 import subprocess
@@ -9,13 +10,14 @@ import subprocess
 import pytest
 
 from catan_rl.tests.test_voice import ROOT, mk, play, profile
-from catan_rl.voice import backends, va3_train
+from catan_rl.voice import backends, templates, va3_train
 from catan_rl.voice.backends import LLMBackend, Realized, TemplateBackend, prompt_version
-from catan_rl.voice.profile import VoiceProfile
+from catan_rl.voice.profile import LINE_STREAM, VoiceProfile, voice_rng
 from catan_rl.voice.rate import PROMPTED
 from catan_rl.voice.templates import with_marker
 from catan_rl.voice.teacher import prefix_for
-from catan_rl.voice.validator import validate
+from catan_rl.voice.template_pools import POOLS, WOW
+from catan_rl.voice.validator import swear_level, validate
 
 
 def _kept(uid, seed, typ="greeting", line="ok lets go", kept=True):
@@ -178,6 +180,76 @@ def test_v3_serving_checks_the_persona_before_the_regional_word(tmp_path):
     it, p = mk("greeting", {"subject": "me"}), profile("hype", "British (London)", "none")
     assert any(with_marker("lol ok deadpan", p, (300959, k, 1, 0)).endswith((" mate", " bruv")) for k in range(200))
     assert all(be.realize(it, p, (300959, k, 1, 0)).fallback == "invalid" for k in range(200))
+
+
+_AGAIN = {"subject": "you", "mover": "you", "victim": "me", "again": True}  # robbed twice in a row: escalation
+
+
+@pytest.mark.parametrize("typ,facts,prof", [("robber_plea", {"subject": "me", "mover": "you"}, "mild"),  # {dmn}
+                                            ("you_robbed_me", _AGAIN, "salty"),  # {wow}: strong
+                                            ("win_other", {"subject": "Red", "winner": "Red", "close": True}, "none")])
+def test_student_swearing_is_the_template_lines_own(typ, facts, prof):
+    """PM 2026-12-11 16:55: a v3 student line carries the swearing the VA2 template line for the same intent, bot and
+    line seed carries (its first option's entry decides), so the odds and escalation words are the templates'."""
+    it, p = mk(typ, facts), profile("grumpy", "General American", prof)
+    by_tid = {templates.tid(typ, e.text): e for e in POOLS[typ]}
+    words = collections.Counter()
+    for k in range(400):
+        ints = (300959, k, 1, 0)
+        w = templates.swear_flavour(it, p, ints)
+        first = templates.options(it, p, voice_rng(LINE_STREAM, *ints))[0]
+        e = by_tid[first.tid]
+        if "{wow}" in e.text:
+            assert w in WOW[("none", "mild", "salty").index(prof)] and w in first.text.lower()
+        elif "{dmn}" in e.text and "damn" in first.text:
+            assert w == "damn"
+        else:
+            assert w is None
+        words[w] += 1
+    assert sum(v for w, v in words.items() if w) > 0, words  # the case is exercised
+
+
+def test_v3_serving_and_the_g7_file_add_the_same_swearing(tmp_path):
+    be, _ = _llm(tmp_path, "v3")  # the fake student always says "lol ok"
+    it, p = mk("you_robbed_me", _AGAIN), profile("grumpy", "British (London)", "salty")
+    served = [be.realize(it, p, (300959, k, 1, 0)) for k in range(300)]
+    rows = [{"seed": 300959, "n": k, "line": "lol ok", "intent": it.to_dict(), "profile": {**p.to_dict(), "seat": 1}}
+            for k in range(300)]
+    assert [r.text if r.source == "llm" else None for r in served] == [va3_train.as_served(r) for r in rows]
+    assert any(swear_level(r.text) == 2 for r in served) and any(r.text == "lol ok" for r in served)
+
+
+class _CleanStudent:
+    """A fake v3 student that never swears and never repeats itself (so the director serves its lines)."""
+    W = ("wild", "rough", "spicy", "sneaky", "bold", "quick", "weird", "solid", "shaky", "lucky", "sharp", "messy",
+         "brave", "lazy", "fancy", "silly", "smooth", "tough", "calm", "loud")
+
+    def __init__(self):
+        self.n = 0
+
+    def __call__(self, prompt, seed, max_tokens, deadline):
+        self.n += 1
+        return f"ok that was a {self.W[self.n % 20]} {self.W[self.n // 20 % 20]} {self.W[self.n // 400 % 20]} turn"
+
+
+@pytest.fixture(scope="module")
+def v3_games(tmp_path_factory):
+    d = tmp_path_factory.mktemp("v3_adapter")
+    (d / "voice_prompt.json").write_text(json.dumps({"prompt": "v3"}))
+    be = LLMBackend(str(d), generator=_CleanStudent())
+    return [play(seed, ["L2"] * 3, backend=be) for seed in range(300900, 300950)]  # the VA2 gate games
+
+
+def test_served_swearing_on_v3_lines_in_50_games(v3_games):
+    """PM 2026-12-11 16:55: the student writes clean lines and serving adds the profile's swearing; served v3 lines
+    swear in <= 5% (strong <= 1%) of lines in the 50-game director simulation."""
+    lines = [x["text"] for s in v3_games for x in s.voice.chat if x["kind"] == "bot" and x.get("src") == "llm"]
+    lv = [swear_level(t) for t in lines]
+    flavoured = [t for t in lines if any(w in t.lower() for w in {"damn"} | {w for ws in WOW for w in ws})]
+    print(f"\nv3 served lines {len(lines)}: swears {sum(v >= 1 for v in lv) / len(lines):.3f}, strong "
+          f"{sum(v == 2 for v in lv) / len(lines):.3f}, with the template swearing or escalation word {len(flavoured)}")
+    assert len(lines) >= 500 and flavoured
+    assert sum(v >= 1 for v in lv) / len(lines) <= 0.05 and sum(v == 2 for v in lv) / len(lines) <= 0.01
 
 
 def test_v3_student_lines_get_the_template_regional_word_draw(tmp_path):
