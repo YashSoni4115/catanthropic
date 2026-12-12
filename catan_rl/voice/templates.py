@@ -4,7 +4,8 @@
 filled) in this line's random order: entries written for the bot's tone weigh ``TONE_WEIGHT`` times a plain one,
 entries for other tones are left out. One flavour draw is shared by all options of the line: at most one
 regional word from the bot's accent (probability ``MARKER_P``), and for bots that swear a rare mild word in
-``{dmn}`` slots (``SWEAR_P``). Escalation entries (robbed in two robber moves in a row, lost one point short, the
+``{dmn}`` slots (``SWEAR_P``). Entries written for swearing bots (VA4, heated moments) weigh ``SWEAR_WEIGHT`` times
+more. Escalation entries (robbed in two robber moves in a row, lost one point short, the
 second idle nudge) carry ``{wow}``: strong only for salty bots. The director serves the first option that passes
 the validator and its no-repeat memory. VA3 student lines get the same flavour from this code at serve time: the
 swearing the template line for the same intent, bot and line seed would carry (``with_swear``) and a regional word
@@ -21,11 +22,13 @@ from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
 import numpy as np
 
 from catan_rl.voice.profile import LINE_STREAM, VoiceProfile, canonical_accent, voice_rng
-from catan_rl.voice.template_pools import DMN, MARKERS, POOLS, REPLY, REPLY_KEYS, WOW, E
+from catan_rl.voice.template_pools import DMN, MARKER_WORDS, MARKERS, POOLS, REPLY, REPLY_KEYS, WOW, E
 
 MARKER_P = 0.08  # Yash: about 1 line in 10 carries a regional word (gate: <= 12%)
 SWEAR_P = 0.2  # a {dmn} slot gets its mild word this often, for bots that swear
 TONE_WEIGHT = 3.0
+SWEAR_WEIGHT = 3.0  # VA4 (Yash: more swearing in heated moments): an entry written for swearing bots weighs this much more
+VP_CITED = 6  # VA4: a threat line cites the target's VP ("he's at 8") only from this many up
 LEVEL = {"none": 0, "mild": 1, "salty": 2}
 _FMT = string.Formatter()
 
@@ -33,6 +36,10 @@ SENTIMENT = {t: "neutral" for t in POOLS}  # backends' last-resort line by senti
 SENTIMENT.update({t: "down" for t in ("robber_on_me", "you_robbed_me", "drought", "lr_lost", "la_lost", "discard_mine",
                                       "win_other", "blocked", "robber_plea")})
 SENTIMENT.update({t: "gg" for t in ("win_yours", "win_mine")})
+
+
+ENTRY_BY_TID: Dict[str, E] = {f"{typ}:{hashlib.sha1(e.text.encode()).hexdigest()[:8]}": e
+                               for typ, pool in POOLS.items() for e in pool}  # VA4: which entry a served line used
 
 
 class Option(NamedTuple):
@@ -64,9 +71,11 @@ def _num(v) -> Optional[str]:
 def fact_slots(intent) -> Dict[str, Optional[str]]:
     f = intent.facts
     s: Dict[str, Optional[str]] = {}
-    for k in ("roller", "mover", "victim", "holder", "previous", "player", "winner", "leader", "blocker", "partner", "to"):
+    for k in ("roller", "mover", "victim", "holder", "previous", "player", "winner", "leader", "blocker", "partner", "to",
+              "target", "actor", "runner"):
         s[k] = _name(f.get(k))
-    for k in ("sum", "count", "rolls", "vp", "length", "knights", "dev", "total", "my_vp", "my_cards", "leader_vp"):
+    for k in ("sum", "count", "rolls", "vp", "length", "knights", "dev", "total", "my_vp", "my_cards", "leader_vp",
+              "target_vp", "number"):
         s[k] = _num(f.get(k))
     tile = f.get("tile") or {}
     s["tile_res"] = tile.get("resource") if tile.get("resource") not in (None, "desert") else None
@@ -121,6 +130,44 @@ def cond_ok(cond: Optional[str], f: Dict[str, Any]) -> bool:
         "year": f.get("card") == "year of plenty", "roadb": f.get("card") == "road building",
         "yes": f.get("answer") == "yes", "no": f.get("answer") == "no",
         "player_you": f.get("player") == "you", "player_bot": _bot(f.get("player")),
+    }.get(cond) if cond in _VA2_CONDS else _va4_cond(cond, f)
+
+
+_VA2_CONDS = frozenset({
+    "leader_bot", "leader_bot8", "leader_bot9", "leader_you", "leader_you9", "leader_other_bot", "leader_other_you",
+    "leader_you_mover_bot", "leader_mover_you", "leader_mover_bot", "few_cards", "low_vp", "mover_bot", "mover_you",
+    "blocker_you", "blocker_bot", "spot", "road", "blocker_you_spot", "blocker_you_road", "blocker_bot_spot",
+    "blocker_bot_road", "robbed", "robbed_bot", "again", "again_bot", "tile_only", "tile_only_bot", "stolen",
+    "victim_bot", "victim_you", "nosteal", "level1", "level2", "close", "holder", "previous", "knight", "monopoly",
+    "monopoly_total", "monopoly_me", "year", "roadb", "yes", "no", "player_you", "player_bot"})
+
+
+def _va4_cond(cond: str, f: Dict[str, Any]) -> bool:
+    """Spec VA4 conditions. Facts name players from the speaker's side; ``victim_rank`` is the victim's place in the
+    robber's own threat ranking (1 = its top threat), absent when unknown (then no apology and no top-threat line)."""
+    tg, ac, mv, bl, ld, ru = (f.get(k) for k in ("target", "actor", "mover", "blocker", "leader", "runner"))
+    v, what, odds, rank = f.get("victim"), f.get("what"), f.get("odds"), f.get("victim_rank")
+    big = isinstance(f.get("target_vp"), int) and f["target_vp"] >= VP_CITED  # "he's at 8" argues; "he's at 2" does not
+    return {
+        "deflect_bot_bot_vp": _bot(tg) and _bot(mv) and big,
+        "rob_you_bot_vp": what == "rob" and mv == "you" and _bot(tg) and big,
+        "rob_bot_bot_vp": what == "rob" and _bot(mv) and _bot(tg) and big,
+        "target_actor": tg is not None and tg == ac, "target_bot": _bot(tg), "target_you": tg == "you",
+        "target_bot_vp": _bot(tg) and f.get("event") == "vp", "target_you_vp": tg == "you" and f.get("event") == "vp",
+        "deflect_bot_you": _bot(tg) and mv == "you", "deflect_bot_bot": _bot(tg) and _bot(mv),
+        "deflect_you_bot": tg == "you" and _bot(mv),
+        "rob_you_bot": what == "rob" and mv == "you" and _bot(tg), "rob_bot_bot": what == "rob" and _bot(mv) and _bot(tg),
+        "rob_bot_you": what == "rob" and _bot(mv) and tg == "you",
+        "block_you_bot": what == "block" and bl == "you" and _bot(tg),
+        "block_bot_bot": what == "block" and _bot(bl) and _bot(tg), "block_bot_you": what == "block" and _bot(bl) and tg == "you",
+        "km_bot_bot": _bot(ld) and _bot(ru), "km_you_bot": ld == "you" and _bot(ru), "km_bot_you": _bot(ld) and ru == "you",
+        "odds_low": odds == "low", "odds_high": odds == "high",
+        "robbed_odds_low": v == "me" and odds == "low", "robbed_odds_high": v == "me" and odds == "high",
+        "sorry_victim": v is not None and isinstance(rank, int) and rank > 1,
+        "sorry_bot": _bot(v) and isinstance(rank, int) and rank > 1, "sorry_you": v == "you" and isinstance(rank, int) and rank > 1,
+        "top_bot": _bot(v) and rank == 1, "top_you": v == "you" and rank == 1,
+        "previous_bot": _bot(f.get("previous")), "previous_you": f.get("previous") == "you",
+        "sum6": f.get("sum") == 6,
     }[cond]
 
 
@@ -144,23 +191,24 @@ def reply_kind(message: str) -> str:
     return "question" if "?" in m else "other"
 
 
-def entries(intent, tone: str) -> List[E]:
-    """Pool entries usable for this intent and tone (condition holds, every fact slot filled)."""
+def entries(intent, tone: str, profanity: Optional[str] = None) -> List[E]:
+    """Pool entries usable for this intent, tone and profanity level (condition holds, every fact slot filled)."""
     if intent.type == "reply":
         return [E(t) for t in REPLY[reply_kind(intent.message or "")]]
     slots = fact_slots(intent)
     out = []
     for e in POOLS[intent.type]:
         need = {name for _, name, _, _ in _FMT.parse(e.text) if name}
-        if (e.tones is None or tone in e.tones) and cond_ok(e.cond, intent.facts) and all(
+        if (e.tones is None or tone in e.tones) and (e.prof is None or profanity is None or profanity in e.prof) \
+                and cond_ok(e.cond, intent.facts) and all(
                 slots.get(n) is not None for n in need if n in slots):
             out.append(e)
     return out
 
 
 def apply_marker(text: str, marker: Optional[tuple], caps: bool = False) -> str:
-    if not marker:
-        return text
+    if not marker or any(w in MARKER_WORDS for w in re.findall(r"[a-z']+", text.lower())):
+        return text  # at most one regional word a line (Yash's "yo target red" already has one)
     pos, word = marker
     word = word.upper() if caps else word
     if pos == "prefix":
@@ -196,7 +244,7 @@ def options(intent, profile: VoiceProfile, rng: Optional[np.random.Generator], f
             ) -> List[Option]:
     """Every usable entry rendered, in this line's preference order. ``force`` (tests): {"entry": i, "marker": k
     (-1 none), "dmn": 0/1, "wow": k} renders that one combination only."""
-    pool = entries(intent, profile.tone)
+    pool = entries(intent, profile.tone, profile.profanity)
     if not pool:
         return []
     slots = fact_slots(intent) if intent.type != "reply" else {}
@@ -218,7 +266,8 @@ def _draws(pool: List[E], profile: VoiceProfile, rng: np.random.Generator) -> Tu
     marker = draw_marker(profile, rng)
     dmn = int(LEVEL[profile.profanity] > 0 and rng.random() < SWEAR_P)
     wow = int(rng.integers(3))
-    w = np.array([TONE_WEIGHT if e.tones is not None else 1.0 for e in pool])
+    w = np.array([(TONE_WEIGHT if e.tones is not None else 1.0) * (SWEAR_WEIGHT if e.prof and "none" not in e.prof else 1.0)
+                  for e in pool])
     keys = rng.random(len(pool)) ** (1.0 / w)  # weighted random order (Efraimidis-Spirakis)
     return marker, dmn, wow, sorted(range(len(pool)), key=lambda i: -keys[i])
 
@@ -228,7 +277,7 @@ def swear_flavour(intent, profile: VoiceProfile, seed_ints: Tuple[int, ...]) -> 
     v3 student lines): the template line's own draw on its own stream, and its first entry decides. An escalation
     entry gives its ``{wow}`` word at the bot's level (bro / holy crap / holy shit ...), a ``{dmn}`` entry the mild
     word when drawn (``SWEAR_P``, never for clean profiles), any other entry nothing."""
-    pool = entries(intent, profile.tone)
+    pool = entries(intent, profile.tone, profile.profanity)
     if not pool:
         return None
     _, dmn, wow, order = _draws(pool, profile, voice_rng(LINE_STREAM, *seed_ints))
@@ -255,7 +304,7 @@ def realize(intent, profile: VoiceProfile, rng: Optional[np.random.Generator], f
 def sweep_options(intent, profile: VoiceProfile) -> Iterator[Dict[str, int]]:
     """Forced combinations the content gate validates: every entry, with no marker and with each of the accent's
     markers, with and without the mild word (bots that swear), and every escalation word at the bot's level."""
-    n = len(entries(intent, profile.tone))
+    n = len(entries(intent, profile.tone, profile.profanity))
     marks = MARKERS[canonical_accent(profile.accent_label)]
     lvl = LEVEL[profile.profanity]
     for i in range(n):

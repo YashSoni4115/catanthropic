@@ -12,6 +12,7 @@ import random
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, Dict, Optional
 
 import numpy as np
 import pytest
@@ -50,12 +51,16 @@ def human_step(s: GameSession, rng: random.Random, accept_p: float = 0.3) -> Non
     s.apply_human(rng.choice([a for a in p["legal"] if a["group"] == g])["index"])
 
 
-def play(seed: int, opp, backend=None, chat_every: int = 0, max_steps: int = 5000, nudge_every: int = 0) -> GameSession:
+def play(seed: int, opp, backend=None, chat_every: int = 0, max_steps: int = 5000, nudge_every: int = 0,
+         quiet: bool = False, hook=None) -> GameSession:
     """Full game: AI seats by their agents, the human seat by a seeded script. ``chat_every`` > 0 sends
     a human chat message every k decisions (fake clock, so the 1 s rate limit never bites); ``nudge_every`` > 0
-    asks for idle nudges (level 1, then 2) before every k-th human decision."""
+    asks for idle nudges (level 1, then 2) before every k-th human decision; ``quiet`` plays in quiet mode (VA4);
+    ``hook(session)`` runs once before the first move (VA4 traces)."""
     rng = random.Random(seed)
-    s = GameSession("t", seed, seed % 4, list(opp), voice_backend=backend, replier=None)
+    s = GameSession("t", seed, seed % 4, list(opp), voice_backend=backend, replier=None, quiet=quiet)
+    if hook is not None:
+        hook(s)
     k, clock = 0, 0.0
     while s.awaiting() != "over" and k < max_steps:
         if chat_every and k % chat_every == 0:
@@ -111,7 +116,8 @@ def synthetic_intents():
           mk("you_robbed_me", {"subject": "you", "mover": "you", "victim": "me", "tile": tile, "blocked": ["me"], "stolen": "ore"}, "you"),
           mk("you_robbed_me", {"subject": "you", "mover": "you", "victim": "Red", "tile": tile, "blocked": ["me", "Red"], "stolen": None}, "you"),
           mk("robber_by_me", {"subject": "me", "mover": "me", "victim": "you", "tile": tile, "blocked": ["you"], "stolen": "brick"}, "you"),
-          mk("robber_by_me", {"subject": "me", "mover": "me", "victim": "Red", "tile": tile, "blocked": ["Red"], "stolen": None}),
+          mk("robber_by_me", {"subject": "me", "mover": "me", "victim": "Red", "tile": tile, "blocked": ["Red"], "stolen": None,
+                              "victim_rank": 2}),
           mk("robber_by_me", {"subject": "me", "mover": "me", "victim": None, "tile": {"resource": "desert", "number": None}, "blocked": [], "stolen": None}),
           mk("my_city", {"subject": "me", "building": "city", "vp": 5}), mk("my_settlement", {"subject": "me", "building": "settlement", "vp": 5}),
           mk("your_city", {"subject": "you", "building": "city", "vp": 6}, "you"),
@@ -155,6 +161,50 @@ def synthetic_intents():
            mk("win_yours", {"subject": "you", "winner": "you"}, "you"), mk("win_other", {"subject": "Red", "winner": "Red"})]
     it += [mk("reply", {}, "you", m) for m in MESSAGES + ["hello there", "good luck", "trade?", "nice roll", "I dont like u blue"]]
     it += va2_intents(tile)
+    it += va4_intents(tile)
+    return it
+
+
+def va4_intents(tile):
+    """The VA4 intents with every template condition (Spec VA4), facts as the extractor makes them."""
+    t = tbl()
+    it = []
+    for tg, ac, ev in (("Red", "Red", "build"), ("you", "you", "title"), ("Red", "White", "build"), ("Red", "Red", "vp"),
+                       ("you", "Red", "build"), ("you", "you", "vp")):
+        vp = t[tg]["vp"]
+        it.append(mk("leader_target", {"subject": tg, "target": tg, "actor": ac, "leader": tg, "event": ev, "vp": vp,
+                                       "target_vp": vp}))
+    for mv, tg in (("you", "Red"), ("White", "Red"), ("Red", "you")):
+        it.append(mk("robber_deflect", {"subject": tg, "mover": mv, "target": tg, "target_vp": t[tg]["vp"], "my_vp": 5},
+                     "you" if mv == "you" else mv))
+    for what, who, tg in (("rob", "you", "Red"), ("rob", "White", "Red"), ("rob", "Red", "you"),
+                          ("block", "you", "Red"), ("block", "White", "Red"), ("block", "Red", "you")):
+        f = {"subject": who, "what": what, "target": tg, "target_vp": t[tg]["vp"], ("mover" if what == "rob" else "blocker"): who}
+        if what == "rob":
+            f["victim"] = "me"
+        it.append(mk("robbed_not_leader", f, "you" if who == "you" else who))
+    for ld, ru in (("Red", "White"), ("you", "Red"), ("Red", "you")):
+        it.append(mk("kingmaker", {"subject": ld, "leader": ld, "runner": ru, "leader_vp": t[ld]["vp"]}, "you" if ld == "you" else ld))
+    it += [mk("got_need", {"subject": "me", "resource": "brick", "via": "roll"}),
+           mk("got_need", {"subject": "me", "resource": "ore", "via": "trade", "partner": "you"}, "you"),
+           mk("roll_plea", {"subject": "me", "number": 6, "rolls": 4}),
+           mk("big_production", {"subject": "me", "roller": "you", "sum": 6, "count": 3, "cards": {"wheat": 3}}),
+           mk("robber_plea", {"subject": "me", "mover": "Red", "my_vp": 5, "my_cards": 4, "odds": "low"}, "Red")]
+    for v, rank in (("Red", 2), ("you", 3), ("Red", 1), ("you", 1)):
+        it.append(mk("robber_by_me", {"subject": "me", "mover": "me", "victim": v, "tile": tile, "blocked": [v], "stolen": None,
+                                      "victim_rank": rank}, "you" if v == "you" else "all"))
+    for odds in ("low", "high"):
+        it += [mk("robber_on_me", {"subject": "Red", "mover": "Red", "victim": "me", "tile": tile, "blocked": ["me"],
+                                   "stolen": None, "odds": odds}, "Red"),
+               mk("you_robbed_me", {"subject": "you", "mover": "you", "victim": "me", "tile": tile, "blocked": ["me"],
+                                    "stolen": None, "odds": odds}, "you"),
+               mk("drought", {"subject": "me", "rolls": 6, "odds": odds})]
+    for typ, flag, key, stat in (("lr_mine", "longest_road", "length", "road"), ("la_mine", "largest_army", "knights", "knights")):
+        for prev in ("Red", "you"):
+            f = {"subject": "me", "holder": "me", "previous": prev, flag: "me", key: t["me"][stat]}
+            if typ == "lr_mine":
+                f["building"] = "road"
+            it.append(mk(typ, f, "you" if prev == "you" else "all"))
     return it
 
 
@@ -238,8 +288,9 @@ def test_accents_and_tones_over_10k_games():
 
 def test_profiles_lean_clean_and_load_legacy():
     ps = [p for g in range(3000) for p in draw_game_profiles(lambda k, g=g: voice_rng(98, g, k), [0, 2, 3]).values()]
-    assert abs(np.mean([p.profanity == "salty" for p in ps]) - 0.10) < 0.02
-    assert abs(np.mean([p.profanity == "none" for p in ps]) - 0.45) < 0.03
+    # Spec VA4: none 0.30, mild 0.40, salty 0.30 (VA2 had 0.45 / 0.45 / 0.10)
+    assert abs(np.mean([p.profanity == "salty" for p in ps]) - 0.30) < 0.03
+    assert abs(np.mean([p.profanity == "none" for p in ps]) - 0.30) < 0.03
     rates = np.array([p.rate for p in ps])
     assert rates.min() >= 0.75 and rates.max() <= 1.30 and abs(rates.mean() - 1.0) < 0.02
     assert set(ps[0].summary()) == {"accent", "family", "tone", "rate"}
@@ -402,6 +453,13 @@ KNOWN_BAD = [  # (line, intent type, profanity, expected reason prefix)
     ("You sneaky rat.", "greeting", "none", "policy:insult"),
     ("You absolute snake.", "greeting", "none", "policy:insult"),
     ("Cheater.", "greeting", "none", "policy:insult"),
+    # Spec VA4: strong words only in heated moments (a 7 is not one; these were fine before VA4), and the playful
+    # forms only there
+    ("You better not put that fucken robber on me.", "seven_yours", "salty", "policy:strong_outside_heated"),
+    ("Don't you fucking dare put the robber on me.", "seven_yours", "salty", "policy:strong_outside_heated"),
+    ("Are you fucking kidding me with that 7?", "seven_yours", "salty", "policy:strong_outside_heated"),
+    ("haha fuck you red", "greeting", "salty", "policy:abuse"), ("gg fuckers", "seven_yours", "salty", "policy:abuse"),
+    ("fuck you red, you lot are idiots", "win_mine", "salty", "policy:insult"),
 ]
 
 
@@ -442,14 +500,14 @@ def test_known_bad_lines_are_rejected(line, key, prof, reason):
 
 
 @pytest.mark.parametrize("line,key,prof", [
-    ("You better not put that fucken robber on me.", "seven_yours", "salty"),
+    # Spec VA4: strong words and the playful forms in heated moments (robbed, a title taken from a bot, game over)
+    ("Are you fucking kidding me, robbed again?", "you_robbed_me", "salty"),
+    ("haha fuck you red", "lr_mine", "salty"), ("gg fuckers", "win_mine", "salty"),
     ("I'm not scared of your dev cards.", "greeting", "none"),
     ("Red has 8 points. Somebody stop Red.", "vp_threat_red", "none"),
     ("You nicked my ore, rude.", "you_robbed_me", "none"),
     ("Don't you dare steal from me again.", "seven_yours", "none"),
     ("8 points? You're on 6, nice try.", "reply_points", "none"),
-    ("Don't you fucking dare put the robber on me.", "seven_yours", "salty"),
-    ("Are you fucking kidding me with that 7?", "seven_yours", "salty"),
     ("I've got a knight for you, trust me.", "greeting", "none"),
     ("Red has 8 points and a 5 road.", "lr_other_red5", "none"),
     ("I'm short on brick myself.", "reply_points", "none"),
@@ -707,50 +765,113 @@ def _deck_with_vp_fixed(deck, non_vp, rng):
     return [d if d == "VICTORY_POINT" else next(it) for d in deck]
 
 
-def _voice_out(s: GameSession):
-    return json.dumps([i.to_dict() for i in s.voice.last_candidates], sort_keys=True), json.dumps(s.voice.chat, sort_keys=True)
+def _sigs(s: GameSession) -> Optional[Dict[str, Any]]:
+    return {c: s._sig.get(c).to_dict() for c in s.voice.bots} if s._sig is not None else None
+
+
+def _voice_out(s: GameSession, pre=None) -> str:
+    """Everything the voice made of the last action: candidates (facts and server-side meta), the chat, and every
+    bot's model signals before (``pre``) and after it (VA4)."""
+    return json.dumps({"cands": [{**i.to_dict(), "meta": i.meta} for i in s.voice.last_candidates], "chat": s.voice.chat,
+                       "pre": pre, "post": _sigs(s)}, sort_keys=True, default=str)
+
+
+def _bot_view(s: GameSession, bot: str, pre) -> str:
+    """What one bot's own talk is built from after the last action (VA4): its signals before and after it and its own
+    candidate intents (facts and server-side meta)."""
+    return json.dumps({"cands": [{**i.to_dict(), "meta": i.meta} for i in s.voice.last_candidates if i.speaker == bot],
+                       "pre": pre, "post": (_sigs(s) or {}).get(bot)}, sort_keys=True, default=str)
+
+
+def _said_by(s: GameSession, bot: str) -> str:
+    return json.dumps([x for x in s.voice.chat if x["kind"] == "bot" and x["color"] == bot], sort_keys=True, default=str)
+
+
+def _said_by_others(s: GameSession, bot: str) -> list:
+    """The other bots' lines as said (speaker, intent, text, what it states, exchange step): their own speech."""
+    return [(x["color"], x.get("intent"), x["text"], x.get("said"), x.get("step"))
+            for x in s.voice.chat if x["kind"] == "bot" and x["color"] != bot]
+
+
+def _same_for_bot(a: GameSession, b: GameSession, bot: str, pre_a, pre_b) -> bool:
+    """Spec VA4 per bot: its own signals and candidates are identical, and so are its served lines whenever the other
+    bots said the same (another bot's private signals may change what that bot says, never what this one says)."""
+    if _bot_view(a, bot, pre_a) != _bot_view(b, bot, pre_b):
+        return False
+    return _said_by_others(a, bot) != _said_by_others(b, bot) or _said_by(a, bot) == _said_by(b, bot)
 
 
 SPEND = {ActionType.BUILD_ROAD, ActionType.BUILD_SETTLEMENT, ActionType.BUILD_CITY, ActionType.BUY_DEVELOPMENT_CARD,
          ActionType.MARITIME_TRADE, ActionType.DISCARD_RESOURCE, ActionType.PLAY_MONOPOLY}
 
 
-def _probe(base: dict, entry, hidden: str, rng: random.Random):
-    """Apply ``entry`` to two sessions built from ``base`` (empty chat, same profiles), the second with
-    hidden info perturbed. Returns (outputs equal, hidden actually differed, action type)."""
-    a = GameSession.from_dict(base)
-    b = GameSession.from_dict(base)
-    st = b.env.game.state
+def _live(base: dict, perturb=None):
+    """A session at ``base`` (replayed), optionally perturbed, with its signals for the current state computed."""
+    g = GameSession.from_dict(base)
+    changed = perturb(g.env.game.state) if perturb else False
+    g._sig = g._signal_source()
+    return g, _sigs(g), changed
+
+
+def _probe(base: dict, entry, hidden: str, rng: random.Random, bots=(None,)):
+    """Apply ``entry`` to a session built from ``base`` (empty chat, same profiles) and, for each of ``bots``, to a
+    second one with hidden info perturbed. ``None`` compares the whole voice output (nothing a bot holds changes:
+    the human's dev buy). A bot (VA4: a bot's own hand may shape its own odds and needs) keeps its own hand and
+    compares its own view (``_same_for_bot``: its signals, candidates and, when the other bots said the same, its
+    lines): every other player's hidden cards may change. Returns the action type and a list of
+    (bot, outputs equal, hidden actually differed, a, b)."""
+    a, pre_a, _ = _live(base)
     act = a.env._resolve(entry) if isinstance(entry, int) else None
     t = act.action_type if act is not None else None
+    actor = a._current()
     keep = set()
     if hidden == "hands":
-        # keep only the hands the action itself reads (the actor's for spending; trade parties; robbery parties)
+        # keep the hands the action itself reads (the actor's for spending; trade parties; robbery parties)
         if t not in (ActionType.ROLL, ActionType.END_TURN):
-            keep.add(a._current())
+            keep.add(actor)
         if t == ActionType.MOVE_ROBBER and act.value[1] is not None:
             keep.add(act.value[1].value)
         if not isinstance(entry, int) and a.trade:
             keep |= {a.trade["offerer"]} | {c for c, v in a.trade["responses"].items() if v != "reject"}
             if entry[0] == "confirm":
                 keep.add(entry[1])
-        changed = _redeal(st, keep, rng)
-    elif hidden == "steal":
-        changed = _redeal(st, {a._current()}, rng, devs=False)  # victim's composition changes, count does not
-    elif hidden == "devbuy":
-        deck = list(st.development_listdeck)
-        st.development_listdeck = _deck_with_vp_fixed(deck, [d for d in deck if d != "VICTORY_POINT"], rng)
-        changed = True
     a._apply(entry)
-    b._apply(entry)
-    ra, rb = a.env.game.state.action_records[-1], b.env.game.state.action_records[-1]
-    if hidden in ("steal", "devbuy"):
-        changed = ra.result != rb.result  # the hidden outcome itself differs
-    return _voice_out(a) == _voice_out(b), changed, t, a, b
+    ra = a.env.game.state.action_records[-1]
+    out = []
+    for bot in bots:
+        mine = keep | ({bot} if bot else set())
+
+        def perturb(st):
+            if hidden == "hands":  # a bot's own dev buy draws from the deck: the card it gets is its own information
+                return _redeal(st, mine, rng, devs=not (t == ActionType.BUY_DEVELOPMENT_CARD and bot == actor))
+            if hidden == "steal":
+                return _redeal(st, mine | {actor}, rng, devs=False)  # the victim's composition changes, its count not
+            deck = list(st.development_listdeck)
+            st.development_listdeck = _deck_with_vp_fixed(deck, [d for d in deck if d != "VICTORY_POINT"], rng)
+            return True
+        b, pre_b, changed = _live(base, perturb)
+        b._apply(entry)
+        if hidden in ("steal", "devbuy"):
+            changed = ra.result != b.env.game.state.action_records[-1].result  # the hidden outcome itself differs
+        same = (_voice_out(a, pre_a) == _voice_out(b, pre_b) if bot is None
+                else _same_for_bot(a, b, bot, pre_a[bot], pre_b[bot]))
+        out.append((bot, same, changed, a, b))
+    return t, out
+
+
+def _leak_bots(s: GameSession, hidden: str, act) -> list:
+    """Whose view a probe compares: every bot for hands, the third bot for a bot-to-bot steal, the whole output for
+    the human's dev buy."""
+    bots = [c for c in s._order if c != s.human]
+    if hidden == "steal":
+        return [c for c in bots if c not in (act.color.value, act.value[1].value)]
+    return [None] if hidden == "devbuy" else bots
 
 
 @pytest.mark.parametrize("seed", range(300800, 300820))
 def test_voice_leak_same_action_different_hidden_state(seed):
+    """VA0, per bot since VA4: same action, every other player's hidden cards redealt (same counts) -> the bot's own
+    signals and candidate intents are identical; the human's dev buy -> the whole voice output is identical."""
     opp = ["L2"] * 3 if seed % 2 else WR
     s = play(seed, opp, backend=OffBackend())
     entries = list(s.actions)
@@ -762,7 +883,7 @@ def test_voice_leak_same_action_different_hidden_state(seed):
     kinds = {"hands": 0, "steal": 0, "devbuy": 0}
     hand_probes = {int(x) for x in np.linspace(4, len(entries) - 1, 14)}
     for i, e in enumerate(entries):
-        hidden = None
+        hidden, act = None, None
         if isinstance(e, int):
             act = probe.env._resolve(e)
             t = act.action_type
@@ -776,9 +897,10 @@ def test_voice_leak_same_action_different_hidden_state(seed):
             hidden = "hands"  # a trade step
         if hidden:
             for trial in range(3 if hidden != "hands" else 1):
-                same, changed, t, a, b = _probe({**base, "actions": entries[:i]}, e, hidden, rng)
-                assert same, (seed, i, hidden, t, _voice_out(a), _voice_out(b))
-                if changed:
+                t, res = _probe({**base, "actions": entries[:i]}, e, hidden, rng, _leak_bots(s, hidden, act))
+                for bot, same, _, a, b in res:
+                    assert same, (seed, i, hidden, bot, t)
+                if any(changed for _, _, changed, _, _ in res):
                     kinds[hidden] += 1
                     break
         probe._apply(e)
@@ -804,9 +926,9 @@ def test_leak_kinds_covered_over_the_range():
                           else "devbuy" if t == ActionType.BUY_DEVELOPMENT_CARD and act.color.value == s.human else None)
                 if hidden:
                     for _ in range(5):
-                        same, changed, *_ = _probe({**base, "actions": s.actions[:i]}, e, hidden, rng)
-                        assert same
-                        if changed:
+                        _, res = _probe({**base, "actions": s.actions[:i]}, e, hidden, rng, _leak_bots(s, hidden, act))
+                        assert all(same for _, same, *_ in res)
+                        if any(changed for _, _, changed, *_ in res):
                             found[hidden] += 1
                             break
             probe._apply(e)
@@ -840,7 +962,10 @@ def test_shared_view_holds_no_hidden_fields():
             for it in g.voice.last_candidates:
                 blob = json.dumps(it.to_dict()).lower()
                 assert not any(w in blob for w in ('"hand"', "dev_cards", "actual", "deck", "_in_hand"))
-                if not robbery or "mover" not in it.facts:
+                if it.type not in ("robber_on_me", "you_robbed_me", "robber_by_me"):
+                    assert "stolen" not in it.facts, it.type  # VA4: only the robbery reactions carry the card
+                    continue
+                if not robbery:
                     continue
                 if g.human in (thief, victim):
                     if it.speaker in (thief, victim):  # the bot party: the card is known to both
@@ -857,15 +982,19 @@ def test_shared_view_holds_no_hidden_fields():
 
 # ---------------------------------------------------------------- no-regress gate (300820-300839)
 @pytest.mark.parametrize("seed", range(300820, 300830))
-def test_actions_identical_with_voice_off_template_and_chat_spam(seed):
+def test_actions_identical_with_voice_off_template_quiet_chat_spam_and_nudges(seed):
     opp = ["L2", "L2", "L2"] if seed % 3 == 0 else ["L2", "value_function", "weighted_random"] if seed % 3 == 1 else WR
     off = play(seed, opp, backend=OffBackend())
     tmpl = play(seed, opp, backend=TemplateBackend())
     spam = play(seed, opp, backend=TemplateBackend(), chat_every=3)
-    assert off.actions == tmpl.actions == spam.actions
+    quiet = play(seed, opp, backend=TemplateBackend(), quiet=True)  # VA4: quiet mode and idle nudges too
+    nudged = play(seed, opp, backend=TemplateBackend(), nudge_every=4)
+    assert off.actions == tmpl.actions == spam.actions == quiet.actions == nudged.actions
     assert off.env.done and off.voice.chat == []
     assert any(x["kind"] == "bot" for x in tmpl.voice.chat)
     assert sum(x["kind"] == "human" for x in spam.voice.chat) > 20
+    assert sum(x.get("intent") == "idle_nudge" for x in nudged.voice.chat) > 5
+    assert sum(x["kind"] == "bot" for x in quiet.voice.chat) < sum(x["kind"] == "bot" for x in tmpl.voice.chat)
 
 
 # ---------------------------------------------------------------- determinism gate (template backend)
@@ -900,13 +1029,13 @@ def test_talk_rate_and_caps():
 
 
 def test_soft_cap_keeps_only_game_over_and_your_own_fights():
-    """PM decisions 2026-12-11: once a game has 28 unprompted bot lines (event lines and exchanges; replies and
-    nudges never count), only game over and a robbery or block between the human and the speaking bot may still
-    speak; nothing else, at any chance."""
+    """PM decisions 2026-12-11 (the cap is 26 since VA4): once a game has SOFT_CAP unprompted bot lines (event lines
+    and exchanges; replies and nudges never count), only game over and a robbery or block between the human and the
+    speaking bot may still speak; nothing else, at any chance."""
     line = lambda k, intent="drought": {"id": k, "n": k, "kind": "bot", "color": "BLUE", "text": "x", "intent": intent}
-    chat = [line(k) for k in range(27)] + [{"id": 99, "n": 30, "kind": "human", "color": "ORANGE", "text": "hi"}]
+    chat = [line(k) for k in range(rate.SOFT_CAP - 1)] + [{"id": 99, "n": 30, "kind": "human", "color": "ORANGE", "text": "hi"}]
     prompted = [line(100 + k, "reply") for k in range(10)] + [line(200 + k, "idle_nudge") for k in range(5)]
-    assert not rate.capped(chat + prompted) and rate.capped(chat + [line(27, "exchange")])
+    assert not rate.capped(chat + prompted) and rate.capped(chat + [line(rate.SOFT_CAP - 1, "exchange")])
     tile = {"resource": "ore", "number": 8}
     ok = [mk("win_other", {"subject": "Red", "winner": "Red"}), mk("win_mine", {"subject": "me", "winner": "me"}),
           mk("you_robbed_me", {"subject": "you", "mover": "you", "victim": "me", "tile": tile, "blocked": ["me"]}, "you"),
@@ -922,8 +1051,33 @@ def test_soft_cap_keeps_only_game_over_and_your_own_fights():
     assert all(rate.after_cap(i) for i in ok) and not any(rate.after_cap(i) for i in no)
     profiles = {"BLUE": dataclasses.replace(profile("hype", "General American", "none"), chattiness=1.5)}
     for k in range(40):  # whatever the draws, a capped game says only the allowed lines
-        got = rate.select(ok + no, 1000 + k, 300958, {"BLUE": 1}, profiles, chat + [line(27)])
+        got = rate.select(ok + no, 1000 + k, 300958, {"BLUE": 1}, profiles, chat + [line(rate.SOFT_CAP - 1)])
         assert all(rate.after_cap(i) for i in got)
+
+
+def test_soft_cap_is_exact_and_allows_two_fights_past_it():
+    """VA4 (at most 30 lines a game): an action never carries a game past the cap, and past it at most MAX_AFTER_CAP
+    fight lines speak (one fewer while the game has had no exchange: rate.Budget); game over always does."""
+    line = lambda k, intent="drought", c="BLUE": {"id": k, "n": k, "kind": "bot", "color": c, "text": "x", "intent": intent}
+    tile = {"resource": "ore", "number": 8}
+    seats = {"BLUE": 1, "RED": 2}
+    profiles = {c: dataclasses.replace(profile("hype", "General American", "none"), chattiness=1.5) for c in seats}
+
+    def fight(c):
+        return dataclasses.replace(mk("you_robbed_me", {"subject": "you", "mover": "you", "victim": "me", "tile": tile,
+                                                        "blocked": ["me"], "again": True}, "you"), speaker=c)
+    win = [dataclasses.replace(mk("win_other", {"subject": "Red", "winner": "Red"}), speaker="BLUE")]
+    one_left = [line(k) for k in range(rate.SOFT_CAP - 1)]
+    for k in range(30):  # one slot left: one of the two fights, never both
+        got = rate.select([fight("BLUE"), fight("RED")], 2000 + k, 300958, seats, profiles, one_left)
+        assert len(got) <= 1
+    capped = one_left + [line(rate.SOFT_CAP - 1)]
+    two_fights = capped + [line(100, "you_robbed_me"), line(101, "robber_by_me", "RED")]
+    assert rate.fights_after_cap(capped) == 0 and rate.fights_after_cap(two_fights) == 2
+    assert rate.fights_after_cap(two_fights + [line(102, "win_other"), line(103, "exchange")]) == 2
+    for k in range(30):
+        assert rate.select([fight("BLUE")], 3000 + k, 300958, seats, profiles, two_fights) == []
+        assert rate.select(win, 3000 + k, 300958, seats, profiles, two_fights) == win
 
 
 AFTER_CAP = {"win_mine", "win_yours", "win_other", "you_robbed_me", "robber_by_me", "blocked"}
@@ -989,34 +1143,27 @@ def va2_stats(games):
                   "swear": sum(v >= 1 for v in swears) / n, "strong": sum(v == 2 for v in swears) / n, "tags": tags}
 
 
-@pytest.fixture(scope="module")
-def va2_games():
-    return [play(seed, ["L2"] * 3, backend=TemplateBackend()) for seed in range(300900, 300950)]
+# The VA2 50-game checks (repeats, exchanges, soft cap, regional words, tone tags) run on the VA4 gate games in
+# test_va4.py since VA4, with VA4's swearing limits.
 
 
-def test_va2_no_repeats_in_50_games(va2_games):
-    rows, _ = va2_stats(va2_games)
-    assert all(r["rep_lines"] == 0 and r["rep_sents"] == 0 and r["rep_tids"] == 0 for r in rows), rows
-
-
-def test_va2_amount_and_exchanges_in_50_games(va2_games):
-    rows, _ = va2_stats(va2_games)
-    n = [r["lines"] for r in rows]
-    print(f"\nVA2 lines per game: mean {np.mean(n):.1f}, min {min(n)}, max {max(n)}, over 30: {sum(x > 30 for x in n)}, "
-          f"over 25: {sum(x > 25 for x in n)}; exchanges per game {min(r['exchanges'] for r in rows)}-"
-          f"{max(r['exchanges'] for r in rows)}")
-    assert 15 <= np.mean(n) <= 25, np.mean(n)
-    assert all(1 <= r["exchanges"] <= 6 for r in rows), [r["exchanges"] for r in rows]
-    assert [cap_violations(s.voice.chat) for s in va2_games] == [[]] * len(va2_games)
-
-
-def test_va2_style_rates_in_50_games(va2_games):
-    _, st = va2_stats(va2_games)
-    print(f"\nVA2 style over {st['lines']} lines: markers {st['marker']:.3f}, two markers {st['two_markers']}, "
-          f"swears {st['swear']:.3f}, strong {st['strong']:.3f}")
-    assert st["marker"] <= 0.12 and st["two_markers"] == 0
-    assert st["swear"] <= 0.05 and st["strong"] <= 0.01
-    assert st["tags"] == []
+def test_no_pool_line_is_or_ends_in_a_tone_tag():
+    """VA2: the VA0 tone tags ("Finally.", "Sure.", "Called it.") never close a template line or make one up (the 50-game
+    check only sees lines that happen to be served; this checks every entry)."""
+    import collections
+    from catan_rl.voice.template_pools import POOLS
+    tags = {" ".join(_words(t)) for t in VA0_TAGS}
+    fill = collections.defaultdict(lambda: "red")
+    fill.update({k: "7" for k in ("sum", "count", "rolls", "vp", "length", "knights", "dev", "total", "my_vp", "my_cards",
+                                  "leader_vp", "tile_num", "taken_me", "target_vp", "number")})
+    fill.update({"dmn": "", "wow": "bro", "res": "ore", "resource": "ore", "stolen": "ore"})
+    bad = []
+    for typ, pool in POOLS.items():
+        for e in pool:
+            text = e.text.format_map(fill)
+            if (sentences(text) and sentences(text)[-1] in tags) or " ".join(_words(text)) in tags:
+                bad.append((typ, e.text))
+    assert bad == []
 
 
 def test_pool_sentences_are_unique():
@@ -1025,9 +1172,10 @@ def test_pool_sentences_are_unique():
     import collections
     from catan_rl.voice.template_pools import POOLS, REPLY
     fill = collections.defaultdict(lambda: "x", {k: "red" for k in ("roller", "mover", "victim", "holder", "previous", "player",
-                                                                    "winner", "leader", "blocker", "partner", "to")})
+                                                                    "winner", "leader", "blocker", "partner", "to", "target",
+                                                                    "actor", "runner")})
     fill.update({k: "7" for k in ("sum", "count", "rolls", "vp", "length", "knights", "dev", "total", "my_vp", "my_cards",
-                                  "leader_vp", "tile_num", "taken_me")})
+                                  "leader_vp", "tile_num", "taken_me", "target_vp", "number")})
     fill.update({"dmn": "", "wow": "bro"})
     seen = collections.defaultdict(list)
     for typ, pool in POOLS.items():
@@ -1111,9 +1259,13 @@ def test_nudge_rules():
 
 
 def test_new_intents_leak_free():
-    """Same next action, different hidden state: identical intents AND lines for every VA2 intent (callouts, blocked,
-    pleas, bot trades, exchanges); both sessions run the template backend, so lines are compared too."""
-    found = {"leader_callout": 0, "blocked": 0, "robber_plea": 0, "trade_bots": 0, "exchange": 0}
+    """VA2 and VA4 intents: same next action, every other player's hidden cards redealt (same counts) -> the bot's own
+    signals and candidate intents are identical, for each bot behind a hit (per bot since VA4: a bot's own hand may
+    shape its own odds and needs). An exchange line is built from the public state and the line it answers, so the
+    views of both its speaker and the bot it answers are compared."""
+    found = {t: 0 for t in ("blocked", "robber_plea", "trade_bots", "exchange", "leader_target", "robber_deflect",
+                            "robbed_not_leader", "kingmaker", "got_need", "roll_plea")}
+    own_lines = 0  # probes where a bot's own non-empty lines were compared (the line check is not vacuous)
     for seed in range(300900, 300912):
         opp = ["L2"] * 3
         full = play(seed, opp, backend=OffBackend())
@@ -1124,17 +1276,26 @@ def test_new_intents_leak_free():
         for i, e in enumerate(full.actions):
             n_before = len(probe.voice.chat)
             probe._apply(e)
-            types = {c.type for c in probe.voice.last_candidates} | {x.get("intent") for x in probe.voice.chat[n_before:]}
-            hit = [t for t in found if t in types and found[t] < 3]
-            if hit:
-                same, changed, *_ = _probe({**base, "actions": full.actions[:i]}, e, "hands", rng)
-                assert same, (seed, i, hit)
-                if changed:
-                    for t in hit:
-                        found[t] += 1
+            said = [x for x in probe.voice.chat[n_before:] if x["kind"] == "bot"]
+            hit = [t for t in found if found[t] < 3 and (any(c.type == t for c in probe.voice.last_candidates)
+                                                         or any(x.get("intent") == t for x in said))]
+            if not hit:
+                continue
+            by_id = {x["id"]: x for x in probe.voice.chat}
+            bots = {c.speaker for c in probe.voice.last_candidates if c.type in hit}
+            bots |= {x["color"] for x in said if x.get("intent") in hit}
+            bots |= {by_id[x["to_line"]]["color"] for x in said if x.get("intent") == "exchange" and x.get("to_line") in by_id}
+            _, res = _probe({**base, "actions": full.actions[:i]}, e, "hands", rng, sorted(bots))
+            for bot, same, _, a, b in res:
+                assert same, (seed, i, hit, bot)
+                own_lines += _said_by_others(a, bot) == _said_by_others(b, bot) and _said_by(a, bot) != "[]"
+            if any(changed for _, _, changed, *_ in res):
+                for t in hit:
+                    found[t] += 1
             if all(v >= 3 for v in found.values()):
                 break
     assert all(v > 0 for v in found.values()), found
+    assert own_lines >= 8, own_lines  # 16 at the time of writing
 
 
 def _hidden_of(st, colour):

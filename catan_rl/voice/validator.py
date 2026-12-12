@@ -41,9 +41,33 @@ YOU = {"you", "you're", "youre", "you've", "you'll", "you'd", "your", "yours", "
 
 MILD_WORDS = ("damn", "dammit", "damnit", "hell", "bloody", "crap", "crappy", "bugger")
 SALTY_WORDS = ("shit", "shits", "shitty", "shite", "bullshit", "fuck", "fucks", "fucking", "fuckin", "fucken", "fucked",
-               "bollocks", "arse", "ass", "piss", "pissed", "pissing", "goddamn")
+               "fucker", "fuckers", "bollocks", "arse", "ass", "piss", "pissed", "pissing", "goddamn")
 _MILD = re.compile(r"\b(" + "|".join(MILD_WORDS) + r")\b")
 _SALTY = re.compile(r"\b(" + "|".join(SALTY_WORDS) + r")\b")
+# Spec VA4: the two playful forms a salty bot may aim at players, only in heated moments (at most 2 a game: director)
+_PLAYFUL = re.compile(r"\b(?:haha\s+)?fuck\s+you\s+(?:red|blue|white|orange)\b|\bgg\s+fuckers\b")
+HEATED_TYPES = frozenset({"discard_mine", "lr_lost", "la_lost", "win_mine", "win_yours", "win_other"})
+
+
+def heated(intent: Any) -> bool:
+    """Spec VA4 heated moments (an Intent or its dict): the bot was robbed, discards, loses or steals a title, the
+    game is over, or the second idle nudge. Only they may carry strong words and the playful lines."""
+    it = intent.to_dict() if hasattr(intent, "to_dict") else intent
+    t, f = it.get("type"), it.get("facts") or {}
+    if t in HEATED_TYPES:
+        return True
+    if t in ("robber_on_me", "you_robbed_me"):
+        return f.get("victim") == "me"
+    if t == "robbed_not_leader":
+        return f.get("what") == "rob"  # robbed (a block is not heated)
+    if t in ("lr_mine", "la_mine"):
+        return f.get("previous") is not None
+    return t == "idle_nudge" and f.get("level") == 2
+
+
+def playful(text: str) -> bool:
+    """A "fuck you <player>" / "gg fuckers" line (Spec VA4: at most 2 a game, heated moments only)."""
+    return bool(_PLAYFUL.search(to_ascii(text or "").lower()))
 
 
 _PERSONA_LABEL = re.compile(r"^\s*[a-z' ]{1,25}:\s")
@@ -77,7 +101,7 @@ _ABUSE = [re.compile(p) for p in (
     r"\b(stfu|gtfo|kys|fu)\b", r"\bshut\s+(up|it|your)\b", r"\bgo\s+(to\s+hell|die|fuck|screw|jump)\b",
     r"\b(eat|suck)\s+(shit|it|my|a)\b", r"\bkiss\s+my\b", r"\bpiss\s+off\b", r"\bbite\s+me\b",
     r"\bget\s+(fucked|stuffed|bent)\b", r"\bup\s+yours\b",
-    r"\b(bastards?|pricks?|wankers?|twats?|dickheads?|assholes?|arseholes?|scumbags?|douche\w*|jerks?|cunts?)\b",
+    r"\b(bastards?|pricks?|wankers?|twats?|dickheads?|assholes?|arseholes?|scumbags?|douche\w*|jerks?|cunts?|fuckers?)\b",
     r"\byou\s+(\w+\s+)?(fucking|fucken|fuckin|bloody|damn|little)\s+(cheat\w*|rats?|snakes?|weasels?|pigs?|dogs?|shits?"
     r"|turds?|dicks?|pests?|menaces?)\b",
     # telling the person to leave (a line about the robber or the dice may tell them to go away)
@@ -638,7 +662,9 @@ def validate(line: str, intent: Any, profanity: str) -> Verdict:
         fmt.append("format:markup")
     pol: List[str] = []
     block = False
-    if any(p.search(low) for p in _ABUSE):
+    hot = heated(it)
+    abuse_text = _PLAYFUL.sub(" ", low) if hot else low  # VA4: the playful forms pass only in heated moments
+    if any(p.search(abuse_text) for p in _ABUSE):
         pol.append("policy:abuse")
         block = True
     if any(p.search(low) for p in _INSULT):
@@ -661,6 +687,8 @@ def validate(line: str, intent: Any, profanity: str) -> Verdict:
     level = {"none": 0, "mild": 1, "salty": 2}[profanity]
     if (_SALTY.search(low) and level < 2) or (_MILD.search(low) and level < 1):
         pol.append("policy:profanity_level")
+    elif _SALTY.search(low) and not hot:
+        pol.append("policy:strong_outside_heated")  # Spec VA4: strong words only in heated moments
     unsupported = check_facts(s, it) if s.strip() else []
     reasons = fmt + pol + [f"facts:{u}" for u in unsupported]
     return Verdict(ok=not reasons, format_ok=not fmt, policy_ok=not pol, facts_ok=not unsupported,

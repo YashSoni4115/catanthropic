@@ -470,3 +470,30 @@ def test_idle_nudge_endpoint(tmp_path):
     second = q["chat"][-1]
     assert len(q["chat"]) == n0 + 2 and second["color"] != first["color"]
     assert len(idle(b, gid, {"version": v, "level": 2}).get_json()["chat"]) == n0 + 2  # at most 2 per turn
+
+
+def test_quiet_mode_endpoint_and_cookie(tmp_path):
+    """Spec VA4: quiet mode per game, from the new-game body, else the chat panel's cookie, and POST /voice; bad input
+    is rejected; a quiet game greets nobody; the flag survives a restart. Seeds 301098-301099 (VA4 test-only)."""
+    a = create_app(tmp_path / "s", tmp_path / "d").test_client()
+    full = new(a, 301098, 0, ["L2", "L2", "L2"])
+    assert full["voice_quiet"] is False and any(x["kind"] == "bot" for x in full["chat"])
+    new_quiet = a.post("/api/games", json={"seed": 301098, "human_seat": 0, "opponents": ["L2"] * 3, "quiet": True})
+    q = new_quiet.get_json()
+    assert q["voice_quiet"] is True and not any(x["kind"] == "bot" for x in q["chat"])
+    assert a.post("/api/games", json={"seed": 301098, "human_seat": 0, "quiet": "yes"}).status_code == 400
+    a.set_cookie("catan_voice_quiet", "1")
+    assert new(a, 301099, 1, ["L2"] * 3)["voice_quiet"] is True
+    assert a.post("/api/games", json={"seed": 301099, "human_seat": 1, "opponents": ["L2"] * 3,
+                                      "quiet": False}).get_json()["voice_quiet"] is False  # the body wins
+    a.delete_cookie("catan_voice_quiet")
+    gid = full["id"]
+    for bad in ({}, {"quiet": 1}, {"quiet": "true"}, {"quiet": None}):
+        assert a.post(f"/api/games/{gid}/voice", json=bad).status_code == 400, bad
+    assert a.post(f"/api/games/{gid}/voice", data="x", content_type="text/plain").status_code == 400
+    assert a.post("/api/games/doesnotexist/voice", json={"quiet": True}).status_code == 404
+    r = a.post(f"/api/games/{gid}/voice", json={"quiet": True}).get_json()
+    assert r["voice_quiet"] is True and r["version"] == full["version"] and r["chat"] == full["chat"]
+    b = create_app(tmp_path / "s", tmp_path / "d").test_client()  # restart: the flag comes from the saved game
+    assert b.get(f"/api/games/{gid}").get_json()["voice_quiet"] is True
+    assert b.post(f"/api/games/{gid}/voice", json={"quiet": False}).get_json()["voice_quiet"] is False

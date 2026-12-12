@@ -3,7 +3,10 @@
 Accents come from a 4-accent distribution (General American 0.30, New York 0.10, Canadian 0.10, British
 (London) 0.50). A game's bot accents are redrawn together until at least one American-family bot (General
 American, New York, Canadian) and one British bot sit at the table; because the two families have equal
-weight, the redraw keeps every accent's share. The bots get 3 different tones. Profiles lean clean.
+weight, the redraw keeps every accent's share. The bots get 3 different tones. Swearing (Spec VA4): none 0.30,
+mild 0.40, salty 0.30, used mostly in heated moments. Each bot also gets a hidden bluff index (VA4): the chance
+that a statement about its own odds, needs or plans (or its threat call) is a bluff, Beta(2, 5) from its own
+voice sub-stream (so no other draw moves). It is saved with the game and never sent to the browser.
 
 The voice RNG is numpy's SeedSequence over integers only (a fixed tag, a stream id, then the game
 seed, action index, seat, ...). It never reads or advances any game RNG stream, and it does not
@@ -11,7 +14,7 @@ depend on ``hash()`` or the Python hash seed.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import numpy as np
@@ -19,10 +22,12 @@ import numpy as np
 VOICE_TAG = 0x564F494345  # "VOICE"
 PROFILE_STREAM, LINE_STREAM, RATE_STREAM, REPLY_STREAM, NUDGE_STREAM = 1, 2, 3, 4, 5
 GAME_DRAW = 1_000_000  # sub-stream of PROFILE_STREAM for the joint per-game draw (seats are 0-3)
+BLUFF_DRAW = 2_000_000  # sub-streams of PROFILE_STREAM for each bot's bluff index (+ seat)
+BLUFF_AB = (2.0, 5.0)  # Beta(2, 5): mean about 0.29
 
 TONES = ("cocky", "sarcastic", "deadpan", "hype", "grumpy")
 TRASH = (("light", 0.40), ("medium", 0.45), ("spicy", 0.15))
-PROFANITY = (("none", 0.45), ("mild", 0.45), ("salty", 0.10))  # leans clean (Yash: swearing rare)
+PROFANITY = (("none", 0.30), ("mild", 0.40), ("salty", 0.30))  # VA4: more swearing, in heated moments
 PROFANITY_LEVELS = ("none", "mild", "salty")
 ACCENTS = ("General American", "New York", "Canadian", "British (London)")
 ACCENT_P = (0.30, 0.10, 0.10, 0.50)
@@ -77,6 +82,7 @@ class VoiceProfile:
     tts_voice: str
     accent: float = 0.0  # VA0 accent axis (saved games); unused since VA2
     dialect: float = 0.0  # VA0 marker strength (saved games); unused since VA2
+    bluff: float = 0.0  # VA4 hidden bluff index (saved games without one get theirs from the seed, director)
 
     def summary(self) -> Dict[str, Any]:
         """What the browser gets (cosmetic, not game info; hidden in the chat UI, kept for TTS)."""
@@ -122,7 +128,17 @@ def draw_game_profiles(rng_for: Callable[[int], np.random.Generator], seats: Seq
     g = rng_for(GAME_DRAW)
     accents = draw_accents(g, len(seats))
     tones = [TONES[int(i)] for i in g.permutation(len(TONES))[:len(seats)]]
-    return {s: draw_profile(rng_for(s), s, a, t) for s, a, t in zip(seats, accents, tones)}
+    return {s: replace(draw_profile(rng_for(s), s, a, t), bluff=draw_bluff(rng_for(BLUFF_DRAW + s)))
+            for s, a, t in zip(seats, accents, tones)}
+
+
+def draw_bluff(rng: np.random.Generator) -> float:
+    return round(float(rng.beta(*BLUFF_AB)), 4)
+
+
+def bluff_index(seed: int, seat: int) -> float:
+    """The bluff index of the bot at ``seat`` in the game with this seed (as drawn with its profile)."""
+    return draw_bluff(voice_rng(PROFILE_STREAM, seed, BLUFF_DRAW + int(seat)))
 
 
 def game_profiles(seed: int, seats: Sequence[int]) -> Dict[int, VoiceProfile]:

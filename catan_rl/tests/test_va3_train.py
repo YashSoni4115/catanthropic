@@ -241,15 +241,18 @@ def v3_games(tmp_path_factory):
 
 
 def test_served_swearing_on_v3_lines_in_50_games(v3_games):
-    """PM 2026-12-11 16:55: the student writes clean lines and serving adds the profile's swearing; served v3 lines
-    swear in <= 5% (strong <= 1%) of lines in the 50-game director simulation."""
-    lines = [x["text"] for s in v3_games for x in s.voice.chat if x["kind"] == "bot" and x.get("src") == "llm"]
+    """PM 2026-12-11 16:55: the student writes clean lines and serving adds the profile's swearing, in the 50-game
+    director simulation. The limits are VA4's since VA4 (swears <= 12%, strong <= 6%, strong only in heated moments;
+    VA4 draws 30% salty bots, VA2 10%)."""
+    chat = [x for s in v3_games for x in s.voice.chat if x["kind"] == "bot" and x.get("src") == "llm"]
+    assert not [x["text"] for x in chat if swear_level(x["text"]) == 2 and not x.get("heated")]
+    lines = [x["text"] for x in chat]
     lv = [swear_level(t) for t in lines]
     flavoured = [t for t in lines if any(w in t.lower() for w in {"damn"} | {w for ws in WOW for w in ws})]
     print(f"\nv3 served lines {len(lines)}: swears {sum(v >= 1 for v in lv) / len(lines):.3f}, strong "
           f"{sum(v == 2 for v in lv) / len(lines):.3f}, with the template swearing or escalation word {len(flavoured)}")
     assert len(lines) >= 500 and flavoured
-    assert sum(v >= 1 for v in lv) / len(lines) <= 0.05 and sum(v == 2 for v in lv) / len(lines) <= 0.01
+    assert sum(v >= 1 for v in lv) / len(lines) <= 0.12 and sum(v == 2 for v in lv) / len(lines) <= 0.06
 
 
 def test_v3_student_lines_get_the_template_regional_word_draw(tmp_path):

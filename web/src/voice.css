@@ -1,4 +1,4 @@
-/* Bot voices (Spec VA0). Kept out of style.css on purpose (merge hygiene). */
+/* Bot voices (Specs VA0, VA2, VA4). Kept out of style.css on purpose (merge hygiene). */
 :root { --voice-red: #ff3b5c; --voice-blue: #3d8bff; --voice-orange: #ff9a2e; --voice-white: #e9f6ff; --voice-chat-h: 236px; }
 
 /* chat panel: bottom of the right column; the side panel keeps its content above it */
@@ -15,6 +15,10 @@ body.voice-chat-hidden { --voice-chat-h: 38px; }
   font-size: 12px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--cyan); }
 #voice-chat header span { flex: 1; }
 #voice-chat header button { padding: 2px 8px; font-size: 13px; }
+/* quiet mode (Spec VA4): lit while on */
+#voice-chat header [data-testid="chat-quiet"] { font-size: 10.5px; letter-spacing: 0.12em; color: var(--muted); }
+#voice-chat header [data-testid="chat-quiet"][aria-pressed="true"] { color: var(--cyan); border-color: var(--cyan);
+  background: rgba(37, 230, 255, 0.2); box-shadow: 0 0 10px rgba(37, 230, 255, 0.35); }
 #voice-chat.collapsed .voice-log, #voice-chat.collapsed form, #voice-chat.collapsed .voice-hint { display: none; }
 .voice-log { list-style: none; margin: 0; padding: 4px 10px; flex: 1; overflow-y: auto; font-size: 12.5px; }
 .voice-log li { padding: 3px 0 3px 8px; border-left: 2px solid var(--vc, var(--cyan)); margin-bottom: 3px; overflow-wrap: anywhere; }

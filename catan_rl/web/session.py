@@ -17,6 +17,10 @@ the shared view only (public state, public action, the human's events minus dev-
 the payload adds ``chat`` and ``voices`` (profile summaries). Lines are stored in the saved game and
 never regenerated on resume (replay runs the voice trackers with ``live=False``). Voice is output
 only: no agent, trader or env reads it, and it never touches a game RNG stream.
+
+VA4: on live actions each bot's own model signals (voice/signals.py: L2's value head on its own view and on the
+others' public views, and its needs) go to the voice director, read-only and computed on first use; just before a
+roll, a robber move or a trade they are frozen for the old state. Replays compute none. Quiet mode is per game.
 """
 from __future__ import annotations
 
@@ -40,6 +44,7 @@ from catan_rl.voice.backends import get_backend
 from catan_rl.voice.director import VoiceDirector
 from catan_rl.voice.reply import get_replier
 from catan_rl.voice.shared import StaticBoard, public_action, public_state, shared_events
+from catan_rl.voice.signals import SignalSource
 from catan_rl.web.board import RES_NAME, describe_action, static_board
 
 _ckpt = Path(os.environ.get("CATAN_WEB_CHECKPOINT", "checkpoints/ppo_FINAL.pt"))
@@ -50,7 +55,9 @@ OPPONENTS = {  # UI name -> agent factory key in catan_rl.eval.agents
     "alpha_beta": "alpha_beta",
     "weighted_random": "weighted_random",
 }
-TEST_SEEDS = (range(300600, 300700), range(300800, 300900), range(300900, 301000))  # test-only (baselines.md: U0, VA0, VA2)
+TEST_SEEDS = (range(300600, 300700), range(300800, 300900), range(300900, 301000),
+              range(301000, 301100))  # test-only (baselines.md: U0, VA0, VA2, VA4)
+PRE_SIGNALS = (ActionType.ROLL, ActionType.MOVE_ROBBER, ActionType.CONFIRM_TRADE)  # VA4 lines that read the old state
 CHAT_MAX_CHARS = 200
 CHAT_MIN_INTERVAL_S = 1.0
 EV_RES = {"LUMBER": "wood", "BRICK": "brick", "WOOL": "sheep", "GRAIN": "wheat", "ORE": "ore"}
@@ -107,7 +114,7 @@ def is_test_seed(seed) -> bool:
 
 class GameSession:
     def __init__(self, gid: str, seed: int, human_seat: int, opponents: List[str], actions=None,
-                 voice_state: Optional[Dict[str, Any]] = None, voice_backend=None, replier="default"):
+                 voice_state: Optional[Dict[str, Any]] = None, voice_backend=None, replier="default", quiet: bool = False):
         if not 0 <= human_seat <= 3:
             raise ValueError("human_seat must be 0..3")
         if len(opponents) != 3 or any(o not in OPPONENTS for o in opponents):
@@ -138,7 +145,11 @@ class GameSession:
         self.voice = VoiceDirector(seed, order, self.human, StaticBoard(self.env.game.state.board.map),
                                    get_backend() if voice_backend is None else voice_backend,
                                    profiles=vs.get("profiles"), chat=vs.get("chat"),
-                                   replier=get_replier() if replier == "default" else replier)
+                                   replier=get_replier() if replier == "default" else replier,
+                                   quiet=bool(vs.get("quiet", quiet)))
+        self._kinds = {c: k for c, k in self.seat_kind.items() if k != "human"}
+        self._values = None  # L2's value head for the signals, loaded on first use
+        self._sig: Optional[SignalSource] = None  # the current state's signals (live only)
         self._vpub = public_state(self.env.game.state, Color(self.human))
         self._last_chat_t = float("-inf")
         self._replaying = True
@@ -203,13 +214,37 @@ class GameSession:
                 return a
         raise ValueError(f"illegal trade step {entry}")
 
+    def _signal_source(self) -> SignalSource:
+        if self._values is None and "L2" in self._kinds.values():
+            from catan_rl.rl.agent import load_net
+            from catan_rl.trade.valuer import Valuer
+            self._values = Valuer(load_net(DEFAULT_CHECKPOINT)).values
+        return SignalSource(self.env.game, self._kinds, self._values)
+
+    def _talks(self) -> bool:
+        """Live, with a backend that speaks: only then are the bots' model signals computed (voice off computes none,
+        so the no-regress games with voice off are a true no-signals baseline)."""
+        b = self.voice.backend
+        return not self._replaying and b is not None and getattr(b, "name", None) != "off"
+
+    def set_quiet(self, quiet: bool) -> None:
+        """Quiet mode for this game (Spec VA4): bots speak only when you talk to them, about trades with you, idle
+        nudges and game over."""
+        self.voice.set_quiet(bool(quiet))
+
     def _apply(self, entry) -> None:
         st = self.env.game.state
         actor = self._current()
         key, main = (st.num_turns, actor), self._main_phase(actor)
         action = self._action_for(entry)
+        pre = None
+        talk = self._talks()
+        if talk:  # VA4: the bots' own signals for the old state (frozen if a line will read them)
+            pre = self._sig if self._sig is not None else self._signal_source()
+            pre = pre.freeze() if action.action_type in PRE_SIGNALS else None
         self._pending = []
         self.env._apply(action)  # same path as CatanEnv.step, without auto-advance
+        self._sig = self._signal_source() if talk else None
         self.actions.append(int(entry) if isinstance(entry, int) else list(entry))
         rec = st.action_records[-1]
         t = rec.action.action_type
@@ -226,17 +261,20 @@ class GameSession:
         elif main and t not in DOMESTIC:
             self._window.setdefault(key, {"offers": 0, "tried": [], "closed": False})["closed"] = True
         self._log(actor, rec, self._pending)
-        self._observe_voice(rec)
+        self._observe_voice(rec, pre)
         if not st.is_resolving_trade:
             self.trade = None
 
-    def _observe_voice(self, rec) -> None:
-        """Shared view only: public state, the public action, the human's events minus hidden cards."""
+    def _observe_voice(self, rec, pre: Optional[SignalSource] = None) -> None:
+        """Shared view (public state, the public action, the human's events minus hidden cards) plus each bot's own
+        model signals (VA4: its own beliefs, never another player's hidden cards)."""
         post = public_state(self.env.game.state, Color(self.human))
         w = self.env.winner
+        live = not self._replaying
         self.voice.observe(len(self.actions), self._vpub, post, public_action(rec, self.trade),
-                           shared_events(self._pending, self.human), None if w is None else w.value,
-                           live=not self._replaying)
+                           shared_events(self._pending, self.human), None if w is None else w.value, live=live,
+                           sig=self._sig.get if live and self._sig is not None else None,
+                           pre_sig=pre.get if live and pre is not None else None)
         self._vpub = post
 
     # ------------------------------------------------------------ chat (output only: never read by a bot)
@@ -498,6 +536,7 @@ class GameSession:
             "vp_to_win": getattr(st, "vps_to_win", 10),
             "chat": self.voice.recent(60),
             "voices": self.voice.voices(),
+            "voice_quiet": self.voice.quiet,
         }
 
 

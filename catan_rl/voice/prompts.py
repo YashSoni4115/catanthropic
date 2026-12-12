@@ -49,6 +49,13 @@ EVENTS: Dict[str, str] = {
     "trade_bots": "You (the bot) just traded with another bot.",
     "idle_nudge": "It is the human's turn and they have been idle for a while. Nudge them.",
     "exchange": "Answer another bot's chat line at a big moment (facts: trigger and your role).",
+    # VA4 (templates serve them; the opt-in LLM voice gets the same facts)
+    "leader_target": "The player you (the bot) think is winning just did something big. Get the table to gang up on them.",
+    "robber_deflect": "Someone is about to move the robber. Point them at the player you (the bot) think is winning, not you.",
+    "robbed_not_leader": "You (the bot) were robbed or blocked while someone else is the bigger threat. Call it out.",
+    "kingmaker": "You (the bot) can't win any more and the leader is close. Say you're backing the runner-up to stop them.",
+    "got_need": "You (the bot) finally got a resource you needed.",
+    "roll_plea": "Your (the bot's) turn is starting after a long drought. Ask the dice for your number.",
 }
 
 STUDENT_INSTRUCTION = "Write one short line in this voice."

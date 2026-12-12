@@ -10,26 +10,42 @@ VA2: no repeats within a game (``Memory``: never the same line, never the same s
 without punctuation, vocatives or regional words, and never the same core template twice for one bot), rebuilt
 from the saved chat so a resumed game behaves the same. Exchanges: at a big moment the bot a line is aimed at
 (or another bot) may answer, and sometimes the first speaker gets a third line; 1 to ``MAX_EXCHANGES`` per game.
+
+VA4: ``observe`` takes each bot's own model signals (``sig`` after the action, ``pre_sig`` before it) for the politics
+and truth intents. A bluffable statement (a threat call, a roll plea's number, a line about its own odds) is a bluff
+on the bot's hidden bluff index: the k-th statement it makes is a bluff iff floor((k+1)b + u) > floor(kb + u) (b its
+index, u its own uniform phase), so each statement is a bluff with probability exactly b and its realized rate stays
+within 1/k of b. The truth, what was said and whether it was a bluff stay in the line's server-side metadata
+(``recent`` never sends them). A bot declares kingmaker at most once a game, at most ``MAX_PLAYFUL`` playful
+"fuck you <player>" / "gg fuckers" lines a game, a bot at 8+ visible VP only says must-say lines (rate.py, exchanges
+too), and quiet mode (``set_quiet``) keeps only replies, trades with you, idle nudges and game over (no greetings).
 """
 from __future__ import annotations
 
+import math
 import re
-from typing import Any, Callable, Dict, List, Optional, Set
+from dataclasses import replace
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from catan_rl.voice import rate
 from catan_rl.voice.backends import line_seed
-from catan_rl.voice.intents import EXCHANGE_TRIGGERS, Intent, IntentExtractor, colour_of
-from catan_rl.voice.profile import (NUDGE_STREAM, RATE_STREAM, REPLY_STREAM, VoiceProfile, game_profiles,
+from catan_rl.voice.intents import EXCHANGE_TRIGGERS, NEAR_WIN, Intent, IntentExtractor, colour_of, name_for
+from catan_rl.voice.profile import (NUDGE_STREAM, RATE_STREAM, REPLY_STREAM, VoiceProfile, bluff_index, game_profiles,
                                     voice_rng)
 from catan_rl.voice.shared import StaticBoard
 from catan_rl.voice.template_pools import MARKER_WORDS
+from catan_rl.voice.templates import ENTRY_BY_TID
+from catan_rl.voice.validator import heated, playful
 
 CHAT_KEEP = 1000  # stored lines per game (the payload shows the last 60)
 CONTEXT = 6  # bot lines a backend sees (the VA3 student; templates ignore them)
 MAX_EXCHANGES = 6
-P_EXCHANGE = {"robbery": 0.2, "plea": 0.15, "callout": 0.4, "blocked": 0.45, "trade": 0.3, "gameover": 0.5}
+P_EXCHANGE = {"robbery": 0.2, "plea": 0.15, "callout": 0.3, "blocked": 0.45, "trade": 0.3, "gameover": 0.5}
 P_THIRD = 0.3
 MAX_NUDGES = 2  # per turn
+MAX_PLAYFUL = 2  # VA4: "fuck you <player>" / "gg fuckers" lines per game
+BLUFF_STREAM = 6  # VA4: each bot's bluff-schedule phase (voice RNG)
+ODDS_CONDS = frozenset({"odds_low", "odds_high", "robbed_odds_low", "robbed_odds_high"})
 VOCATIVES = frozenset({"bro", "guys", "everyone", "all", "yall", "red", "blue", "white", "orange"}) | MARKER_WORDS
 
 
@@ -113,12 +129,16 @@ class Memory:
 class VoiceDirector:
     def __init__(self, seed: int, order: List[str], listener: str, board: StaticBoard, backend,
                  profiles: Optional[Dict[str, Dict[str, Any]]] = None, chat: Optional[List[Dict[str, Any]]] = None,
-                 replier: Optional[Callable[..., Optional[Any]]] = None):
+                 replier: Optional[Callable[..., Optional[Any]]] = None, quiet: bool = False):
         self.seed, self.order, self.listener, self.backend = int(seed), list(order), listener, backend
         self.seats = {c: i for i, c in enumerate(self.order)}
         self.bots = [c for c in self.order if c != listener]
+        self.quiet = bool(quiet)
         if profiles:
-            self.profiles: Dict[str, VoiceProfile] = {c: VoiceProfile.from_dict(profiles[c]) for c in self.bots}
+            self.profiles: Dict[str, VoiceProfile] = {
+                c: VoiceProfile.from_dict(profiles[c]) if "bluff" in profiles[c]
+                else replace(VoiceProfile.from_dict(profiles[c]), bluff=bluff_index(self.seed, self.seats[c]))
+                for c in self.bots}  # a game saved before VA4 gets the bluff index a new game would draw
         else:
             drawn = game_profiles(self.seed, [self.seats[c] for c in self.bots])
             self.profiles = {c: drawn[self.seats[c]] for c in self.bots}
@@ -129,11 +149,15 @@ class VoiceDirector:
         self.replier = replier
         self._pub: Optional[Dict[str, Any]] = None
         self.last_candidates: List[Intent] = []
+        self._stated: Optional[Intent] = None  # the last realized intent as said (VA4: after any bluff)
         self.sources: Dict[str, int] = {}
 
     # ------------------------------------------------------------------ persistence
     def to_dict(self) -> Dict[str, Any]:
-        return {"profiles": {c: p.to_dict() for c, p in self.profiles.items()}, "chat": self.chat}
+        return {"profiles": {c: p.to_dict() for c, p in self.profiles.items()}, "chat": self.chat, "quiet": self.quiet}
+
+    def set_quiet(self, quiet: bool) -> None:
+        self.quiet = bool(quiet)
 
     def voices(self) -> Dict[str, Dict[str, Any]]:
         return {c: self.profiles[c].summary() for c in self.bots}
@@ -155,18 +179,74 @@ class VoiceDirector:
         line = {"id": self._next_id, "n": int(n), "color": color, "kind": kind, "text": text, **meta}
         self._next_id += 1
         self.chat.append(line)
-        del self.chat[:-CHAT_KEEP]
+        self._trim()
         if kind == "bot":
             self.memory.add(color, meta.get("tid"), text)
         return line
+
+    def _trim(self) -> None:
+        """Keep at most ``CHAT_KEEP`` lines, dropping your oldest messages, replies and nudges first. The bots'
+        unprompted lines stay (at most about 30 a game): the soft cap, the exchanges, the bluff schedule and the
+        playful and kingmaker limits are all counted from them."""
+        extra = len(self.chat) - CHAT_KEEP
+        if extra <= 0:
+            return
+        drop = [k for k, x in enumerate(self.chat) if x["kind"] != "bot" or x.get("intent") in rate.PROMPTED][:extra]
+        gone = set(drop)
+        self.chat[:] = [x for k, x in enumerate(self.chat) if k not in gone]
+
+    # ------------------------------------------------------------------ VA4 bluffing and limits
+    def _phase(self, c: str) -> float:
+        return float(voice_rng(BLUFF_STREAM, self.seed, self.seats[c]).random())
+
+    def statements(self, c: str) -> int:
+        """Bluffable statements bot ``c`` has made this game (the saved chat is the only record)."""
+        return sum(1 for x in self.chat if x.get("color") == c and x.get("bluffable"))
+
+    def _bluff_now(self, c: str) -> bool:
+        k, b, u = self.statements(c), self.profiles[c].bluff, self._phase(c)
+        return math.floor((k + 1) * b + u) > math.floor(k * b + u)
+
+    def _apply_bluff(self, it: Intent) -> Tuple[Intent, Optional[Dict[str, Any]]]:
+        """The intent as the bot will state it, and the bluff record (None if it states nothing bluffable)."""
+        m = it.meta or {}
+        kind, alts = m.get("bluff_kind"), m.get("alts") or []
+        if not kind or not alts:
+            return it, None  # nothing it could say instead: not a bluffable statement
+        rec = {"bluffable": kind, "truth": m["truth"], "said": m["truth"], "bluff": False}
+        if not self._bluff_now(it.speaker):
+            return it, rec
+        alt, f = alts[0], dict(it.facts)
+        if kind == "threat":
+            nm = name_for(alt, it.speaker, self.listener)
+            vp = int(f["table"][nm]["vp"])
+            f.update(target=nm, target_vp=vp)
+            if it.type == "leader_target":
+                f.update(subject=nm, leader=nm, vp=vp)
+            elif it.type == "robber_deflect":
+                f["subject"] = nm
+        else:
+            f[m["field"]] = alt
+        rec.update(said=alt, bluff=True)
+        return replace(it, facts=f), rec
+
+    def playful_lines(self) -> int:
+        return sum(1 for x in self.chat if x.get("kind") == "bot" and x.get("playful"))
+
+    def _kingmade(self, c: str) -> bool:
+        return any(x.get("intent") == "kingmaker" and x.get("color") == c for x in self.chat)
 
     def _realize(self, intent: Intent, n: int, slot: int, **meta) -> Optional[Dict[str, Any]]:
         """Realize and store one line (the first option that is valid and new this game); None if none is."""
         if self.backend is None:
             return None
+        intent, bluff = self._apply_bluff(intent)
+        self._stated = intent  # as said (after any bluff): an exchange answers what was said, not the truth
         sp = intent.speaker
+        room = self.playful_lines() < MAX_PLAYFUL
         r = self.backend.realize(intent, self.profiles[sp], (self.seed, n, self.seats[sp], slot),
-                                 accept=lambda tid, text: self.memory.ok(sp, tid, text), chat=self.context())
+                                 accept=lambda tid, text: self.memory.ok(sp, tid, text) and (room or not playful(text)),
+                                 chat=self.context())
         if r is None:
             return None
         self.sources[r.source] = self.sources.get(r.source, 0) + 1
@@ -175,6 +255,15 @@ class VoiceDirector:
             meta["tid"] = r.tid
         if r.fallback:
             meta["fallback"] = r.fallback
+        if playful(r.text):
+            meta["playful"] = True
+        if heated(intent):
+            meta["heated"] = True  # VA4: a moment that may swear (server side, for the swearing gate)
+        if bluff is not None and (bluff["bluffable"] != "odds" or (r.tid in ENTRY_BY_TID
+                                                                   and ENTRY_BY_TID[r.tid].cond in ODDS_CONDS)):
+            meta.update(bluff)  # it made the statement: one step of its bluff schedule
+        if intent.meta and intent.meta.get("sig"):
+            meta["sig"] = intent.meta["sig"]  # the speaker's own beliefs then (server side, for the truth checks)
         return self._add(n, sp, "bot", r.text, **meta)
 
     def _responder(self, it: Intent, n: int) -> Optional[tuple]:
@@ -209,8 +298,14 @@ class VoiceDirector:
             return others[int(voice_rng(RATE_STREAM, self.seed, n, 11).integers(len(others)))], "gg"
         return None
 
+    def _near_win(self, c: str) -> bool:
+        """``c`` sits at 8+ visible VP (VA4: then it says only must-say lines)."""
+        return self._pub is not None and int(self._pub["players"][c]["victory_points"]) >= NEAR_WIN
+
     def _exchanges(self, said: List[tuple], n: int, game_over: bool) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
+        if self.quiet:
+            return out  # quiet mode: no bot-to-bot exchanges
         for k, (it, line) in enumerate(said):
             if self.exchanges() >= MAX_EXCHANGES:
                 break
@@ -219,6 +314,8 @@ class VoiceDirector:
                 continue
             c, role = who
             trig = EXCHANGE_TRIGGERS[it.type]
+            if trig != "gameover" and (self._near_win(c) or self._near_win(it.speaker)):
+                continue  # a bot at 8+ answers only at game over
             forced = game_over and trig == "gameover" and self.exchanges() == 0  # every game has an exchange
             if rate.capped(self.chat) and not forced:  # the soft cap: no more exchanges
                 continue
@@ -240,15 +337,23 @@ class VoiceDirector:
 
     def _speak(self, cands: List[Intent], n: int, game_over: bool = False) -> List[Dict[str, Any]]:
         said = []
-        for k, it in enumerate(rate.select(cands, n, self.seed, self.seats, self.profiles, self.chat)):
-            line = self._realize(it, n, k)
+        cands = [i for i in cands if not (i.type == "kingmaker" and self._kingmade(i.speaker))]
+        budget = rate.Budget(self.chat)
+        for it in rate.plan(cands, n, self.seed, self.seats, self.profiles, self.chat, quiet=self.quiet):
+            if not budget.admits(it):
+                continue
+            line = self._realize(it, n, budget.lines)  # the slot counts served lines only (public)
             if line:
-                said.append((it, line))
+                budget.served(it)
+                said.append((self._stated, line))
         return [line for _, line in said] + self._exchanges(said, n, game_over)
 
     def start(self, pub: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """A brand-new game (version 0): greetings from at most 2 of the 3 bots."""
+        """A brand-new game (version 0): greetings from at most 2 of the 3 bots (none in quiet mode)."""
         self._pub = pub
+        if self.quiet:
+            self.last_candidates = []
+            return []
         cands = self.extractor.greetings(pub)
         self.last_candidates = cands
         rng = voice_rng(RATE_STREAM, self.seed, 0, 8)
@@ -262,8 +367,9 @@ class VoiceDirector:
         return out
 
     def observe(self, n: int, pre: Dict[str, Any], post: Dict[str, Any], act: Dict[str, Any],
-                events: List[Dict[str, Any]], winner: Optional[str], live: bool) -> List[Dict[str, Any]]:
-        cands = self.extractor.step(pre, post, act, events, winner)
+                events: List[Dict[str, Any]], winner: Optional[str], live: bool, sig=None, pre_sig=None
+                ) -> List[Dict[str, Any]]:
+        cands = self.extractor.step(pre, post, act, events, winner, sig if live else None, pre_sig if live else None)
         self.last_candidates = cands
         self._pub = post
         return self._speak(cands, n, game_over=winner is not None) if live else []
@@ -315,6 +421,7 @@ class VoiceDirector:
         if level != len(this_turn) + 1 or len(this_turn) >= MAX_NUDGES:
             return None
         bots = [c for c in self.bots if c not in {x["color"] for x in this_turn}]
+        bots = [c for c in bots if not self._near_win(c)] or bots  # VA4: a bot at 8+ nudges only if no other can
         sp = bots[int(voice_rng(NUDGE_STREAM, self.seed, turn, level).integers(len(bots)))]
         intent = self.extractor.nudge(pub, sp, level)
         self.last_candidates = [intent]

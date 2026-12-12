@@ -331,6 +331,19 @@ Gates (binary, before the VA4 commit; 50 simulated L2 games on 301000-301049):
 - 2026-12-12 (pm): VA3 G7 (Yash's blind preference, 30 pairs): FAIL. Student preferred 3, template 6; in the other 21 pairs he picked neither and wrote what a real player would say instead (or that the bot should stay silent). Raw answers: runs/VA3/overnight/eval/g7/g7_answers.json. Pre-registered action: templates stay the default; VA3 closed (G1-G6 FAIL, G7 FAIL). His freeform answers are the input for the next spec (VA4, PM to write).
   - Dev check (2026-12-12): re-derived from `g7_answers.json` against the blind key `g7_key.json`, matched by pair number: student 3, template 6, neither 21 of 30, the same as the file's own score.
 
+- 2026-12-12 (dev): **VA4 implemented; all VA4 gates PASS** (50 L2 games, 301000-301049, template voice; definitions and tuning recorded above before the gate runs).
+  - **Amount:** 23.8 lines a game (13-29, none over 30); quiet mode 2.3 unprompted a game (max 4).
+  - **Politics:** a gang-up or deflection line in 48 of 50 games (0.96; all 50 reach 7+ VP).
+  - **Near win:** 0 optional lines from bots at 8+.
+  - **Swearing:** 6.7% of lines, strong 2.4%; none-profile swears 0; strong outside heated moments 0; playful lines at most 1 a game (7 in 50 games).
+  - **Truth:** 0 wrong threat lines; every truth condition holds on the served lines (one test each).
+  - **Bluffs:** rate 0.306 vs statement-weighted index 0.277 (301 statements); worst seat 0.069; worst bot-game 0.91 statements, under the schedule's bound of 1.
+  - **Style and repeats:** regional words 11.0% (0 doubled), tone tags 0, 1-5 exchanges a game, 0 repeats.
+  - **Leak, no-regress, determinism:** per-bot leak tests pass, including served lines and the human's dev buys. No-regress passes over off, full, quiet, chat spam and nudges, on 10 games. Template lines are identical across hash seeds.
+  - **Tests and review:** full suite 528 passed; Playwright 21 of 21 (the new quiet-mode test included); `reviewer` APPROVE in round 2. Round 1 found the cross-bot selection coupling, fixed with `rate.plan` / `rate.Budget` (see "Review round 1" above).
+  - **Gate runs:** 3 on these seeds, thresholds untouched. Run 1 failed only on one template ending in a tone tag ("{res}. finally"), which was fixed. Run 2 passed. Run 3 is the final code after the review fixes; its numbers are the ones above. `VP_CITED` came from reading run-2 sample lines (see Deviations).
+  - **Next:** Yash play-tests full and quiet mode (questions below).
+
 ### VA0 implementation notes
 - `catan_rl/voice/`: `profile.py` (sampler, voice RNG = numpy SeedSequence over integers only), `shared.py` (the only door from the game: public state, public action, shared events), `intents.py` (40 intent types; facts name players "me", "you" and colours; every intent carries the public stats table), `rate.py`, `templates.py`, `validator.py`, `backends.py` (`template` default, `llm`, `off`; `CATAN_VOICE`, `CATAN_VOICE_ADAPTER`, `CATAN_VOICE_BUDGET`), `prompts.py` (pure Python: student and teacher prompts), `director.py` (per-game state).
 - Session: `observe` runs after every applied action; replays run it with `live=False` (trackers rebuilt, no line generated); chat and profiles are saved in the game file. `POST /api/games/<id>/chat {text}`: 400 for a non-string, empty or over-200-character text, 429 for more than one message per second; at most one bot reply (a bot named in the message answers, otherwise a voice-RNG pick).
@@ -476,6 +489,60 @@ Ungated: would-be fallback rate 0.045; persona-leak rate 0.001.
 Selection bias: none. The teacher was picked on pre-gate seeds only, the held-out range was used once, the adapter was picked by validation loss, and the G7 pairs come from held-out intents.
 Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; VA3 is closed. Next: Spec VA4 (PM to write), built on Yash's freeform G7 answers (`runs/VA3/overnight/eval/g7/g7_answers.json`).
 
+### VA4 tuning and gate definitions (dev, recorded 2026-12-12 before any run on the gate seeds 301000-301049)
+- Tuning used only 301050-301099 (50 L2 games, template backend, a harness in the dev's session folder that runs the same `game_row` / `summarize` code as `test_va4.py`). Values fixed here:
+  - `rate.py`: robber_deflect 0.1, robbed_not_leader 0.35, got_need 0.07, roll_plea 0.3, kingmaker 1.0 (once per bot per game). Gang-up calls (one caller per action): VP milestone 0.7, title 0.4, build 0.1. VA2 values lowered to make room: robber_plea 0.05 -> 0.025; robbed 0.15 -> 0.1; robbed twice in a row 0.6 -> 0.45; only a tile hit 0.03 -> 0.015; robbing you / a bot 0.25 / 0.1 -> 0.2 / 0.08. Soft cap 28 -> 26 and now exact, with at most 2 fight lines past it (see Deviations).
+  - `director.py`: callout exchange 0.4 -> 0.3. `templates.py`: `SWEAR_WEIGHT` 3 (entries written for swearing bots).
+  - `intents.py`: `KINGMAKER_V` 0.05 (the bot's own value; on tuning games a bot below 0.05 went on to win 5% of the time, 3.6% when its top threat sat at 8+), `WAIT_ROLLS` 8, `DROUGHT_PLEA` 4, `VP_TARGET` 7, `NEAR_WIN` 8.
+  - Tuning result: lines per game mean 22.2, min 11, max 29; quiet mode 2.3 a game (max 4); politics 0.96 (all 50 games reach 7+); near-win lines 0; swears 8.6% of lines, strong 3.3%, none-profile swears 0, strong outside heated 0, playful at most 2 a game (14 in 50 games); bluffs 0.307 realized vs 0.293 statement-weighted index (274 statements).
+- Gate definitions (`catan_rl/tests/test_va4.py`). The gate games are 50 L2 games on 301000-301049 with the template backend and no human chat; the human seat plays the seeded script of the VA0 tests.
+  - **Amount:** bot lines per game (greetings, event lines, exchanges). Mean in [15, 25], max <= 30, and 0 repeats: lines, sentences and template ids, as in VA2.
+  - **Quiet:** the same moves replayed live in quiet mode (voice never changes a move; the no-regress test proves it). Mean <= 5 unprompted bot lines per game.
+  - **Politics:** among games where any player reaches 7+ visible VP, the share with at least one served leader_target or robber_deflect line is >= 0.80.
+  - **Near win:** 0 served lines from a bot at 8+ visible VP (after that action), except game over, replies, idle nudges and the game-over exchange.
+  - **Swearing:**
+    - 0 lines with a swear word (`validator.swear_level` >= 1) from none-profile bots.
+    - 0 strong lines (level 2) outside heated intents (`validator.heated`).
+    - At most 2 playful lines per game (`validator.playful`).
+    - Overall swear rate <= 0.12 and strong <= 0.06 of bot lines.
+  - **Truth:**
+    - Every served threat line (leader_target, robber_deflect, robbed_not_leader) that is not a bluff names the speaker's top threat.
+    - The robber_deflect and robbed_not_leader lines never name the speaker or the mover.
+    - One test per truth condition:
+      - discard lines only when the bot discards;
+      - "finally some X" only for one of its top needs (or a resource it asked for in 2+ offers), after 8+ rolls without getting it in the open;
+      - the title jab only when it took the title from another bot, named;
+      - the roll plea only at the start of its own turn after 4+ rolls without production, naming its best number unless bluffed;
+      - the apology only when the victim is not its top threat;
+      - kingmaker only when its own value is < 0.05 with its top threat at 8+, naming that leader and its runner-up.
+  - **Bluff fit:**
+    - Realized bluff rate (bluffs / bluffable statements) within +-0.10 of the statement-weighted index, for all bots pooled and for each seat (as a bot) pooled over its games.
+    - Per bot and game, |bluffs - statements x index| < 1, which the schedule guarantees.
+    - A statement with nothing to swap in is not bluffable.
+  - **Leak, per bot B:** redeal every other player's hidden hand at probe actions (same counts, dev-card identities too). B's signals before and after the action and B's candidate intents (facts and server-side meta) are identical.
+    - The human's dev buy, with the deck redealt: all signals, candidates and lines are identical.
+    - A bot-to-bot steal: the third bot's view is identical.
+  - **No-regress:** moves are identical with voice off, full, quiet, chat spam and nudges, on 10 games (300820-300829, the VA0 no-regress seeds).
+  - **Determinism:** template lines are identical across PYTHONHASHSEED.
+- Review round 1 (reviewer CHANGES REQUESTED, 2026-12-12), recorded before the gate rerun. The fixes change the talk draws, so the gates run again on 301000-301049 with the definitions above unchanged.
+  - **Talk selection decided per bot:** `rate.plan` gives each bot at most one wish, decided from its own candidates, its own voice-RNG stream and public state. `rate.Budget` serves the wishes in a public order (`RANK`, then a per-action seat permutation from the group stream, drawn every action). Slots (2 lines an action, one gang-up call, 2 pleas or deflections, the cap's room) count only lines actually served, and the realization slot is the number of lines served so far. Before, the gang-up gate took the max chance over all callers, group draws shifted with private candidates, and unserved wishes took slots, so one bot's private signals could change another bot's line.
+  - **Gang-up chance:** each caller now decides alone, with chance x chattiness: VP milestone 0.5, title 0.3, build 0.07. Before, one draw per action decided the call (0.7 / 0.4 / 0.1, the max over callers). Retuned on 301050-301099 only; nothing else moved.
+  - **Tuning result (301050-301099):** lines per game mean 22.3 (10-29); quiet 2.3 (max 4); politics 0.98; near-win 0; swears 8.2%, strong 3.1%; none-profile swears 0; strong outside heated 0; playful at most 2 a game; bluffs pooled 0.307 vs index 0.294 (296 statements).
+  - **Bluff gap on the tuning seeds, disclosed before the gate run:** seat 1's gap there is 0.110, over 0.10.
+    - The schedule is exact: in every bot-game, bluffs equal floor(statements x index + u).
+    - The gap comes from seat 1's phases u on those seeds, which average 0.645 over its 28 games (0.5 expected). The phases depend only on (seed, seat), so the tuning seeds give this for every setting (0.081 with the setting before).
+    - Redrawing fresh phases 20,000 times on the same games, any seat exceeds 0.10 in 0.5% of draws (95th percentile 0.076; pooled over all bots never).
+    - Mechanism and gate definition unchanged; the gate seeds' phases are independent of the tuning seeds'.
+  - **Soft-cap bound:** the forced game-over exchange (every game has one) bypassed the cap, so the bound was 31, not 30. Past the cap, the fight budget is now one lower while the game has had no exchange, so a game says at most 30 unprompted lines (26 + 2 fights + 2 game-over lines, or 26 + 1 + 2 + the forced exchange).
+  - **Signals:** a state's signals are computed in one batch for all L2 bots whichever bot is asked first. Per-bot batches gave bit-different values and could flip a threshold after a resume. Signals are not computed at all when the voice is off, so the voice-off no-regress game is a true no-signals baseline.
+  - **Nudges and chat trim:** a bot at 8+ visible VP nudges only when no other bot can. Past `CHAT_KEEP`, the oldest messages, replies and nudges go first, while the bots' unprompted lines stay, since the cap, exchanges, bluff schedule and limits are counted from them.
+  - **New tests:**
+    - Leak probes now also compare a bot's served lines whenever the other bots said the same.
+    - A selection property test: another bot's candidates never change a bot's wish, and an unserved wish takes no slot. A copy of the old selection fails it in 374 of 2,999 actions.
+    - Budget, nudge and trim tests.
+    - Signals tests: L2 vs public sources, batch independence, the own, marginal and threat rows, needs, number and decoy.
+  - **Seeds 301096-301097** (tuning range) are used by these unit tests.
+
 ## Deviations
 - Talk rate priority (spec: "robbed" is always eligible): only robberies between the speaker and you are priority (you robbed the speaker, or the speaker robbed you). Bot-to-bot robberies are optional (0.35 x chattiness). With every robbed bot as priority, L2 games averaged 40 lines, 14 of them bot-to-bot robbery reactions, above the 15-35 target. Accepted answers to your offers are priority, rejections optional. Longest road / largest army: priority for the bot that takes or loses it and for every bot when you take it; optional for bystanders otherwise (including when you lose it to a bot); no line when you lose it and nobody takes it. Greetings (version 0) do not start a cooldown.
 - Replies to your chat sit outside the per-action caps (a chat message is not a game action): at most one bot reply per message, and messages are limited to one per second.
@@ -572,6 +639,41 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
     - Attempt 3 (`scripts/va3_pregate.sh`): games 524600-524699 (523900-523999 and 524500-524599 refused), outputs in `runs/VA3/pregate3`, Qwen2.5-7B only, the same early stop. The overnight script's log labels now say prompt v3.2.
     - For the record: the 16:40 entry counts 84 mild-profile lines in attempt 2 (23 of 84); the PM text says 83.
     - Review round 7 (APPROVE; replayed the old and new `options()` on 25,200 cases with 0 differences). Left for after the run, since a code change now would need another suite run before attempt 3: `with_swear` checks "already starts with the word" without a word boundary, so a clean bot's escalation line starting with "broke..." gets no "bro, " (rare and harmless: the line is served without it); and in G4 the served openers ("holy crap,", "damn,") can pull distinct-2 slightly down against the teacher sample, which has none. The pre-gate's swear rate can now only count intents whose last try still swore, so the report puts the first-try swear rate and kept lines per second next to it.
+- VA4 (dev, 2026-12-12). Interpretations and changes, each taken as the conservative reading:
+  - **Retired lines:**
+    - `leader_callout` (VA2) is retired: it named the visible-VP leader, which can contradict the playing model's top threat. The gang-up call (`leader_target`) replaces it. `vp_mine` is retired too, since a bot at 8+ only says must-say lines.
+    - Silence: `my_placement`, `trade_bots`, `trade_done`, `dev_bought_mine` and `offer_mine` are still extracted but never spoken (chance 0). They are the spec's opening settlements, routine trades and dev buys.
+  - **Truth conditions:**
+    - "finally some X" also needs 8+ rolls since the bot last got X in the open (production, trades, ports, year of plenty, monopoly), so "finally" and "been waiting on that" are true. That is stricter than the spec. Without it, `got_need` fired about 7 times a game on the tuning seeds.
+    - Kingmaker means "very low odds": the bot's own value is below 0.05 (on the tuning games such a bot went on to win about 5% of the time) and its top threat sits at 8+ visible VP. It names that leader and its runner-up, once per bot per game, and is never a bluff.
+    - The roll plea fires at the start of the bot's own turn after 4+ rolls with no production. It names the number that helps it most (its buildings' numbers weighted by its needs), or a decoy when it bluffs.
+    - The apology ("had to do it my bad") needs the robber's ranking from before its move: victim rank > 1. "had it coming" needs rank 1. Without signals, neither is said and the robber stays silent.
+  - **Bluffing:**
+    - Bluffable statements: threat lines (leader_target, robber_deflect, robbed_not_leader) swap to the bot's next-ranked player. Odds lines (robber_plea, being robbed, drought; only when the served template states the odds) invert. The roll plea's number becomes a decoy.
+    - A statement with nothing to swap in is not bluffable. "finally some X" and kingmaker are never bluffs (truth conditions).
+    - A bot exchange answers the line as said, including a bluff. Before this fix it answered the hidden truth, and a test now covers it.
+    - The schedule is stratified: bluff on statement k when floor((k+1)b+u) > floor(kb+u), with u a per-bot phase from the voice RNG. That keeps |bluffs - statements x index| < 1 per bot and game.
+    - Per bot and game, "within +-0.10" is impossible with about 6 statements (one statement is 0.17). The gate therefore pools over the 50 games, for all bots and per seat (recorded before the gate run).
+  - **Swearing:**
+    - Strong words outside heated intents fail the validator (`policy:strong_outside_heated`). This applies to model replies too: a salty model reply with a strong word falls back to a template reply.
+    - Three VA0 known-good lines (strong words about a 7) are now known-bad.
+    - The playful forms pass only in heated intents, at most 2 a game.
+    - Entries written for swearing bots weigh 3x (`SWEAR_WEIGHT`), so heated moments swear more, as Yash asked.
+  - **Quiet mode:**
+    - Bots say game over, answers to your trade offers, and "finally some X" when it came from a trade with you, plus replies and idle nudges. No greetings, no bot exchanges.
+    - A new game reads the chat panel's cookie (`catan_voice_quiet`, set from localStorage), so `main.ts` and `api.ts` stay untouched. `POST /api/games/<id>/voice {quiet}` switches a running game, and a loaded game follows the panel's toggle.
+  - **Near win:** a bot at 8+ visible VP still answers you (you drive that) and still takes part in the game-over exchange. It nudges only when no other bot can (since review round 1). Nothing else.
+  - **Bot-to-bot steals:** after one bot robs another, the thief's and the victim's own odds and needs reflect the card that moved, so their odds lines can loosely hint at it. VA4 allows this as each bot's own information, but it relaxes VA0's rule that a bot-to-bot steal never shapes what you hear. The third bot's view stays identical, and the leak tests check it.
+  - **Soft cap (amends the PM decisions of 2026-12-11):** 28 -> 26, and now exact: no action carries a game past it, and past it at most 2 fight lines, then only game over. So a game stays within VA4's max of 30 (26 + 2 + 2 game-over lines; one fight fewer while the game has had no exchange, since the forced game-over exchange takes that slot, a fix from review round 1). With 28 and fights at their usual chance, 3-5 tuning games reached 31-32.
+  - **Leak tests per bot (the spec's wording):** the VA0 "whole voice output identical under any hidden redeal" no longer holds by design, since a bot's own hand shapes its own odds and needs.
+    - Each probe now keeps bot B's hand and redeals everyone else's. B's signals before and after, and B's candidate intents with their server-side meta, must be identical, for all three bots at the VA0 probes and for the bots behind every VA2/VA4 intent hit. Since review round 1, B's served lines must be identical too whenever the other bots said the same lines: another bot may say something different (its own hand shapes its own talk), but that must never change what B says unless B hears it. Talk selection was rebuilt to meet this (`rate.plan` / `rate.Budget`).
+    - When B buys a dev card, the deck stays, because the card it draws is its own.
+    - The human's dev buys still compare the whole output, now including every bot's signals.
+  - **Moved tests:** the VA2 50-game checks (repeats, exchanges, soft cap, regional words, tone tags) run on the VA4 gate games, with VA4's swearing limits (0.12 / 0.06 instead of 0.05 / 0.01). The VA3 v3-serving swearing test (`test_va3_train.py`) moves to the same limits, plus no strong line outside a heated moment (the VA2 gate games now give 2.3% swears and 1.3% strong there, all heated escalations). The no-regress test adds quiet mode and idle nudges.
+  - **Regional words:** a line that already has one gets no second. Yash's anchors "yo target this guy" and "yo target {target}" keep their "yo" for every accent.
+  - **First gate run (thresholds untouched):** 8 served lines ended in the VA0 tone tag "finally", all from a new template ("{res}. finally"). It was reworded to "{res}, finally", a static test now checks every pool entry, and the rerun gave the same gate numbers. Reading the sample lines, threat lines citing a low VP read wrong ("white robbing me while red is at 2, sure"; true to the bot's model, but Yash's anchor is "he's at 8"). The three entries that cite `{target_vp}` now need it to be 6 or more (`VP_CITED`); below that, the bot uses a line that doesn't cite a number. Final gate numbers are from the commit's suite run.
+  - **Seeds:** the quiet-mode API and Playwright tests use 301098-301099 and the review-round unit tests 301096-301097, all inside the tuning range; no tuning data comes from them.
+  - **`VP_CITED` came from gate-seed lines.** I noticed "red is at 2" while reading sample lines of the first gate run (301000-301049) for the report. It is a content fix (a threat line citing a low VP reads wrong), not a tune toward any gate number, and every gate number recorded since comes from runs on code that includes it. The PM should accept or reject that the final gate numbers come from seeds that informed this one template condition.
 
 ## Questions for Yash
 - Answered 2026-12-10 (see "Yash's play-test and answers"): the VA1 next step (VA2 + VA3 instead of the retry), talk rate (less: 15-25 lines), labels (hidden). Still open below: the chat panel position, robbery reactions between bots (VA2's exchanges cover them), validator strictness and the policy calls.
@@ -589,3 +691,11 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
   - Replies come from a local Qwen2.5-3B (about 0.8 s). They react to what you wrote but can be a bit random; anything invalid or copied from a recent line falls back to a short template reply. Keep the model, or would you rather have template replies only (`CATAN_REPLY_MODEL=off`)? **Answer: keep the model, in lowercase texting style (PM decision 14:52).**
   - Idle nudges: the first after 35-55 s of no input on your turn, the second 12-18 s later from a different bot, then quiet. Too pushy, or fine? **Answer: fine.**
   - Amount: about 22 lines a game on average (11 to 31 over 50 simulated games). After 28 lines a game only talks about game over and fights between you and a bot, plus replies and nudges (PM decision). Replies to your messages and idle nudges don't count toward the 28 and are never cut. Long games quieter than they should be, or still too chatty? **Answer: about right.**
+- VA4 (dev, 2026-12-12), for the play-test of full and quiet mode:
+  - Quiet mode keeps game over, the bots' answers to your trade offers and "finally some ore" after a trade with you, plus replies and nudges: about 2 lines a game plus whatever you start. Too quiet, or still too much?
+  - Swearing: heated moments (robbed, discarding, a title, game over, the second nudge) swear about 3 times in 10 for mild bots and 6 in 10 for salty bots, about 7% of all lines. The playful "gg fuckers" / "haha fuck you red" comes about once every 8 games. More, less, or right?
+  - Bluffs: about 3 statements in 10 are bluffs. A bot names its second pick as the threat, says it's doing badly when it's ahead, or asks for the wrong number. A bluffed threat names whoever the bot ranks second, even someone clearly behind. Keep that, or should a bluff only name someone who looks like a real threat?
+  - Kingmaker: about one game in two has an "im playing for X now" line, at most once per bot. OK?
+  - "yo target red" keeps its "yo" for every accent (your line), though "yo" is otherwise the New York word. OK, or New York bots only?
+  - Your VA0 example line "You better not put that fucken robber on me" is now blocked: the spec allows strong words only in heated moments, and a 7 is not one (a mild "you better not put that damn robber on me" still plays). Should a 7 count as heated, or is that fine?
+  - In quiet mode a bot still answers your trade offers, but says nothing when a trade with you completes ("pleasure doing business"); in full mode that line is silent too (a routine trade). Want it back in either mode?

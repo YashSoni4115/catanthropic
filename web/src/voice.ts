@@ -1,5 +1,5 @@
-// Bot voices (Specs VA0, VA2): chat panel, speech bubbles typed at each bot's rate, a glow on the speaking
-// bot's player box, typed input, mute / hide toggles, idle nudges, and the SpeechOutput (TTS) / SpeechInput (STT)
+// Bot voices (Specs VA0, VA2, VA4): chat panel, speech bubbles typed at each bot's rate, a glow on the speaking
+// bot's player box, typed input, quiet / mute / hide toggles, idle nudges, and the SpeechOutput (TTS) / SpeechInput (STT)
 // interfaces. Lines play one after another (an exchange reads like a conversation) and accent / tone labels stay
 // hidden (Yash, VA2; the payload keeps them for TTS). All chat text is set with textContent, never as HTML. The glow is a body attribute
 // (body[data-speaking~=COLOR]) because main.ts rebuilds #panel on every render; bubbles live in their own
@@ -9,7 +9,7 @@ import type { GameState } from "./api";
 
 export interface ChatLine { id: number; n: number; color: string; kind: "bot" | "human"; text: string }
 export interface VoiceSummary { accent: string; family: string; tone: string; rate: number }
-export type VoiceState = GameState & { chat?: ChatLine[]; voices?: Record<string, VoiceSummary> };
+export type VoiceState = GameState & { chat?: ChatLine[]; voices?: Record<string, VoiceSummary>; voice_quiet?: boolean };
 
 /** TTS groundwork: speak a line in a voice, resolving when done. Text-only now; a local TTS engine
  * (Kokoro-82M) implements the same interface later, and the glow follows it unchanged. */
@@ -41,6 +41,9 @@ const NUDGE_TICK = 250;
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const LS_MUTE = "catanthropic.voice.mute";
 const LS_HIDE = "catanthropic.voice.hide";
+const LS_QUIET = "catanthropic.voice.quiet";
+// quiet mode also lives in a cookie, so the game the setup dialog creates starts quiet (no greetings) without a body field
+const QUIET_COOKIE = "catan_voice_quiet";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Text-only speech: reveals the line at the voice's rate, then holds it. */
@@ -117,8 +120,10 @@ export class VoiceUI {
   private bubbleOf = new Map<string, HTMLElement>();
   private lastSend = 0;
   private sending = false;
+  private quietSent = ""; // "gid:quiet" last sent to the server, so a refused sync is not retried in a loop
   muted = localStorage.getItem(LS_MUTE) === "1";
   hidden = localStorage.getItem(LS_HIDE) === "1";
+  quiet = localStorage.getItem(LS_QUIET) === "1";
 
   constructor(private host: VoiceHost) {
     this.root = document.createElement("section");
@@ -127,9 +132,10 @@ export class VoiceUI {
     const head = document.createElement("header");
     const title = document.createElement("span");
     title.textContent = "Table talk";
+    const quiet = this.button("chat-quiet", "Quiet", () => this.setQuiet(!this.quiet));
     const mute = this.button("voice-mute", "", () => this.setMuted(!this.muted));
     const toggle = this.button("chat-toggle", "", () => this.setHidden(!this.hidden));
-    head.append(title, mute, toggle);
+    head.append(title, quiet, mute, toggle);
     this.list = document.createElement("ol");
     this.list.className = "voice-log";
     this.list.dataset.testid = "chat-log";
@@ -164,6 +170,7 @@ export class VoiceUI {
     document.body.appendChild(this.bubbles);
     this.setMuted(this.muted);
     this.setHidden(this.hidden);
+    this.setQuiet(this.quiet, false);
     window.addEventListener("resize", () => this.place());
     for (const ev of ["pointerdown", "keydown", "wheel"]) document.addEventListener(ev, () => { this.idleMs = 0; }, true);
     document.addEventListener("click", (e) => {
@@ -203,6 +210,33 @@ export class VoiceUI {
     b.setAttribute("aria-expanded", String(!h));
   }
 
+  /** Quiet mode (Spec VA4): bots speak only when you talk to them, about trades with you, idle nudges and game over.
+   * Saved in localStorage (and the cookie new games read) and sent to the server for the current game. */
+  setQuiet(q: boolean, send = true) {
+    this.quiet = q;
+    localStorage.setItem(LS_QUIET, q ? "1" : "0");
+    document.cookie = `${QUIET_COOKIE}=${q ? 1 : 0}; path=/; max-age=31536000; SameSite=Lax`;
+    const b = this.root.querySelector<HTMLButtonElement>("[data-testid=chat-quiet]")!;
+    b.setAttribute("aria-pressed", String(q));
+    b.title = q ? "Quiet mode on: bots talk only when you talk to them, about trades with you, nudges and game over"
+      : "Quiet mode: bots talk way less";
+    const gid = send ? this.host.gameId() : null;
+    if (gid) void this.syncQuiet(gid);
+  }
+
+  private async syncQuiet(gid: string) {
+    this.quietSent = `${gid}:${this.quiet}`;
+    try {
+      const r = await fetch(`/api/games/${gid}/voice`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ quiet: this.quiet }) });
+      if (!r.ok) return;
+      const j = (await r.json()) as VoiceState;
+      if (j.id === this.gid) this.update(j);
+    } catch {
+      this.quietSent = ""; // a network error: the next payload retries (a refused sync does not)
+    }
+  }
+
   /** Called with every game payload (main.ts setState) and every chat response. */
   update(s: VoiceState) {
     if (this.bubbleOf.size) this.place(); // main.ts just re-rendered the player boxes
@@ -223,6 +257,9 @@ export class VoiceUI {
     }
     this.human = s.human;
     this.voices = s.voices || {};
+    // a game saved in the other mode (another tab, an older page) follows this page's toggle
+    if (typeof s.voice_quiet === "boolean" && s.voice_quiet !== this.quiet && this.quietSent !== `${s.id}:${this.quiet}`)
+      void this.syncQuiet(s.id);
     this.trackTurn(s);
     const known = new Set(this.chat.map((l) => l.id));
     const added = (s.chat || []).filter((l) => !known.has(l.id));

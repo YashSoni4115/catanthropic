@@ -1,45 +1,61 @@
 """Talk-rate policy (Spec VA2): only big moments speak, plus exchanges; target 15-25 bot lines per game.
 
 Every candidate intent gets a chance ``prob(intent)`` (by type and facts: being robbed beats a tile hit, being
-robbed twice in a row beats being robbed), times the bot's chattiness. Leader callouts get one caller per milestone,
-robber pleas at most ``MAX_PLEAS`` bots, greetings at most 2 of 3 bots (director). Optional lines respect a
+robbed twice in a row beats being robbed), times the bot's chattiness. Robber pleas at most ``MAX_PLEAS`` bots,
+greetings at most 2 of 3 bots (director); VA2's leader callouts are retired since VA4 (gang-up calls below). Optional lines respect a
 per-bot ``COOLDOWN`` (actions since the bot's last line) unless the chance is 1. At most
 ``MAX_LINES_PER_ACTION`` event lines per action; exchanges come on top (director). Soft cap (PM decisions
 2026-12-11): once a game has ``SOFT_CAP`` unprompted bot lines (event lines and exchanges; the human drives replies and
 idle nudges, so they never count and are never suppressed), only game over and a robbery or a block between the human
 and the speaking bot may still speak; no exchanges (director). The only state is the stored chat, so a resumed game
 behaves the same; draws come from the voice RNG (seed, action, seat).
+
+VA4: each bot decides alone what it wants to say (``plan``: its own candidates, its own stream, public state), and
+``Budget`` serves the wishes in a public order, counting only lines actually served, so one bot's private signals
+never shape another bot's line (the per-bot leak rule). At most one gang-up call per action (``leader_target``), robber
+pleas and deflections share the ``MAX_PLEAS`` slots, silence for a bot's own opening settlements, routine trades and
+dev buys (they never speak), a bot at 8+ visible VP only says must-say lines (game over; replies and idle nudges come
+through their own paths), and quiet mode keeps only answers to your offers, a needed card from a trade with you, and
+game over. The soft cap is 26 so a game stays within 30 unprompted lines: no action carries a game past it, past it at
+most ``MAX_AFTER_CAP`` fight lines (one fewer while the game has had no exchange: the forced game-over exchange takes
+it), then only game over.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence
 
-from catan_rl.voice.intents import RANK, Intent
+from catan_rl.voice.intents import NEAR_WIN, RANK, Intent
 from catan_rl.voice.profile import RATE_STREAM, VoiceProfile, voice_rng
 
 MAX_LINES_PER_ACTION = 2
 MAX_PLEAS = 2
 COOLDOWN = 15  # actions between a bot's optional lines
-SOFT_CAP = 28  # unprompted bot lines in a game, then only the lines in after_cap()
+SOFT_CAP = 26  # unprompted bot lines in a game, then only the lines in after_cap() (VA4: 28 -> 26, max 30)
+MAX_AFTER_CAP = 2  # VA4: fight lines a capped game still says; then only game over (Budget: at most 30 a game)
 PROMPTED = ("reply", "idle_nudge")  # lines the human drives: never counted toward the cap, never suppressed
 P: Dict[str, float] = {
-    "leader_callout": 0.8, "robber_plea": 0.05, "blocked": 0.75, "trade_bots": 0.1, "win_mine": 1.0, "win_yours": 1.0,
+    "robber_plea": 0.025, "blocked": 0.75, "win_mine": 1.0, "win_yours": 1.0,
     "win_other": 1.0, "lr_mine": 0.45, "la_mine": 0.45, "lr_lost": 0.45, "la_lost": 0.45, "lr_yours": 0.25, "la_yours": 0.25,
-    "lr_other": 0.06, "la_other": 0.06, "vp_mine": 0.25, "answer_yours": 0.15, "trade_done": 0.12, "big_production": 0.04,
+    "lr_other": 0.06, "la_other": 0.06, "answer_yours": 0.15, "big_production": 0.04,
     "drought": 0.06, "my_city": 0.05, "my_settlement": 0.02, "your_city": 0.05, "your_settlement": 0.02, "your_road": 0.01,
-    "your_production": 0.03, "dev_bought_mine": 0.02, "dev_bought_yours": 0.04, "discard_mine": 0.06, "discard_yours": 0.03,
-    "seven_mine": 0.02, "seven_yours": 0.02, "seven_other": 0.01, "my_placement": 0.03, "your_placement": 0.05,
+    "your_production": 0.03, "dev_bought_yours": 0.04, "discard_mine": 0.06, "discard_yours": 0.03,
+    "seven_mine": 0.02, "seven_yours": 0.02, "seven_other": 0.01, "your_placement": 0.05,
+    # VA4 (Spec VA4 item 3); silent: my_placement, trade_bots, trade_done, dev_bought_mine, offer_mine (absent: 0)
+    "robber_deflect": 0.1, "robbed_not_leader": 0.35, "kingmaker": 1.0, "got_need": 0.07, "roll_plea": 0.3,
 }
+LEADER_TARGET = {"vp": 0.5, "title": 0.3, "build": 0.07}  # a caller's chance (x chattiness), by what the target did
+MUST_SAY = ("win_mine", "win_yours", "win_other")  # a bot at 8+ visible VP says only these (plus replies and nudges)
+QUIET = ("answer_yours", "win_mine", "win_yours", "win_other")  # quiet mode (plus a needed card from your trade)
 
 
 def prob(i: Intent) -> float:
     f, t = i.facts, i.type
     if t in ("robber_on_me", "you_robbed_me"):
         if f.get("victim") == "me":
-            return 0.6 if f.get("again") else 0.15 if t == "robber_on_me" else 0.4
-        return 0.03  # the robber only sits on one of the bot's tiles
+            return 0.45 if f.get("again") else 0.1 if t == "robber_on_me" else 0.4
+        return 0.015  # the robber only sits on one of the bot's tiles
     if t == "robber_by_me":
-        return 0.25 if f.get("victim") == "you" else 0.1 if f.get("victim") else 0.0
+        return 0.2 if f.get("victim") == "you" else 0.08 if f.get("victim") else 0.0
     if t == "dev_played_yours":
         return 0.8 if (f.get("taken") or {}).get("me") else 0.06
     if t == "dev_played_mine":
@@ -51,6 +67,15 @@ def prob(i: Intent) -> float:
     return P.get(t, 0.0)
 
 
+def near_win(i: Intent) -> bool:
+    """The speaker sits at 8+ visible VP (public, from the intent's table)."""
+    return int(i.facts["table"]["me"]["vp"]) >= NEAR_WIN
+
+
+def quiet_ok(i: Intent) -> bool:
+    return i.type in QUIET or (i.type == "got_need" and i.facts.get("via") == "trade" and i.facts.get("partner") == "you")
+
+
 def last_spoke(chat: Sequence[dict]) -> Dict[str, int]:
     """Action index of each bot's latest line (greetings at version 0 do not start a cooldown)."""
     out: Dict[str, int] = {}
@@ -60,9 +85,19 @@ def last_spoke(chat: Sequence[dict]) -> Dict[str, int]:
     return out
 
 
+def unprompted(chat: Sequence[dict]) -> List[dict]:
+    """The game's unprompted bot lines (event lines and exchanges), oldest first."""
+    return [x for x in chat if x.get("kind") == "bot" and x.get("intent") not in PROMPTED]
+
+
 def capped(chat: Sequence[dict]) -> bool:
     """The game has said ``SOFT_CAP`` unprompted bot lines (event lines and exchanges)."""
-    return sum(1 for x in chat if x.get("kind") == "bot" and x.get("intent") not in PROMPTED) >= SOFT_CAP
+    return len(unprompted(chat)) >= SOFT_CAP
+
+
+def fights_after_cap(chat: Sequence[dict]) -> int:
+    """Fight lines said once the game was capped (game over and the forced game-over exchange aside)."""
+    return sum(1 for x in unprompted(chat)[SOFT_CAP:] if x.get("intent") not in MUST_SAY + ("exchange",))
 
 
 def after_cap(i: Intent) -> bool:
@@ -73,41 +108,82 @@ def after_cap(i: Intent) -> bool:
             or (i.type == "robber_by_me" and f.get("victim") == "you") or (i.type == "blocked" and f.get("blocker") == "you"))
 
 
-def select(cands: List[Intent], n: int, seed: int, seats: Dict[str, int], profiles: Dict[str, VoiceProfile],
-           chat: Sequence[dict]) -> List[Intent]:
+PLEA_TYPES = ("robber_deflect", "robber_plea")
+
+
+def plan(cands: List[Intent], n: int, seed: int, seats: Dict[str, int], profiles: Dict[str, VoiceProfile],
+         chat: Sequence[dict], quiet: bool = False) -> List[Intent]:
+    """What each bot wants to say at action ``n``: at most one intent a bot, decided by that bot alone from its own
+    candidates, its own voice-RNG stream (seed, action, seat) and public state (VA4: another bot's private signals
+    never shape its line). In serving order: ``RANK``, then this action's public seat order. ``Budget`` serves them."""
+    cands = [i for i in cands if i.type in MUST_SAY or not near_win(i)]  # VA4: a bot at 8+ stays quiet
+    if quiet:
+        cands = [i for i in cands if quiet_ok(i)]
     if capped(chat):
         cands = [i for i in cands if after_cap(i)]
     last = last_spoke(chat)
-    chosen: List[Intent] = []
-    rngs = {c: voice_rng(RATE_STREAM, seed, n, seats[c]) for c in sorted({i.speaker for i in cands}, key=lambda x: seats[x])}
-    group = voice_rng(RATE_STREAM, seed, n, 9)  # one draw per action for one-of-many choices
+    order = sorted(set(seats.values()))  # every seat (0-3 in a game): one permutation an action, always drawn
+    pos = {order[j]: k for k, j in enumerate(voice_rng(RATE_STREAM, seed, n, 9).permutation(len(order)).tolist())}
+    wishes = []
+    for c in sorted({i.speaker for i in cands}, key=lambda x: seats[x]):
+        w = _wish([i for i in cands if i.speaker == c], voice_rng(RATE_STREAM, seed, n, seats[c]), profiles[c],
+                  c not in last or n - last[c] >= COOLDOWN)
+        if w is not None:
+            wishes.append(w)
+    return sorted(wishes, key=lambda i: (RANK[i.type], pos[seats[i.speaker]]))
 
-    def chance(i: Intent) -> float:
-        return min(1.0, prob(i) * profiles[i.speaker].chattiness)
 
-    def rested(c: str) -> bool:
-        return c not in last or n - last[c] >= COOLDOWN
+def _wish(mine: List[Intent], rng, profile: VoiceProfile, rested: bool) -> Optional[Intent]:
+    """One bot's line at this action, if any: a gang-up call (its chance by what the target did), else a robber
+    deflection or plea, else its other candidates by ``RANK``. Optional lines wait out the cooldown; a must-say moment
+    (chance 1) ignores chattiness and cooldown."""
+    def chance(p: float) -> float:
+        return min(1.0, p * profile.chattiness)
+    for i in mine:  # the extractor makes at most one gang-up call a bot
+        if i.type == "leader_target" and rng.random() < chance(LEADER_TARGET[i.facts["event"]]):
+            return i
+    for i in sorted((i for i in mine if i.type in PLEA_TYPES), key=lambda i: i.type != "robber_deflect"):
+        if rested and rng.random() < chance(prob(i)):
+            return i
+    for i in sorted((i for i in mine if i.type != "leader_target" and i.type not in PLEA_TYPES), key=lambda i: RANK[i.type]):
+        u = rng.random()
+        if prob(i) >= 1.0 or (rested and u < chance(prob(i))):
+            return i
+    return None
 
-    # a leader milestone: one caller (chattier bots more likely)
-    calls = [i for i in cands if i.type == "leader_callout"]
-    if calls and group.random() < P["leader_callout"]:
-        w = [profiles[i.speaker].chattiness for i in calls]
-        chosen.append(calls[int(group.choice(len(calls), p=[x / sum(w) for x in w]))])
-    # robber pleas: at most MAX_PLEAS bots, each by its own chance
-    pleas = [i for i in cands if i.type == "robber_plea"]
-    for i in sorted(pleas, key=lambda i: group.random()):
-        if sum(1 for c in chosen if c.type == "robber_plea") < MAX_PLEAS and rested(i.speaker) and \
-                rngs[i.speaker].random() < chance(i):
-            chosen.append(i)
-    taken = {i.speaker for i in chosen}
-    for c in rngs:
-        if c in taken:
-            continue
-        for i in sorted((i for i in cands if i.speaker == c and i.type not in ("leader_callout", "robber_plea")),
-                        key=lambda i: RANK[i.type]):
-            u = rngs[c].random()
-            if prob(i) >= 1.0 or (rested(c) and u < chance(i)):  # a must-say moment ignores chattiness and cooldown
-                chosen.append(i)
-                break
-    chosen.sort(key=lambda i: (RANK[i.type], seats[i.speaker]))
-    return chosen[:MAX_LINES_PER_ACTION]
+
+class Budget:
+    """What one action may still say, counted on lines actually served (VA4: a wish that does not realize takes no
+    slot, so a line only one bot wanted never shapes another bot's): at most ``MAX_LINES_PER_ACTION`` lines, one gang-up
+    call, ``MAX_PLEAS`` pleas and deflections, and the soft cap's room. Below the cap the room is what is left of it;
+    past it, ``MAX_AFTER_CAP`` fight lines, one fewer while the game has had no exchange (the forced game-over exchange
+    takes it), so a game says at most 30 unprompted lines. Game over always speaks."""
+
+    def __init__(self, chat: Sequence[dict]):
+        said = len(unprompted(chat))
+        if said < SOFT_CAP:
+            self.room = SOFT_CAP - said
+        else:
+            self.room = MAX_AFTER_CAP - fights_after_cap(chat) - (0 if any(x.get("intent") == "exchange" for x in chat) else 1)
+        self.lines = self.calls = self.pleas = 0
+
+    def admits(self, i: Intent) -> bool:
+        return (self.lines < MAX_LINES_PER_ACTION and not (i.type == "leader_target" and self.calls)
+                and not (i.type in PLEA_TYPES and self.pleas >= MAX_PLEAS) and (i.type in MUST_SAY or self.room > 0))
+
+    def served(self, i: Intent) -> None:
+        self.lines += 1
+        self.calls += i.type == "leader_target"
+        self.pleas += i.type in PLEA_TYPES
+        self.room -= i.type not in MUST_SAY
+
+
+def select(cands: List[Intent], n: int, seed: int, seats: Dict[str, int], profiles: Dict[str, VoiceProfile],
+           chat: Sequence[dict], quiet: bool = False) -> List[Intent]:
+    """The lines ``plan`` and ``Budget`` serve when every line realizes (tests and tools)."""
+    budget, out = Budget(chat), []
+    for i in plan(cands, n, seed, seats, profiles, chat, quiet):
+        if budget.admits(i):
+            budget.served(i)
+            out.append(i)
+    return out

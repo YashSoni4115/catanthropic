@@ -1,4 +1,5 @@
-// Specs VA0 and VA2 voice UI. Test seeds 300850-300869 (VA0 range 300800-300899) and 300960-300969 (VA2).
+// Specs VA0, VA2 and VA4 voice UI. Test seeds 300850-300869 (VA0 range 300800-300899), 300960-300969 (VA2) and
+// 301098-301099 (VA4, test-only 301000-301099).
 // Opponents come from the ?opp= test hook (main's setup dialog has no opponent picker).
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
@@ -133,6 +134,39 @@ test("the mic button is hidden unless ?stt=1", async ({ page }) => {
 });
 
 const botLines = (page: Page) => page.locator('[data-testid=chat-line][data-kind=bot]');
+
+test("quiet mode: the toggle persists and reaches the game; a new game starts quiet; quiet bots still answer you", async ({ page }) => {
+  await startGame(page, 301098, 0, true, "&voice_delay=0");
+  const gameId = () => page.evaluate(() => (window as any).__catan.app.state.id as string);
+  const quietOf = (id: string) => page.evaluate(async (g) => (await (await fetch(`/api/games/${g}`)).json()).voice_quiet, id);
+  const gid = await gameId();
+  await expect(page.getByTestId("chat-quiet")).toHaveAttribute("aria-pressed", "false");
+  expect(await quietOf(gid)).toBe(false);
+  await page.getByTestId("chat-quiet").click();
+  await expect(page.getByTestId("chat-quiet")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => quietOf(gid)).toBe(true);
+  await page.reload();
+  await expect(page.getByTestId("chat-quiet")).toHaveAttribute("aria-pressed", "true");
+  expect(await quietOf(gid)).toBe(true);
+  // the setup dialog's next game starts quiet (the panel's cookie): no greetings. Forget only the saved game (the
+  // page would resume it), not the quiet setting
+  await page.evaluate(() => localStorage.removeItem("catanthropic.game"));
+  await page.goto(`/?still&fast&opp=${WR}&seed=301099&voice_delay=0`);
+  await page.getByTestId("seat").selectOption("0");
+  await page.getByTestId("start").click();
+  await expect(page.getByTestId("setup-modal")).toHaveCount(0);
+  await expect.poll(gameId).not.toBe(gid);
+  const gid2 = await gameId();
+  expect(await quietOf(gid2)).toBe(true);
+  await page.waitForTimeout(1500);
+  await expect(botLines(page)).toHaveCount(0);
+  await say(page, "gg everyone");
+  await expect(botLines(page)).toHaveCount(1, { timeout: 10_000 });
+  await page.screenshot({ path: "/tmp/catan_va4_quiet.png" });
+  await page.getByTestId("chat-quiet").click();
+  await expect(page.getByTestId("chat-quiet")).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => quietOf(gid2)).toBe(false);
+});
 
 test("idle nudges: level 1, then level 2 from a different bot, at most 2 per turn", async ({ page }) => {
   await startGame(page, 300960, 0, true, "&voice_delay=0&nudge_ms=1500");

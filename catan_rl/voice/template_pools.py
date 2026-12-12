@@ -7,7 +7,11 @@ Rules the pools follow (tests sweep every entry through the validator):
   * no regional marker words in the pools (the realizer adds at most one, rarely) and no swear words except the
     ``{dmn}`` slot (a mild word, rare) and the ``{wow}`` slot of escalation entries (strong only for salty bots);
   * no two entries share a sentence, so the no-repeat rule never throws away a fresh line.
-Entry: ``E(text, cond=None, tones=None, caps=False)``.
+Spec VA4: table politics from each bot's own playing model (``leader_target``, ``robber_deflect``,
+``robbed_not_leader``, ``kingmaker``), lines that fire only when true (``got_need``, ``roll_plea``, the robber
+apology, the title-steal jab, discards), Yash's own lines verbatim where they fit, and heated swearing: strong words
+and the playful "fuck you <player>" / "gg fuckers" only in heated moments and only for salty bots (``prof``).
+Entry: ``E(text, cond=None, tones=None, caps=False, prof=None)``; ``prof`` limits it to those profanity levels.
 """
 from __future__ import annotations
 
@@ -19,6 +23,7 @@ class E(NamedTuple):
     cond: Optional[str] = None
     tones: Optional[FrozenSet[str]] = None
     caps: bool = False
+    prof: Optional[FrozenSet[str]] = None
 
 
 def T(*names: str) -> FrozenSet[str]:
@@ -26,6 +31,7 @@ def T(*names: str) -> FrozenSet[str]:
 
 
 HYPE, COCKY, SARC, DEAD, GRUMP = T("hype"), T("cocky"), T("sarcastic"), T("deadpan"), T("grumpy")
+SALTY, MILD, CLEAN, SWEARS = T("salty"), T("mild"), T("none"), T("mild", "salty")
 
 POOLS: Dict[str, List[E]] = {
     "greeting": [
@@ -52,24 +58,68 @@ POOLS: Dict[str, List[E]] = {
         E("{vp} points already? slow down", "leader_you"), E("everyone stop trading with you, ur at {vp}", "leader_you9"),
         E("{vp} POINTS?? STOP IT", "leader_you9", caps=True),
     ],
+    "leader_target": [
+        E("someone get this guy", "target_actor"), E("yo target this guy", "target_actor"),
+        E("bro someone block this guy", "target_actor"), E("this guy needs to be stopped", "target_actor"),
+        E("ok this guy is cooking, somebody do something", "target_actor"),
+        E("yo target {target}", "target_bot"), E("everyone go after {target} now", "target_bot"),
+        E("{target} is cooking, robber goes there", "target_bot"), E("nobody trade with {target} from here on", "target_bot"),
+        E("{target} at {vp} and nobody is doing anything?", "target_bot_vp"),
+        E("we really letting {target} get to {vp} huh", "target_bot_vp"),
+        E("ok its everyone vs u now", "target_you"), E("everyone go after u now lol", "target_you"),
+        E("u at {vp}? yeah we're targetting u now", "target_you_vp"),
+        E("{target} gotta be stopped fr", "target_bot", tones=GRUMP), E("TARGET {target} RN", "target_bot", tones=HYPE, caps=True),
+        E("not to be dramatic but {target} is winning", "target_bot", tones=SARC),
+    ],
+    "robber_deflect": [
+        E("put it on {target} hes cooking", "deflect_bot_you"), E("rob {target} not me, hes the one winning", "deflect_bot_you"),
+        E("{target}'s the one winning, put it there", "deflect_bot_you"),
+        E("{mover} send it to {target}, hes cooking", "deflect_bot_bot"), E("{mover} rob {target} not me", "deflect_bot_bot"),
+        E("{mover} the one winning is {target}, not me", "deflect_bot_bot"),
+        E("{mover} come on, {target} is on {target_vp}", "deflect_bot_bot_vp"),
+        E("ur literally winning, the robber should be on u not me", "deflect_you_bot"),
+        E("{mover} pls, the one winning is right there and its not me", "deflect_you_bot"),
+        E("why would {mover} rob me when ur the one in first", "deflect_you_bot"),
+        E("robber on {target} or im flipping the table", "deflect_bot_you", tones=HYPE),
+    ],
+    "robbed_not_leader": [
+        E("why'd you rob me and not {target}, he's at {target_vp}", "rob_you_bot_vp"),
+        E("why me and not {target}?? hes the one winning", "rob_you_bot"),
+        E("why the fuck did u rob me and not {target}", "rob_you_bot", prof=SALTY),
+        E("damn, me over {target}? thats crazy", "rob_you_bot", prof=SWEARS),
+        E("{mover} why not {target} tho", "rob_bot_bot"), E("{mover} robbing me while {target} is at {target_vp}, sure", "rob_bot_bot_vp"),
+        E("{mover} what the fuck, {target} is the one winning", "rob_bot_bot", prof=SALTY),
+        E("{mover} why rob me, the one winning is right here", "rob_bot_you"),
+        E("{mover} robbing me when ur in first is crazy", "rob_bot_you"),
+        E("why did you block me and not {target}", "block_you_bot"), E("block {target} next time, not me", "block_you_bot"),
+        E("{blocker} block {target} instead of me", "block_bot_bot"), E("{blocker} blocking me while {target} runs away with it", "block_bot_bot"),
+        E("{blocker} blocking me while ur winning, interesting", "block_bot_you"),
+    ],
+    "kingmaker": [
+        E("bro {leader} im gonna sell my soul to {runner} to make sure {leader} doesnt win", "km_bot_bot"),
+        E("ok im playing for {runner} now, {leader} is not winning this", "km_bot_bot"),
+        E("bro im gonna sell my soul to {runner} to make sure u dont win", "km_you_bot"),
+        E("{runner} im with u now, anything to stop this guy", "km_you_bot"),
+        E("ok im on ur side now, {leader} cant win this", "km_bot_you"),
+        E("im gonna sell my soul to u to make sure {leader} doesnt win", "km_bot_you"),
+    ],
+    "got_need": [
+        E("finally some {res}"), E("FINALLY {res}", tones=HYPE, caps=True), E("ok {res}, been waiting on that"),
+        E("about time i got {res}", tones=GRUMP), E("{res}, finally", tones=DEAD),
+    ],
+    "roll_plea": [
+        E("can i get a {number} bro please"), E("cmon {number}, just once"), E("need a {number} so bad rn"),
+        E("{number} pls {number} pls", tones=HYPE), E("watch it not be a {number} again", tones=GRUMP),
+    ],
     "robber_plea": [
-        E("dont put the robber on me im on {my_vp}, {leader}'s on {leader_vp}", "leader_other_bot"),
-        E("Dont put the robber on me I barely have any way to win"),
-        E("not me pls, {leader} is the one winning", "leader_other_bot"), E("rob {leader} not me", "leader_other_bot"),
-        E("if the robber hits me ur literally helping {leader} win", "leader_other_you"),
-        E("{leader} has {leader_vp} points, go hit them", "leader_other_bot"),
-        E("u're literally winning, the robber should be on u not me", "leader_you_mover_bot"),
-        E("{mover} pls, the one winning is right there and its not me", "leader_you_mover_bot"),
-        E("why would {mover} rob me when ur the one in first", "leader_you_mover_bot"),
+        E("Dont put the robber on me I barely have any way to win", "odds_low"),
+        E("im already losing, leave me alone", "odds_low"), E("robbing me is kicking me while im down", "odds_low"),
         E("i only have {my_cards} cards, pick someone else", "few_cards"),
         E("theres nothing worth stealing in my hand trust me", "few_cards"),
         E("im on {my_vp} points, have some mercy", "low_vp"), E("leave me alone im on {my_vp}", "low_vp"),
         E("{mover} i swear if that robber lands on me", "mover_bot"), E("dont do it {mover}", "mover_bot"),
         E("{mover} pls, anyone but me", "mover_bot"), E("{mover} think about who's actually winning", "mover_bot"),
         E("you better not put that {dmn}robber on me", "mover_you"), E("pls not me, im begging", "mover_you"),
-        E("put it on {leader}, they're winning", "leader_other_you"),
-        E("ur literally in first, why would the robber come to me", "leader_mover_you"),
-        E("{mover} already in first, leave me out of this", "leader_mover_bot"),
         E("not my {dmn}tiles again pls"), E("i just got my numbers going, dont"),
         E("whoever gets the robber, its not me right?", tones=SARC), E("robber on me would be so rude", tones=GRUMP),
         E("ROBBER STAYS AWAY FROM ME", tones=HYPE, caps=True),
@@ -84,6 +134,7 @@ POOLS: Dict[str, List[E]] = {
         E("remember this {blocker}", "blocker_bot"), E("whyd u do that to my road", "blocker_you_road"),
         E("{blocker} blocking me like that is crazy", "blocker_bot"), E("u really built right in front of me huh", "blocker_you"),
         E("so thats how its gonna be", tones=GRUMP), E("spot gone. moving on", tones=DEAD), E("bold move, blocking me", tones=SARC),
+        E("you're getting targetted all game now ngl", "blocker_you"), E("{blocker} is getting targetted all game now ngl", "blocker_bot"),
     ],
     "robber_on_me": [
         E("{mover} why me", "robbed_bot"), E("seriously {mover}? of all people", "robbed_bot"),
@@ -94,6 +145,10 @@ POOLS: Dict[str, List[E]] = {
         E("{wow}, {mover} robbed me again", "again_bot"),
         E("robber on my {tile_res}, thanks {mover}", "tile_only_bot"), E("{mover} parked it on my {tile_num}, cool", "tile_only_bot"),
         E("my {tile_res} is blocked now great", "tile_only"),
+        E("{mover} what the fuck man", "robbed_bot", prof=SALTY), E("are u fucking serious {mover}", "robbed_bot", prof=SALTY),
+        E("damn {mover}, really?", "robbed_bot", prof=SWEARS),
+        E("yeah im cooked now", "robbed_odds_low"), E("cool, im so cooked", "robbed_odds_low"),
+        E("still ahead tho lol", "robbed_odds_high"), E("doesnt even hurt, im up", "robbed_odds_high"),
     ],
     "you_robbed_me": [
         E("u really robbed me huh", "robbed"), E("wow ok, i see how it is", "robbed"), E("u took my {stolen}?? i needed that", "stolen"),
@@ -103,12 +158,18 @@ POOLS: Dict[str, List[E]] = {
         E("AGAIN? u robbed me twice in a row bro", "again"), E("twice in a row?? {wow}", "again"),
         E("{wow}, u robbed me again", "again"),
         E("robber on my {tile_res}? thanks a lot", "tile_only"), E("get that robber off my {tile_num}", "tile_only"),
+        E("are u fucking kidding me", "robbed", prof=SALTY), E("bro what the fuck", "robbed", prof=SALTY),
+        E("damn u really did that", "robbed", prof=SWEARS),
+        E("great, now im actually cooked", "robbed_odds_low"), E("im cooked fr", "robbed_odds_low"),
+        E("lol im still ahead, enjoy it", "robbed_odds_high"),
     ],
     "robber_by_me": [
-        E("sorry {victim} nothing personal", "victim_bot"), E("robber goes on {victim}, sorry", "victim_bot"),
-        E("{victim} had it coming", "victim_bot", tones=COCKY), E("sorry {victim}, someone had to get it", "victim_bot"),
-        E("dont be mad", "victim_you"), E("it had to be someone", "victim_you"), E("thanks for the {stolen}", "stolen"),
-        E("u had it coming lol", "victim_you", tones=COCKY), E("i'll take that {stolen} thank u", "stolen"),
+        E("had to do it my bad", "sorry_victim"), E("sorry {victim} nothing personal", "sorry_bot"),
+        E("robber goes on {victim}, sorry", "sorry_bot"), E("sorry {victim}, someone had to get it", "sorry_bot"),
+        E("dont be mad", "sorry_you"), E("it had to be someone", "sorry_you"),
+        E("{victim} had it coming", "top_bot", tones=COCKY), E("{victim} is the one winning, had to", "top_bot"),
+        E("ur the one winning, it had to be u", "top_you"), E("u had it coming lol", "top_you", tones=COCKY),
+        E("thanks for the {stolen}", "stolen"), E("i'll take that {stolen} thank u", "stolen"),
         E("robber's chilling on the {tile_num} now", "nosteal"),
         E("putting the robber somewhere harmless, everyone relax", "nosteal"),
     ],
@@ -177,6 +238,7 @@ POOLS: Dict[str, List[E]] = {
         E("same time next game?", "ex:gameover:back_winner"),
     ],
     "win_mine": [
+        E("gg fuckers", prof=SALTY), E("damn that felt good, gg", prof=SWEARS),
         E("gg everyone, that was fun"), E("GG LETS GOOO", tones=HYPE, caps=True), E("and thats the game"),
         E("ez gg", tones=COCKY), E("gg wp, that was a good one"), E("told everyone i had this", tones=COCKY), E("thats the dub. ggs", tones=DEAD),
         E("finally a win", tones=GRUMP), E("wow i actually won", tones=SARC),
@@ -186,22 +248,31 @@ POOLS: Dict[str, List[E]] = {
         E("i was literally one point away, gg", "close"), E("one point. ONE. {wow}", "close"),
         E("so close... respect", "close"), E("ur cracked gg", tones=HYPE), E("gg, i'll get u next time", tones=COCKY),
         E("gg i guess", tones=GRUMP), E("congrats i guess", tones=SARC),
+        E("fuck, gg", prof=SALTY), E("damn, gg tho", prof=SWEARS), E("gg fuckers, run it back", prof=SALTY),
     ],
     "win_other": [
         E("gg {winner}, well played"), E("{winner} wins, gg"), E("how did {winner} win that"), E("nooo i was so close", "close"),
         E("{wow} i was one point away", "close"), E("gg {winner}, didnt see that coming"),
         E("{winner} really pulled that off", tones=HYPE), E("of course {winner} wins", tones=GRUMP),
         E("congrats {winner} i guess", tones=SARC), E("good game {winner}", tones=DEAD),
+        E("fuck that was close, gg {winner}", "close", prof=SALTY), E("damn, gg {winner}", prof=SWEARS),
+        E("gg fuckers, next one is mine", prof=SALTY),
     ],
     "lr_mine": [E("longest road is mine now"), E("LONGEST ROAD LETS GO", tones=HYPE, caps=True),
-                E("took longest road from {previous}, sorry", "previous"), E("my roads finally paid off"),
-                E("{length} long baby", tones=COCKY)],
+                E("took longest road from {previous}, sorry", "previous_bot"), E("my roads finally paid off"),
+                E("{length} long baby", tones=COCKY), E("haha fuck you {previous}", "previous_bot", prof=SALTY),
+                E("haha ur cooked", "previous_you")],
     "lr_lost": [E("{holder} took longest road from me?? wow", "holder"), E("there goes my longest road"),
-                E("ok {holder} that was mean", "holder"), E("not my longest road", tones=GRUMP)],
+                E("ok {holder} that was mean", "holder"), E("not my longest road", tones=GRUMP),
+                E("{holder} took my fucking road", "holder", prof=SALTY), E("damn {holder}, my road", "holder", prof=SWEARS)],
     "lr_yours": [E("u got longest road? not for long"), E("nice road u got there"), E("ok ur roads are kinda long")],
     "lr_other": [E("{holder} with longest road now huh"), E("{holder} out here building highways")],
-    "la_mine": [E("largest army is mine"), E("my knights are undefeated"), E("LARGEST ARMY LETS GO", tones=HYPE, caps=True)],
-    "la_lost": [E("{holder} took my army?? cold", "holder"), E("there goes my largest army"), E("my knights betrayed me")],
+    "la_mine": [E("largest army is mine"), E("my knights are undefeated"), E("LARGEST ARMY LETS GO", tones=HYPE, caps=True),
+                E("haha fuck you {previous}, army is mine now", "previous_bot", prof=SALTY),
+                E("ur cooked lol, army is mine", "previous_you")],
+    "la_lost": [E("{holder} took my army?? cold", "holder"), E("there goes my largest army"), E("my knights betrayed me"),
+                E("{holder} took my army, are u fucking kidding", "holder", prof=SALTY),
+                E("damn {holder}, there goes my army", "holder", prof=SWEARS)],
     "la_yours": [E("u got largest army? big flex"), E("ok ur knights are scary")],
     "la_other": [E("{holder} has largest army now, great"), E("{holder} and all those knights")],
     "my_city": [E("city time"), E("new city, im cooking"), E("upgraded, lets go", tones=HYPE), E("city. been waiting forever for that", tones=GRUMP)],
@@ -210,10 +281,11 @@ POOLS: Dict[str, List[E]] = {
     "your_settlement": [E("nice spot ngl"), E("u really went there huh"), E("ok i see that settlement")],
     "your_road": [E("where is that road even going"), E("u love roads huh")],
     "big_production": [E("{count} cards off one roll LETS GO", tones=HYPE), E("the {sum} finally hit for me"),
-                       E("{count} cards, im rich"), E("thank u {sum}")],
+                       E("{count} cards, im rich"), E("thank u {sum}"), E("we love 6s", "sum6"), E("we eating good")],
     "your_production": [E("{count} cards?? save some for us"), E("the {sum} loves u huh")],
     "drought": [E("{rolls} rolls and i got nothing"), E("my numbers are dead"), E("does anyone else not get cards or is it just me"),
-                E("{rolls} rolls. zero cards. great", tones=SARC), E("these dice hate me", tones=GRUMP)],
+                E("{rolls} rolls. zero cards. great", tones=SARC), E("these dice hate me", tones=GRUMP),
+                E("no cards again, im so cooked", "odds_low"), E("dry spell but im still up lol", "odds_high")],
     "dev_played_mine": [E("knight time, robber is moving", "knight"), E("monopoly on {res}, hand it over", "monopoly"),
                         E("{total} {res} thank u very much", "monopoly_total"), E("year of plenty lets go", "year"),
                         E("free roads lol", "roadb")],
@@ -224,7 +296,9 @@ POOLS: Dict[str, List[E]] = {
     "dev_bought_yours": [E("ooh what'd u get"), E("im not scared of ur dev cards")],
     "answer_yours": [E("deal", "yes"), E("sure why not", "yes"), E("nah", "no"), E("not for that", "no"), E("hard pass", "no")],
     "trade_done": [E("solid trade"), E("ty for the {i_got_res}"), E("good doing business with u")],
-    "discard_mine": [E("lost {count} cards ugh"), E("there goes half my hand")],
+    "discard_mine": [E("lost {count} cards ugh"), E("there goes half my hand"),
+                     E("fuck i gotta discard my shit now", prof=SALTY), E("{count} cards gone, this is bullshit", prof=SALTY),
+                     E("damn i gotta discard now", prof=MILD), E("ugh i gotta discard now", prof=CLEAN)],
     "discard_yours": [E("should of spent those lol"), E("{count} cards gone, rip")],
     "seven_mine": [E("seven lol, robber time"), E("rolled a {sum}, here comes the robber")],
     "seven_yours": [E("a 7... careful with that robber"), E("oh no a 7")],

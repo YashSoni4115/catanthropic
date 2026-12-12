@@ -51,10 +51,14 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
         if seed is None:
             seed = int.from_bytes(os.urandom(4), "little")  # UI games are not evals; never recorded
         elif not is_test_seed(seed):
-            return err(400, "seed is test-only (300600-300699, 300800-300999)")
+            return err(400, "seed is test-only (300600-300699, 300800-301099)")
+        # quiet mode (Spec VA4): the body's flag, else the voice panel's cookie, so a new game starts the way you left it
+        quiet = body.get("quiet", request.cookies.get("catan_voice_quiet") == "1")
+        if not isinstance(quiet, bool):
+            return err(400, "quiet must be true or false")
         try:
             s = GameSession(os.urandom(8).hex(), seed, int(body.get("human_seat", 0)),
-                            list(body.get("opponents", ["L2", "L2", "L2"])))
+                            list(body.get("opponents", ["L2", "L2", "L2"])), quiet=quiet)
         except (ValueError, TypeError) as e:
             return err(400, str(e))
         store.put(s)
@@ -141,6 +145,18 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
                 return err(429, str(e))
             except (ValueError, TypeError) as e:
                 return err(400, str(e))
+            store.save(s)
+            return jsonify(s.payload())
+
+    @app.post("/api/games/<gid>/voice")
+    def voice_mode(gid):
+        """Quiet mode for this game {quiet: true|false} (Spec VA4). Talk only; never changes the game."""
+        s = session_or_404(gid)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or not isinstance(body.get("quiet"), bool):
+            return err(400, "JSON body with quiet: true or false required")
+        with s.lock:
+            s.set_quiet(body["quiet"])
             store.save(s)
             return jsonify(s.payload())
 
