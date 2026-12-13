@@ -298,6 +298,32 @@ Gates (binary, before the VA5 commit):
 - Leak: answers and reasons use only the answering bot's own signals and public facts (redeal the other players' hidden hands: identical lines).
 - Full Python suite and all Playwright tests green; `reviewer` APPROVE; then Yash tries a few typed offers in his play-test.
 
+## Spec VA5b: replies that listen (plan, then phrase)
+Goal: when Yash types, the right 1-2 bots answer the actual point of his message, taking a stance from what their playing model really thinks and citing true facts, in his casual style.
+Why now: Yash's play-test of VA4/VA5 (2026-12-12 23:44): "I dont like the responses I am getting to my messages". Game `runs/web_games/40580cb3e1434099.json`: "get this guy orange bro" (just after Orange built a city) got Orange's canned "copy that", because the colour was read as the addressee instead of the target. "chill Im not winning" (after Orange and Red ganged up on him) got a random bot (Blue) with the reply model's off-topic "no worries, just gotta catch up now".
+His answers (2026-12-12): the targeted bot pushes back and another bot says whether it's in, based on its real read; when he defends himself, the bots that ganged up on him argue with real facts, or back off if their model doesn't see him as the threat; 1-2 bots answer, sometimes a quick back-and-forth; game logic plans the reply and the local model only phrases it.
+Scope: `catan_rl/voice/` (a new message-understanding module, reply planning in the director, reply templates, the reply model's prompt), session wiring, tests, docs. Out of scope: bots acting on what he says (VA7), trust and lie tracking (VA6; but store his claims for it), trades typed in chat (VA5, unchanged), audio.
+Design:
+1. Understanding, rules first and the local model as a strict-JSON fallback. Read the message's act (recruit or target X, accuse X of winning, defend yourself, taunt X, question, agree or concede, apology, gg or small talk, other), its target(s) (colours, "this guy" or "him" resolved from the recent chat, "whoever's winning") and its addressee (an explicit "@red" / "red," / "yo red" at the start, else the bots it concerns). A colour after "get / target / block / rob / this guy" is a target, not the addressee.
+2. Responders (1-2 bots, never the same bot twice in a row unless a back-and-forth):
+   - recruit or accuse X: X (if a bot) pushes back first; then one other bot says whether it's in, from its own threat ranking (in if X is its top threat, otherwise names its own top threat).
+   - defend ("im not winning", "not me", "chill"): the bots that most recently targeted or accused him answer; if none, the bot whose top threat he is. Each argues if its model ranks him as its top threat, otherwise backs off and names its real top threat.
+   - taunt at X: X answers; sometimes another bot piles on.
+   - question: the addressed bot, or the most relevant one, answers from its real read ("who's winning?" -> its top threat).
+   - An explicitly addressed bot always answers first.
+3. Stance and facts: stances come from the VA4 model signals. Statements about the bot itself or its opinion of the threat may be bluffs per its bluff index, as in VA4. Cited facts (visible VP with the VA4 rule of 6+, longest road and largest army holders, card counts, buildings) are always true.
+4. Plan, then phrase: the plan (responder, act, stance, target, facts) is realized by templates in Yash's style. Optionally the local 3B model rephrases with the plan as hard constraints; the result is validated (it must name the plan's target, keep the stance, add no new facts, pass the content validator), otherwise the template line is served. Replies stay must-say in quiet mode.
+5. His claims ("im not winning", "im not robbing you") are stored with the turn and his public state, for VA6 to check later. Nothing reacts to them yet.
+Seeds: VA5b test-only 301200-301299 (check unused; record in baselines.md before use).
+Gates (binary, before the VA5b commit):
+- Understanding: a labelled set written and committed BEFORE any understanding code: at least 160 messages in his texting style, including his two real messages and at least 30 target-vs-addressee traps like "get this guy orange bro". Labels: act, target(s), addressee. Split dev/held-out by a fixed hash and score held-out once: act accuracy >= 0.90; target accuracy >= 0.90 where a target exists; trap subset >= 0.95.
+- Responders: a unit test per act (recruit X -> X first, then one other bot; defend -> the recent accusers; explicit address -> that bot first). His two real messages replayed in their real game states produce the intended responders and stances.
+- On-topic: in simulated games with 200 scripted messages from the held-out set, each reply names or clearly refers to the message's target or speaker, and its stance matches the plan: >= 95%.
+- Truth: 0 false cited facts; stances match the bot's real threat ranking unless that line is a bluff (pooled realized bluff rate within +-0.10 of the index).
+- Leak: redealing the other players' hidden hands leaves every reply identical. No-regress: moves identical with and without replies.
+- Latency: p95 <= 1.0 s per reply, with the model phrasing on (template-only as the fallback).
+- Full Python suite and all Playwright tests green; `reviewer` APPROVE; then Yash play-tests by chatting during a game.
+
 ## Status
 - 2026-12-09: VA0 and VA1 specs written (pm). Implementation handed to the worker chat "Voice agents worker (VA0 + VA1)" in this worktree. The PM chat ("LLM training for voice agents") checks in periodically and may send steering messages.
 - 2026-12-09 (dev): baseline at ca82e54 measured before any change: 150 passed in 174 s (the "about 18 min" above was an older machine state).
@@ -621,6 +647,28 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
   - The one hard miss: "ill do 2 for 1, wheat for ore" parses as 1 wheat for 1 ore; the label is 2 wheat for 1 ore.
   - Caveat: the dev wrote both the set and the parser, so shared phrasing likely flatters these numbers. Yash's typed offers in the play-test are the real check.
 - **Post-gate parser change (review rounds 1-3; PM-accepted 2026-12-12):** vetoes for refusals, take-backs and unreadable counts, plus apostrophes dropped inside words (details in Deviations, VA5). Identical results on all 224 labelled messages, so the numbers above describe the shipped parser too.
+
+### VA5b labelled set and gate protocol (dev, recorded 2026-12-12 before any understanding code)
+- **The set:** `catan_rl/voice/labels/va5b_messages.jsonl`, 209 messages written by the dev in Yash's texting style before any understanding code existed.
+  - It includes his two real messages ("get this guy orange bro", "chill Im not winning") and 61 traps: a colour where reading "the first colour named is the addressee" goes wrong. That covers a target after get, rob, block or "this guy"; a subject ("red is winning"); an address followed by a different target ("red get orange"); and a vocative at the end ("skill issue red").
+  - Acts: recruit 36, defend 30, taunt 28, accuse 27, question 25, smalltalk 20, agree 16, other 14, apology 13.
+  - The table is fixed: you are white, the bots are red, blue and orange.
+  - The label definitions (act, targets, addressee) are in `catan_rl/voice/understand_labels.py`, written with the set:
+    - Targets are the players the message is about as adversaries, never the writer. "leader" stands for "whoever's winning".
+    - A pronoun ("him", "this guy", or "u" when no bot is addressed) means the player in focus, given in the message's context.
+    - The addressee is only a bot named at the start of the message ("@red", "red,", "yo red", or "red" followed by a second-person word or an imperative).
+- **Split** (`understand_labels.split`): within each kind, sorted by the sha256 of the text; the first half is dev, the rest held-out. Dev 104 (30 traps), held-out 105 (31 traps, 47 with a target).
+- **Scoring** (`understand_labels.score`):
+  - **Act accuracy** over every message: the gate needs >= 0.90 on held-out (at most 10 misses of 105).
+  - **Target accuracy**, the exact set, over messages whose label has a target: >= 0.90 (at most 4 misses of 47).
+  - **Trap accuracy**, targets and addressee both exact, over the traps: >= 0.95 (at most 1 miss of 31).
+  - Reported, not gated: addressee accuracy, and false targets on messages without one.
+- **Protocol:**
+  - Rules are tuned on dev only. The held-out half is scored once, with the served pipeline, and that score is the gate.
+  - The served pipeline is rules first, then the local reply model (`mlx-community/Qwen2.5-3B-Instruct-4bit`, greedy, strict JSON) for messages the rules can't read. The model's reading is checked like a rule reading.
+  - After that one scoring, a suite test keeps the rules-only held-out numbers as a regression guard. Tests never load a model.
+- **Seeds:** VA5b test-only 301200-301299 (baselines.md). Yash's real game is replayed only to check his two messages, read only.
+- **Caveat:** the dev writes both the set and the rules, so shared phrasing likely flatters the scores. His play-test is the real check.
 
 ## Deviations
 - Talk rate priority (spec: "robbed" is always eligible): only robberies between the speaker and you are priority (you robbed the speaker, or the speaker robbed you). Bot-to-bot robberies are optional (0.35 x chattiness). With every robbed bot as priority, L2 games averaged 40 lines, 14 of them bot-to-bot robbery reactions, above the 15-35 target. Accepted answers to your offers are priority, rejections optional. Longest road / largest army: priority for the bot that takes or loses it and for every bot when you take it; optional for bystanders otherwise (including when you lose it to a bot); no line when you lose it and nobody takes it. Greetings (version 0) do not start a cooldown.
