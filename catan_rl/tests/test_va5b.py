@@ -41,7 +41,7 @@ SIM_SEEDS = range(301200, 301220)
 LABELS_SHA256 = "7d210b4d1c09f0dd058a133fb06dd02da3f058b2514fa19f599eec02203368ec"  # the committed set, never edited
 # catan_rl/voice/understand.py as frozen before its one held-out scoring (docs/voice.md): a change is post-gate and must
 # be disclosed there, with this sha updated in the same commit
-UNDERSTAND_SHA256 = "136ebee2a353fdf8485f9f59b72bd610d6fda481ece75771ec0ee863609ee54d"
+UNDERSTAND_SHA256 = "fdfb95f3a9f040fdf2548180bd3662cbffabfe275bc88125d524b6645fee30e7"  # VA5d post-gate change (docs/voice.md): 0 of the 209 labelled readings change
 
 
 def test_labelled_set_is_frozen_and_split_50_50():

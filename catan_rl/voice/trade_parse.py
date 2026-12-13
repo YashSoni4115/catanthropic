@@ -42,6 +42,19 @@ VETO_PAIRS = {("last", "turn"), ("next", "turn"), ("no", "more")}
 NEGATION = {"not", "cant", "wouldnt", "couldnt", "shouldnt", "aint", "isnt", "didnt", "doesnt", "havent", "hasnt",
             "wasnt", "werent", "nope", "stop", "jk", "nvm", "nevermind"}
 BIG_COUNT = {"zero", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "dozen", "hundred"}
+# VA5d (the chat fuzz): counts that are not a whole number of cards ("-1 sheep", "1.5 brick", "1/2 wheat", "1e3 wheat",
+# "minus one", "half my ore", "all my wheat") and colours that are not in the game ("green 2 wheat for 1 ore") are never
+# offers either; before, these drafted 1 or 5 cards, or an offer to everyone. Like the vetoes above, they only turn
+# offers into non-offers, and they also keep such lines away from the model.
+VAGUE |= {"all", "half", "halves", "minus", "negative", "every", "whole"}
+NOT_PLAYING = {"green", "yellow", "purple", "pink", "black", "brown", "grey", "gray"}
+# an odd number right before a resource word (past "my", "of", ...) or right after one ("wheat x1.5", "ore -1"): a sign
+# attached to the digit (or the minus sign U+2212), a decimal or a fraction. A dash used as punctuation ("red - 2 wheat")
+# or a number about anything else ("im at 7.5") is no odd count.
+_ODD_NUM = r"(?:[-\u2013\u2014]\d+|\u2212\s*\d+|\d+[.,]\d+|\d+\s*[/\u2044\u2215]\s*\d+)"
+_RES = "|".join(sorted(SYN, key=len, reverse=True))
+ODD_COUNT = re.compile(r"(?:^|[\s(,:;@])" + _ODD_NUM + r"(?:\s+(?:of|my|mine|ur|urs|the|that|those|these|any))*\s+(?:"
+                       + _RES + r")\b|\b(?:" + _RES + r")\s*x?\s*" + _ODD_NUM, re.I)
 JOIN = {"and", "n", "+", "&"}
 STOP = {"?", ".", "!", ";", ","}
 CONTRACT = {"i'll": "ill", "i'd": "id", "you": "u", "your": "ur", "you're": "ur", "yours": "urs", "ya": "u",
@@ -165,9 +178,10 @@ def _target(toks: List[str]) -> Tuple[Optional[str], bool]:
 
 def _bad_count(toks: List[str], i: int) -> bool:
     """A count the parser can't read exactly, counting a resource ("12 wheat", "five of my ore", "ore x5"); a number
-    about anything else ("im on 11 cards") is not a count."""
+    about anything else ("im on 11 cards") or an ordinal ("ore 2nd time asking") is not a count."""
     w = toks[i]
-    if w in NUM or not (w in BIG_COUNT or re.fullmatch(r"\d+|x\d+|\d+x", w)):
+    if w in NUM or re.fullmatch(r"\d+(?:st|nd|rd|th)", w) or not (
+            w in BIG_COUNT or re.fullmatch(r"\d+|x\d+|\d+x|\d+[a-z][a-z0-9]*", w)):  # VA5d: "1e3"
         return False
     k = i + 1
     while k < len(toks) and k - i <= 3 and toks[k] in ("of", "my", "mine", "ur", "urs", "the", "that", "those", "these",
@@ -177,7 +191,7 @@ def _bad_count(toks: List[str], i: int) -> bool:
 
 
 def _vetoed(toks: List[str]) -> bool:
-    if any(w in VETO or w in NEGATION for w in toks) or any(p in VETO_PAIRS for p in zip(toks, toks[1:])) or any(
+    if any(w in VETO or w in NEGATION or w in NOT_PLAYING for w in toks) or any(p in VETO_PAIRS for p in zip(toks, toks[1:])) or any(
             _bad_count(toks, i) for i in range(len(toks))):
         return True
     return any(w == "or" and (a in SYN or a in NUM) and (b in SYN or b in NUM or b in ("two", "so"))
@@ -194,7 +208,7 @@ def _offer(give: Dict[str, int], get: Dict[str, int], to: Optional[str]) -> Opti
 
 def parse_rules(text: str) -> Optional[Dict[str, Any]]:
     toks = tokens(text)
-    if _vetoed(toks):
+    if _vetoed(toks) or ODD_COUNT.search(text):
         return None
     bs = bundles(toks)
     if len(bs) != 2 or any(b.vague for b in bs):
@@ -233,7 +247,7 @@ def looks_like_offer(text: str) -> bool:
     """Worth asking the model: two different resources and an exchange word, and nothing that rules an offer out."""
     toks = tokens(text)
     return (len({SYN[w] for w in toks if w in SYN}) >= 2 and any(w in TRADE_WORDS for w in toks)
-            and not _vetoed(toks))
+            and not _vetoed(toks) and not ODD_COUNT.search(text))
 
 
 LLM_SYSTEM = """You read one chat message from a player in the board game Catan and decide whether it is a trade offer.

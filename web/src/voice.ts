@@ -12,7 +12,7 @@ export interface VoiceSummary { accent: string; family: string; tone: string; ra
 /** Spec VA5: an offer parsed from your chat line. Nothing is sent: it only pre-fills the trade window. */
 export interface OfferDraft { give: Record<string, number>; get: Record<string, number>; to: string | null; desc: string; text: string }
 export type VoiceState = GameState & { chat?: ChatLine[]; voices?: Record<string, VoiceSummary>; voice_quiet?: boolean;
-  offer_draft?: OfferDraft | null };
+  offer_draft?: OfferDraft | null; chat_note?: string | null };
 
 /** TTS groundwork: speak a line in a voice, resolving when done. Text-only now; a local TTS engine
  * (Kokoro-82M) implements the same interface later, and the glow follows it unchanged. */
@@ -324,6 +324,8 @@ export class VoiceUI {
         this.update(j as VoiceState);
         const d = (j as VoiceState).offer_draft;
         if (d) this.draftReady(d);
+        const note = (j as VoiceState).chat_note; // VA5d: no bot could answer (never a silent failure)
+        if (note) this.flash(note);
       }
     } catch {
       this.flash("Network error");
