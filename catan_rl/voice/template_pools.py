@@ -335,7 +335,72 @@ POOLS: Dict[str, List[E]] = {
     "vp_mine": [E("{vp} points, one more"), E("almost there"), E("{vp}. just saying", tones=DEAD)],
     "vp_threat": [E("{player} is on {vp}, watch out", "player_bot"), E("{vp} points, ok really slow down now", "player_you")],
     "offer_mine": [E("anyone got {get}? giving {give}"), E("{give} for {get}, who wants it")],
-    "reply": [],  # replies come from REPLY (templates) or the local reply model
+    "reply": [  # VA5b: planned replies (game logic picks the responder, its stance and the facts; REPLY: the rest)
+        # the bot you went after pushes back: who it thinks the threat is
+        E("lol me, ur the one winning", "pb_you"), E("lol nice try, ur the threat here", "pb_you"), E("look at urself before u say that", "pb_you"),
+        E("nah ur the one to watch", "pb_you"), E("why me, ur literally on {you_vp}", "pb_you_vp"),
+        E("ur on {you_vp} and ur coming for me?", "pb_you_vp"), E("u have {title} and ur coming at me?", "pb_you_title"),
+        E("{threat} is the one u should worry about", "pb_bot"), E("nah {threat} is the real problem", "pb_bot"),
+        E("why me, look at {threat}", "pb_bot"), E("wrong guy, its {threat}", "pb_bot"),
+        E("{threat} is on {threat_vp} not me", "pb_bot_vp"), E("{threat} is on {threat_vp} and ur worried about me?", "pb_bot_vp"),
+        E("{threat} has {title} tho", "pb_bot_title"),
+        # another bot says whether it's in, from its own threat ranking
+        E("im in, {target} has to go", "in"), E("bet, {target} is the problem", "in"), E("facts, {target} gotta be stopped", "in"),
+        E("yeah ill help with {target}", "in"), E("yeah {target} is on {target_vp}, lets do it", "in_vp"),
+        E("{target} at {target_vp}? im in", "in_vp"), E("{target} has {title} too, im down", "in_title"),
+        E("nah ur the threat", "out_you"), E("lol not falling for that, ur winning", "out_you"),
+        E("nice try, ur the real threat", "out_you"), E("ur on {you_vp} and u want us on {target}?", "out_you_vp"),
+        E("u got {you_vp} points tho", "out_you_vp"), E("nah not {target}, {threat} worries me more", "out_bot"),
+        E("idk, {threat} is a bigger problem than {target}", "out_bot"), E("{target}? nah, {threat} is the one", "out_bot"),
+        E("nah {threat} is on {threat_vp}, {target} can wait", "out_bot_vp"), E("{threat} is on {threat_vp} tho, not {target}", "out_bot_vp"),
+        # your defence: the bots that went after you argue, or back off and name their real threat
+        E("nice try, ur winning", "argue"), E("chill lol, ur winning this", "argue"), E("nah ur the threat, sorry", "argue"),
+        E("u know ur winning lol", "argue"), E("ur on {you_vp} bro", "argue_vp"),
+        E("u got {you_vp} points and ur not winning lol", "argue_vp"), E("u have {title}, dont play dumb", "argue_title"),
+        E("ur sitting on {you_cards} cards tho", "argue_cards"), E("ok fair, {threat} is the problem", "back_off"),
+        E("true, {threat} is the one to watch", "back_off"), E("ight my bad, {threat} tho", "back_off"),
+        E("fine ill leave u alone, {threat} is worse", "back_off"), E("fair, {threat} is on {threat_vp} anyway", "back_off_vp"),
+        E("relax, {threat} is the one we're watching", "calm"), E("ur fine lol, {threat} is the problem", "calm"),
+        E("nobody said u were, {threat} tho", "calm_none"), E("chill, {threat} is on {threat_vp}", "calm_vp"),
+        # who's winning, is X winning
+        E("u obviously", "ww_you"), E("honestly u", "ww_you"), E("its u lol", "ww_you"), E("u, ur on {you_vp}", "ww_you_vp"),
+        E("{threat} for sure", "ww_bot"), E("honestly {threat}", "ww_bot"), E("gotta be {threat}", "ww_bot"),
+        E("{threat} is on {threat_vp}, gotta be them", "ww_bot_vp"), E("{threat} has {title}, gotta be them", "ww_bot_title"),
+        E("yeah {target} is winning", "isw_yes"), E("pretty much, {target} is the threat", "isw_yes"),
+        E("yeah {target} is on {target_vp}", "isw_yes_vp"), E("nah its u", "isw_no_you"), E("nah ur winning", "isw_no_you"),
+        E("nah {threat} is", "isw_no_bot"), E("not really, {threat} is the one", "isw_no_bot"),
+        # why did u rob me, who should i rob
+        E("ur the threat thats why", "why_you"), E("cuz ur winning", "why_you"), E("u know why lol", "why_you"),
+        E("ur on {you_vp}, thats why", "why_you_vp"), E("nothing personal lol", "why_other"),
+        E("had to put it somewhere", "why_other"), E("it wasnt personal i swear", "why_other"),
+        E("wasnt me lol", "why_not_me"), E("i didnt rob u", "why_not_me"), E("check again, that wasnt me", "why_not_me"),
+        E("rob {threat}", "advice"), E("go for {threat}", "advice"), E("{threat} if i were u", "advice"),
+        E("{threat} is on {threat_vp}, rob them", "advice_vp"), E("dont ask me lol", "advice_self"),
+        E("not telling u that", "advice_self"),
+        # a taunt: the bot answers, another may pile on
+        E("big talk when ur the one winning", "cb_you"), E("lol thats rich, ur winning", "cb_you"),
+        E("big words when ur on {you_vp}", "cb_you_vp"), E("cheap talk lol", "cb"), E("say that when u win", "cb"),
+        E("keep talking", "cb"), E("u wish", "cb"), E("we'll see whos laughing", "cb"),
+        E("lmao {target} take the L", "pile"), E("not {target} getting roasted", "pile"), E("{target} is catching strays rn", "pile"),
+        # whoever's winning is you (the most visible VP)
+        E("thats u lol", "you_lead"), E("uh ur the leader", "you_lead"), E("u are whoever is winning", "you_lead"),
+        E("thats u, ur on {you_vp}", "you_lead_vp"),
+        # questions with public answers
+        E("{holder} has it", "title_holder"), E("{holder} does", "title_holder"), E("u do lol", "title_you"),
+        E("i do", "title_me"), E("nobody yet", "title_none"), E("{target} is sitting on {target_vp}", "count_vp"),
+        E("not that many lol", "count_low"), E("im on {my_vp}", "count_self_vp"), E("not many lol", "count_self_low"),
+        E("{target} has {target_cards} cards", "count_cards"), E("i have {my_cards} cards", "count_self_cards"),
+        E("{target} has {target_devs} dev cards", "count_devs"), E("i got {my_devs} dev cards", "count_self_devs"),
+        E("yeah ur up", "turn_you"), E("yep its ur turn", "turn_you"), E("nah {current} is going", "turn_other"),
+        E("nope, im going", "turn_me"), E("its a secret lol", "plan_q"), E("ull see", "plan_q"), E("winning, hopefully", "plan_q"),
+        E("depends what ur offering", "trade_q"), E("maybe, use the trade button", "trade_q"), E("good question", "question_q"),
+        E("no idea tbh", "question_q"),
+        # agreeing, apologies, the last word, an unclear target
+        E("see, told u", "ack"), E("finally we agree", "ack"), E("thats what im saying", "ack"), E("its all good", "apology_ok"),
+        E("u better be", "apology_ok"), E("ill remember that", "apology_ok"), E("apology accepted", "apology_ok"),
+        E("wow ok gang up on me then", "back"), E("yall are unbelievable", "back"), E("sure, blame me", "back"),
+        E("who are we talking about", "unclear"), E("wait who", "unclear"),
+    ],
 }
 
 REPLY: Dict[str, List[str]] = {

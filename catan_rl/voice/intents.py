@@ -162,8 +162,9 @@ class IntentExtractor:
     def greetings(self, pub: Dict[str, Any]) -> List[Intent]:
         return [self._mk("greeting", sp, "all", {}, pub) for sp in self.bots]
 
-    def reply(self, pub: Dict[str, Any], speaker: str, message: str) -> Intent:
-        return self._mk("reply", speaker, "you", {}, pub, message=message)
+    def reply(self, pub: Dict[str, Any], speaker: str, message: str, facts: Optional[Dict[str, Any]] = None) -> Intent:
+        """A reply to your message; ``facts`` (VA5b): the plan (role, stance, the players it names and public facts)."""
+        return self._mk("reply", speaker, "you", dict(facts or {}), pub, message=message)
 
     def nudge(self, pub: Dict[str, Any], speaker: str, level: int) -> Intent:
         return self._mk("idle_nudge", speaker, "you", {"subject": "you", "level": int(level)}, pub, priority=True)

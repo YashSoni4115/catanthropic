@@ -23,11 +23,13 @@ too), and quiet mode (``set_quiet``) keeps only replies, trades with you, idle n
 from __future__ import annotations
 
 import math
+import os
 import re
+import time
 from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from catan_rl.voice import rate
+from catan_rl.voice import rate, reply_plan, understand
 from catan_rl.voice.backends import line_seed
 from catan_rl.voice.intents import EXCHANGE_TRIGGERS, NEAR_WIN, Intent, IntentExtractor, colour_of, name_for
 from catan_rl.voice.profile import (NUDGE_STREAM, RATE_STREAM, REPLY_STREAM, VoiceProfile, bluff_index, game_profiles,
@@ -67,6 +69,12 @@ def sentences(text: str) -> List[str]:
 
 
 ECHO_LINES = 8  # a model reply may not echo any of the last 8 bot lines
+REPLY_BUDGET_S = float(os.environ.get("CATAN_REPLY_TOTAL", "0.9"))  # VA5b: a whole reply (reading, plan, every line)
+MIN_MODEL_S = 0.25  # the model reads or rephrases only with at least this much of the budget left
+FOCUS_ACTIONS = 20  # a public action this recent can put a player in focus ("him", "this guy")
+ROB_WORDS = re.compile(r"\b(rob|robbed|robbing|robber|stole|steal|stealing)\b")
+DEV_WORDS = re.compile(r"\bdev(s|elopment)?\b")  # a count question about dev cards (public counts), not resources
+ARGUES_YOU = frozenset({"pb_you", "out_you", "argue", "ww_you", "isw_no_you", "why_you", "cb_you"})
 
 
 def _words(text: str) -> List[str]:
@@ -102,6 +110,14 @@ def back_role(first: Intent, role: str) -> str:
     if first.type == "win_mine":
         return "back_winner"
     return "back"
+
+
+def _ally(x: Dict[str, Any]) -> bool:
+    """A bot-to-bot exchange line where another bot joined a callout (its second step, role "ally")."""
+    if x.get("intent") != "exchange" or x.get("step") != 2:
+        return False
+    e = ENTRY_BY_TID.get(x.get("tid") or "")
+    return x.get("role") == "ally" or (e is not None and e.cond == "ex:callout:ally")
 
 
 class Memory:
@@ -153,6 +169,10 @@ class VoiceDirector:
         self.last_candidates: List[Intent] = []
         self._stated: Optional[Intent] = None  # the last realized intent as said (VA4: after any bluff)
         self.sources: Dict[str, int] = {}
+        # VA5b: public actions that put a player in focus or count as targeting you, rebuilt by every replay
+        self.marks: List[Dict[str, Any]] = []
+        self.robbed_you: Set[str] = set()  # every bot that did you a "why did u rob me" can mean (a denial must be true)
+        self.last_reply_s: Optional[float] = None  # wall time of the last reply (latency gate)
 
     # ------------------------------------------------------------------ persistence
     def to_dict(self) -> Dict[str, Any]:
@@ -188,12 +208,14 @@ class VoiceDirector:
 
     def _trim(self) -> None:
         """Keep at most ``CHAT_KEEP`` lines, dropping your oldest messages, replies and nudges first. The bots'
-        unprompted lines stay (at most about 30 a game): the soft cap, the exchanges, the bluff schedule and the
-        playful and kingmaker limits are all counted from them."""
+        unprompted lines stay (at most about 30 a game), and so does every line with a bluff record (a reply or an
+        answer that stated something bluffable): the soft cap, the exchanges, the bluff schedules and the playful and
+        kingmaker limits are all counted from them."""
         extra = len(self.chat) - CHAT_KEEP
         if extra <= 0:
             return
-        drop = [k for k, x in enumerate(self.chat) if x["kind"] != "bot" or x.get("intent") in rate.PROMPTED][:extra]
+        drop = [k for k, x in enumerate(self.chat)
+                if (x["kind"] != "bot" or x.get("intent") in rate.PROMPTED) and not x.get("bluffable")][:extra]
         gone = set(drop)
         self.chat[:] = [x for k, x in enumerate(self.chat) if k not in gone]
 
@@ -347,7 +369,7 @@ class VoiceDirector:
                 continue
             pub = self._pub
             ex = self.extractor.exchange(pub, c, it, role, 2)
-            l2 = self._realize(ex, n, 200 + k, step=2, to_line=line["id"])
+            l2 = self._realize(ex, n, 200 + k, step=2, to_line=line["id"], role=role)
             if l2 is None:
                 continue
             out.append(l2)
@@ -394,52 +416,246 @@ class VoiceDirector:
                 ) -> List[Dict[str, Any]]:
         cands = self.extractor.step(pre, post, act, events, winner, sig if live else None, pre_sig if live else None,
                                     why if live else None)
+        self._mark(n, act, post)
         self.last_candidates = cands
         self._pub = post
         return self._speak(cands, n, game_over=winner is not None) if live else []
 
-    # ------------------------------------------------------------------ the human
-    def human(self, n: int, text: str, pub: Dict[str, Any], reply: bool = True) -> List[Dict[str, Any]]:
-        """Store the human's line and add at most one bot reply (the local reply model when it is ready,
-        otherwise a template). ``reply`` False (VA5: a typed offer): no chat reply; the bots answer the offer itself
-        once you send it."""
-        self._pub = pub
-        k = sum(1 for x in self.chat if x["kind"] == "human")
-        out = [self._add(n, self.listener, "human", text)]
-        if not reply:
-            self.last_candidates = []
-            return out
-        named = [c for c in self.bots if re.search(rf"\b{c.lower()}\b", text.lower())]
-        if named:
-            speaker = named[0]
-        else:
-            speaker = self.bots[int(voice_rng(REPLY_STREAM, self.seed, n, k).integers(len(self.bots)))]
-        intent = self.extractor.reply(pub, speaker, text)
-        self.last_candidates = [intent]
-        line = None
-        if self.replier is not None:
-            line = self._model_reply(intent, n)
-        if line is None:
-            line = self._realize(intent, n, 1 + k)
-        if line:
-            out.append(line)
+    # ------------------------------------------------------------------ the human (Spec VA5b: replies that listen)
+    def _mark(self, n: int, act: Dict[str, Any], pub: Optional[Dict[str, Any]] = None) -> None:
+        """Public actions the replies remember: robberies (who robbed whom), city and settlement builds, dev cards; and
+        every bot that robbed you in any sense a "why did u rob me" can mean (stole from you, put the robber on a tile
+        with one of your buildings, played a Monopoly), so only a bot that did none of these denies it."""
+        t = act.get("type")
+        if act.get("actor") in self.bots and (t == "PLAY_MONOPOLY" or (t == "MOVE_ROBBER" and (
+                act.get("victim") == self.listener or (pub is not None and act.get("coord") is not None and self.listener
+                                                       in self.extractor.board.tile_owners(act["coord"], pub["buildings"]))))):
+            self.robbed_you.add(act["actor"])
+        if t == "MOVE_ROBBER" and act.get("victim"):
+            self.marks.append({"n": int(n), "kind": "rob", "actor": act["actor"], "victim": act["victim"]})
+        elif t in ("BUILD_CITY", "BUILD_SETTLEMENT") or str(t).startswith("PLAY_"):
+            self.marks.append({"n": int(n), "kind": "act", "actor": act["actor"]})
+        del self.marks[:-200]
+
+    def _robber(self, n: int) -> Optional[str]:
+        """The bot that robbed you most recently (within ``ACCUSE_WINDOW`` actions)."""
+        for m in reversed(self.marks):
+            if m["n"] < n - reply_plan.ACCUSE_WINDOW:
+                break
+            if m["kind"] == "rob" and m["victim"] == self.listener and m["actor"] in self.bots:
+                return m["actor"]
+        return None
+
+    def _focus(self, n: int, text: str = "") -> Optional[str]:
+        """The player "him" / "this guy" / "u" means: for a message about robbing, the bot that robbed you; else the
+        bot your last message was about (if it is among the last few lines), else the bot the latest bot line is
+        about (or its speaker), else the actor of a public action this recent, else the latest bot line's speaker."""
+        if ROB_WORDS.search(text.lower()) and self._robber(n):
+            return self._robber(n)
+        for x in reversed(self.chat[-reply_plan.TALK_WINDOW:]):
+            if x["kind"] == "human":
+                t = [c for c in (x.get("reading") or {}).get("targets", []) if c in self.bots]
+                if t:
+                    return t[0]
+                break
+        for x in reversed(self.chat[-reply_plan.TALK_WINDOW:]):
+            if x["kind"] == "bot":
+                about = x.get("about") or x.get("said")
+                return about if about in self.bots and about != x["color"] else x["color"]
+        for m in reversed(self.marks):
+            if m["n"] >= n - FOCUS_ACTIONS and m["actor"] in self.bots:
+                return m["actor"]
+        return next((x["color"] for x in reversed(self.chat) if x["kind"] == "bot"), None)
+
+    def _accusers(self, n: int) -> List[str]:
+        """Bots that targeted you within ``ACCUSE_WINDOW`` actions, latest first: a threat call naming you, an ally
+        joining one (not a bot that answered it otherwise, like a mover saying "lol nope"), a reply arguing you are
+        the threat, a robbery of you."""
+        said = {x["id"]: x.get("said") for x in self.chat if x.get("bluffable") == "threat"}
+        hits: List[Tuple[int, int, str]] = []
+        for k, x in enumerate(self.chat):
+            if x["kind"] != "bot" or x["n"] < n - reply_plan.ACCUSE_WINDOW:
+                continue
+            if (x.get("bluffable") == "threat" and x.get("said") == self.listener) or x.get("accused") == self.listener or (
+                    _ally(x) and said.get(x.get("to_line")) == self.listener):
+                hits.append((x["n"], k, x["color"]))
+        for m in self.marks:
+            if m["kind"] == "rob" and m["victim"] == self.listener and m["actor"] in self.bots and m["n"] >= n - reply_plan.ACCUSE_WINDOW:
+                hits.append((m["n"], -1, m["actor"]))
+        out: List[str] = []
+        for _, _, c in sorted(hits, reverse=True):
+            if c not in out:
+                out.append(c)
         return out
 
-    def _model_reply(self, intent: Intent, n: int) -> Optional[Dict[str, Any]]:
-        sp = intent.speaker
+    def _wronged(self, n: int) -> Optional[str]:
+        """The bot you robbed most recently (within ``ACCUSE_WINDOW`` actions): who an apology is probably for."""
+        for m in reversed(self.marks):
+            if m["n"] < n - reply_plan.ACCUSE_WINDOW:
+                break
+            if m["kind"] == "rob" and m["actor"] == self.listener and m["victim"] in self.bots:
+                return m["victim"]
+        return None
+
+    def _last_replier(self) -> Optional[str]:
+        for k in range(len(self.chat) - 1, -1, -1):
+            if self.chat[k]["kind"] == "human":
+                nxt = self.chat[k + 1] if k + 1 < len(self.chat) else None
+                return nxt["color"] if nxt and nxt["kind"] == "bot" and nxt.get("intent") == "reply" else None
+        return None
+
+    def _last_speaker(self) -> Optional[str]:
+        return next((x["color"] for x in reversed(self.chat[-reply_plan.TALK_WINDOW:]) if x["kind"] == "bot"), None)
+
+    @staticmethod
+    def _top(c: str, sig) -> Optional[str]:
+        """Bot ``c``'s real top threat from its own signals (None without signals)."""
+        rank = list(sig(c).ranking) if sig is not None else []
+        return rank[0] if rank else None
+
+    def _claim(self, c: str, sig) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+        """Who bot ``c`` says its top threat is: its real one (its own signals), or on its VA4 bluff schedule the next
+        one in its ranking; and the statement's record. (None, None) without signals."""
+        if sig is None:
+            return None, None
+        rank = list(sig(c).ranking)
+        if not rank:
+            return None, None
+        truth = rank[0]
+        bluff = len(rank) > 1 and self._bluff_now(c)
+        said = rank[1] if bluff else truth
+        return said, {"bluffable": "threat", "truth": truth, "said": said, "bluff": bluff}
+
+    def _reader(self, deadline: float):
+        r = self.replier
+        if r is None or not getattr(r, "message_json", None) or deadline - time.monotonic() < MIN_MODEL_S:
+            return None
+        return lambda text: r.message_json(text, deadline=deadline)
+
+    def human(self, n: int, text: str, pub: Dict[str, Any], reply: bool = True, sig=None) -> List[Dict[str, Any]]:
+        """Store your line and answer it (Spec VA5b): read what it means (act, target, addressee), plan who answers
+        (1-2 bots: the target pushes back and another says whether it's in, the bots that went after you answer a
+        defence, an addressed bot first) and what each says (its stance from its own signals, ``sig``: colour -> its
+        Signals; true public facts), then phrase each line with a template, rephrased by the local model when it
+        is ready and keeps the plan. Your claims about yourself are stored (VA6). ``reply`` False (VA5: a typed
+        offer): no reply; the bots answer the offer once you send it."""
+        t0 = time.monotonic()
+        self._pub = pub
         k = sum(1 for x in self.chat if x["kind"] == "human")
-        recent = [x["text"] for x in self.chat if x["kind"] == "bot"][-ECHO_LINES:]
-        r = self.replier(intent, self.profiles[sp], self.extractor.recent, self.chat[-7:-1],
-                         accept=lambda tid, text: (self.memory.ok(sp, None, text) and not echoes(text, recent)
-                                                   and not names_self(text, sp)),
-                         seed=line_seed((self.seed, n, self.seats[sp], 1 + k)))
+        if not reply:
+            self.last_candidates = []
+            return [self._add(n, self.listener, "human", text)]
+        deadline = t0 + REPLY_BUDGET_S
+        bots = [c.lower() for c in self.bots]
+        focus = self._focus(n, text)
+        rd = understand.read(text, bots, focus.lower() if focus else None, llm=self._reader(deadline))
+        targets = reply_plan.resolve(rd, self.listener, self.bots, pub)
+        meta: Dict[str, Any] = {"reading": {"act": rd["act"], "targets": targets, "addressee": (rd["addressee"] or "").upper()
+                                            or None, "src": rd["src"]}}
+        if rd.get("claim"):
+            me = reply_plan.public_facts(pub, self.listener)
+            meta["claim"] = {"kind": rd["claim"], "turn": int(pub.get("turn", 0)), "vp": me["vp"], "cards": me["cards"],
+                             "leader": reply_plan.leader(pub, self.listener)}
+        out = [self._add(n, self.listener, "human", text, **meta)]
+        hid = out[0]["id"]
+        qk = understand.question_kind(text) if rd["act"] == "question" else ""
+        if qk == "cards" and DEV_WORDS.search(text.lower()):
+            qk = "dev_cards"  # "how many dev cards": the public dev-card count, not the resource cards
+        rng = voice_rng(REPLY_STREAM, self.seed, n, k)
+        steps = reply_plan.responders(rd, qk, self.listener, self.bots, targets, self._accusers(n), self._last_replier(),
+                                      self._last_speaker(), self._wronged(n), rng)
+        if steps and steps[0].wish:  # a defence nobody provoked: the first bot (public order) whose own top threat is you
+            pick = next((st for st in steps if self._top(st.bot, sig) == self.listener), steps[0])
+            steps = [reply_plan.Step(pick.bot, "defend", about=self.listener)]
+        self.last_candidates = []
+        said: List[Dict[str, Any]] = []
+        for slot, st in enumerate(steps[:2]):
+            line = self._say(st, text, qk, n, k, slot, sig, hid, deadline)
+            if line:
+                said.append(line)
+        if (len(said) == 2 and steps[0].role == "pushback" and said[0]["color"] == steps[0].bot
+                and said[1].get("stance") == "in" and rng.random() < reply_plan.P_BACK):  # a quick back-and-forth
+            line = self._say(reply_plan.Step(steps[0].bot, "back", about=steps[0].about), text, qk, n, k, 2, sig, hid,
+                             deadline)
+            if line:
+                said.append(line)
+        self.last_reply_s = time.monotonic() - t0
+        return out + said
+
+    def _plan_facts(self, st: "reply_plan.Step", c: str, said: Optional[str], cond: Optional[str], qk: str
+                    ) -> Dict[str, Any]:
+        """What the line may cite, from the public state only, named from ``c``'s side."""
+        pub, L = self._pub, self.listener
+        nm = lambda col: name_for(col, c, L) if col else None
+        P = lambda col: reply_plan.public_facts(pub, col)
+        about = st.about
+        f: Dict[str, Any] = {"subject": "me", "plan": st.role, "stance": cond, "target": nm(about), "threat": nm(said),
+                             "you_vp": P(L).get("vp"), "you_cards": P(L).get("cards"), "my_vp": P(c).get("vp"),
+                             "my_cards": P(c).get("cards"), "target_vp": P(about).get("vp"),
+                             "target_cards": P(about).get("cards"), "threat_vp": P(said).get("vp"),
+                             "my_devs": P(c).get("devs"), "target_devs": P(about).get("devs")}
+        f["title"] = P(reply_plan.named(cond, st.role, about, said, L)).get("title")
+        if st.role == "title":
+            flag, f["title"] = (("has_road", reply_plan.LR) if qk == "longest_road" else ("has_army", reply_plan.LA))
+            f["holder"] = nm(next((x for x in pub["seat_order"] if pub["players"][x][flag]), None))
+        if st.role == "count":
+            f["count_of"] = {"cards": "cards", "dev_cards": "devs"}.get(qk, "vp")
+            if f["count_of"] == "devs":
+                f["dev"] = P(about or c).get("devs")  # the dev-card count it cites (the validator's dev fact)
+            f["target"] = nm(about or c)
+        if st.role == "turn":
+            f["current"] = nm(pub.get("current_player"))
+        return f
+
+    def _say(self, st: "reply_plan.Step", text: str, qk: str, n: int, k: int, slot: int, sig, hid: int,
+             deadline: float) -> Optional[Dict[str, Any]]:
+        """One planned reply line by ``st.bot``: its stance, the template line, the model's rephrasing if it keeps the
+        plan and arrives in time."""
+        c = st.bot
+        if self.backend is None or c not in self.bots:
+            return None
+        role = st.role
+        said, rec = (self._claim(c, sig) if role in reply_plan.STATING or role in ("why", "advice", "comeback")
+                     else (None, None))
+        cond = reply_plan.stance(role, said, st.about, self.listener, c, st.accuser)
+        if role == "why" and ROB_WORDS.search(text.lower()) and c not in self.robbed_you:
+            cond, said, rec = "why_not_me", None, None  # it never robbed you this game in any sense: it says so (public)
+        if role in reply_plan.STATING and cond is None:
+            role = "other"  # no signals (tests): a plain reply
+        f = self._plan_facts(reply_plan.Step(c, role, st.about, accuser=st.accuser), c, said, cond, qk)
+        f["nobody_accused"] = not self._accusers(n)  # "nobody said u were" only when that is true
+        intent = self.extractor.reply(self._pub, c, text, facts=f)
+        self.last_candidates.append(intent)
+        prof = self.profiles[c]
+        seed_ints = (self.seed, n, self.seats[c], 600 + 10 * k + slot)
+        # a reply may reuse its template with other players or numbers (as VA5's typed answers do); a sentence already
+        # said this game is still refused
+        r = self.backend.realize(intent, prof, seed_ints, accept=lambda tid, t: self.memory.ok(c, None, t),
+                                 chat=self.context())
         if r is None:
             return None
-        self.sources[r.source] = self.sources.get(r.source, 0) + 1
-        meta = {"intent": "reply", "src": r.source}
-        if r.fallback:
-            meta["fallback"] = r.fallback
-        return self._add(n, sp, "bot", r.text, **meta)
+        line_text, src = r.text, r.source
+        about = reply_plan.named(cond, role, st.about, said, self.listener)
+        rp = getattr(self.replier, "rephrase", None) if self.replier is not None else None
+        if rp is not None and deadline - time.monotonic() >= MIN_MODEL_S and role not in ("small", "other"):
+            recent = [x["text"] for x in self.chat if x["kind"] == "bot"][-ECHO_LINES:]
+            m = rp(intent, prof, r.text, text, deadline=deadline, seed=line_seed(seed_ints),
+                   accept=lambda tid, t: self.memory.ok(c, None, t) and not echoes(t, recent) and not names_self(t, c))
+            if m is not None:
+                line_text, src = m.text, m.source
+        self.sources[src] = self.sources.get(src, 0) + 1
+        meta: Dict[str, Any] = {"intent": "reply", "src": src, "plan": role, "to_human": hid}
+        if r.tid:
+            meta["tid"] = r.tid
+        if cond:
+            meta["stance"] = cond
+        if about:
+            meta["about"] = about
+        if cond in ARGUES_YOU:
+            meta["accused"] = self.listener
+        if rec is not None and reply_plan.states(cond):
+            meta.update(rec)  # it named its threat: one step of its VA4 bluff schedule
+        return self._add(n, c, "bot", line_text, **meta)
 
     def nudge(self, n: int, level: int, turn: int, pub: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """An idle nudge at ``level`` (1, then 2 from a different bot), at most ``MAX_NUDGES`` per turn; the saved

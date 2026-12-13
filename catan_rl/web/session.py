@@ -306,13 +306,21 @@ class GameSession:
         self._last_chat_t = now
         self.offer_draft = None
         offer = self.parse_offer(text) if self.parse_offers else None
-        if offer is None:
-            return self.voice.human(self.version, text, self._vpub)
+        if offer is None:  # VA5b: the bots that answer take their stances from their own signals
+            return self.voice.human(self.version, text, self._vpub, sig=self._chat_signals())
         # VA5: an offer is only a draft: it pre-fills the trade window, and the bots answer once you send it
         self._draft = {"give": _vec(offer["give"]), "get": _vec(offer["get"]), "to": offer["to"],
                        "turn": int(self.env.game.state.num_turns)}  # a draft belongs to the turn it was typed in
         self.offer_draft = offer
         return self.voice.human(self.version, text, self._vpub, reply=False)
+
+    def _chat_signals(self):
+        """Each bot's own signals for the current state (VA5b: the stances of replies), or None when the voice is off."""
+        if not self._talks():
+            return None
+        if self._sig is None:
+            self._sig = self._signal_source()
+        return self._sig.get
 
     def parse_offer(self, text: str) -> Optional[Dict[str, Any]]:
         """Spec VA5: the offer a chat line makes, from your side ({give, get, to (a bot colour or None), desc, text}),

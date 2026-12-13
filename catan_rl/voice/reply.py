@@ -24,6 +24,8 @@ log = logging.getLogger(__name__)
 DEFAULT_MODEL = "mlx-community/Qwen2.5-3B-Instruct-4bit"  # chosen by the VA2 benchmark (docs/voice.md)
 MAX_TOKENS, TEMP, TOP_P = 32, 0.7, 0.95
 OFFER_TOKENS = 64  # VA5: one line of JSON for a typed offer (greedy)
+PHRASE_TOKENS = 32  # VA5b: one rephrased reply line
+MIN_GEN_S = 0.1  # VA5b: a reading or a rewrite starts only with this much of the reply's budget left after the lock
 
 
 def texting(line: str) -> str:
@@ -33,6 +35,13 @@ def texting(line: str) -> str:
     if t.endswith(".") and not t.endswith(".."):
         t = t[:-1].rstrip()
     return t
+
+
+def prefix_systems() -> List[str]:
+    """The static system prompts whose KV cache is computed once at load: replies, the VA5b message reading and
+    phrasing, and the VA5 offer reading."""
+    from catan_rl.voice import phrase, trade_parse, understand
+    return [REPLY_SYSTEM, understand.LLM_SYSTEM, phrase.PHRASE_SYSTEM, trade_parse.LLM_SYSTEM]
 
 
 def clone_prefix(cache) -> list:
@@ -58,6 +67,7 @@ class ReplyModel:
         self._stats_lock = threading.Lock()  # counts and latencies (read by /api/meta from other threads)
         self.counts: Dict[str, int] = {}
         self.latency: List[float] = []
+        self.prefixes: List[Any] = []
 
     # ------------------------------------------------------------------ loading
     def load(self) -> None:
@@ -70,16 +80,19 @@ class ReplyModel:
             self.mx = mx
             self.model, self.tok = load(self.name)
             add_stop_tokens(self.tok)
-            a = self._ids([{"role": "system", "content": REPLY_SYSTEM}, {"role": "user", "content": "a"}])
-            b = self._ids([{"role": "system", "content": REPLY_SYSTEM}, {"role": "user", "content": "b c"}])
-            k = 0
-            while k < min(len(a), len(b)) and a[k] == b[k]:
-                k += 1
-            self.prefix = a[:max(0, k - 1)]
-            self.cache = make_prompt_cache(self.model)
-            if self.prefix:
-                self.model(mx.array(self.prefix)[None], cache=self.cache)
-                mx.eval([c.keys for c in self.cache] + [c.values for c in self.cache])
+            self.prefixes = []  # (token ids, KV cache) of each static system prompt, computed once
+            for system in prefix_systems():
+                a = self._ids([{"role": "system", "content": system}, {"role": "user", "content": "a"}])
+                b = self._ids([{"role": "system", "content": system}, {"role": "user", "content": "b c"}])
+                k = 0
+                while k < min(len(a), len(b)) and a[k] == b[k]:
+                    k += 1
+                prefix = a[:max(0, k - 1)]
+                if prefix:
+                    cache = make_prompt_cache(self.model)
+                    self.model(mx.array(prefix)[None], cache=cache)
+                    mx.eval([c.keys for c in cache] + [c.values for c in cache])
+                    self.prefixes.append((prefix, cache))
             self._generate([{"role": "system", "content": REPLY_SYSTEM}, {"role": "user", "content": "say hi"}], 0,
                            time.monotonic() + 60)  # warm-up
             self.ready.set()
@@ -106,9 +119,10 @@ class ReplyModel:
         from mlx_lm.sample_utils import make_sampler
         ids = self._ids(msgs)
         cache = None
-        if self.prefix and ids[:len(self.prefix)] == self.prefix:
-            cache = clone_prefix(self.cache)
-            ids = ids[len(self.prefix):]
+        best = max((p for p in self.prefixes if ids[:len(p[0])] == p[0]), key=lambda p: len(p[0]), default=None)
+        if best is not None:
+            cache = clone_prefix(best[1])
+            ids = ids[len(best[0]):]
         self.mx.random.seed(seed)
         out = []
         for r in stream_generate(self.model, self.tok, ids, max_tokens=max_tokens, sampler=make_sampler(temp, TOP_P),
@@ -165,6 +179,73 @@ class ReplyModel:
             self._count("offer_error")
             return None
         self._count("offer_timeout" if raw is None else "offer")
+        return raw
+
+    def rephrase(self, intent, profile: VoiceProfile, line: str, message: str, deadline: Optional[float] = None,
+                 seed: int = 0, accept: Accept = None) -> Optional[Realized]:
+        """Spec VA5b: the model's rewrite of a planned reply line, styled like the templates, kept only if it keeps the
+        plan (``phrase.check``: the line's own words in its order, all of its players, speaker, numbers and negation
+        words, at most one added filler), passes the validator and is new; None when it is not ready, too slow or
+        breaks the plan (the template line is served)."""
+        if not self.ready.is_set():
+            return None
+        from catan_rl.voice import phrase
+        t0 = time.monotonic()
+        deadline = deadline if deadline is not None else t0 + self.budget_s
+        if not self.lock.acquire(timeout=max(0.0, deadline - t0)):
+            self._count("phrase_busy")
+            return None
+        try:
+            if deadline - time.monotonic() < MIN_GEN_S:  # the lock came too late to finish in time
+                self._count("phrase_late")
+                return None
+            raw = self._generate(phrase.phrase_messages(message, line), seed, deadline, max_tokens=PHRASE_TOKENS)
+        except Exception:  # noqa: BLE001 - a failed rewrite means the template line, never a broken chat
+            log.exception("rephrasing failed; template line")
+            self._count("phrase_error")
+            return None
+        finally:
+            self.lock.release()
+        with self._stats_lock:
+            self.latency.append(time.monotonic() - t0)
+            del self.latency[:-1000]
+        if raw is None:
+            self._count("phrase_timeout")
+            return None
+        out = texting(clean_line(raw.split("\n")[0]))
+        if not phrase.check(out, line) or not validate(out, intent, profile.profanity).ok:
+            self._count("phrase_invalid")
+            return None
+        if accept is not None and not accept(None, out):
+            self._count("phrase_repeat")
+            return None
+        self._count("phrase")
+        return Realized(out, "reply_model")
+
+    def message_json(self, text: str, deadline: Optional[float] = None) -> Optional[str]:
+        """Spec VA5b: the model's JSON reading of a chat message the rules can't read (greedy), or None when it is not
+        ready, busy, fails or misses ``deadline`` (monotonic; the reply's budget, else the model's own).
+        ``understand.check`` decides whether the answer counts."""
+        if not self.ready.is_set():
+            return None
+        from catan_rl.voice.understand import llm_messages
+        t0 = time.monotonic()
+        deadline = deadline if deadline is not None else t0 + self.budget_s
+        if not self.lock.acquire(timeout=max(0.0, deadline - t0)):
+            self._count("read_busy")
+            return None
+        try:
+            if deadline - time.monotonic() < MIN_GEN_S:
+                self._count("read_late")
+                return None
+            raw = self._generate(llm_messages(text), 0, deadline, temp=0.0, max_tokens=OFFER_TOKENS)
+        except Exception:  # noqa: BLE001 - a failed reading means rules only, never a broken chat
+            log.exception("message reading failed; rules only")
+            self._count("read_error")
+            return None
+        finally:
+            self.lock.release()
+        self._count("read_timeout" if raw is None else "read")
         return raw
 
     def _count(self, k: str) -> None:

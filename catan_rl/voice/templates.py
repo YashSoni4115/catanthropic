@@ -72,11 +72,12 @@ def fact_slots(intent) -> Dict[str, Optional[str]]:
     f = intent.facts
     s: Dict[str, Optional[str]] = {}
     for k in ("roller", "mover", "victim", "holder", "previous", "player", "winner", "leader", "blocker", "partner", "to",
-              "target", "actor", "runner"):
+              "target", "actor", "runner", "threat", "current"):
         s[k] = _name(f.get(k))
     for k in ("sum", "count", "rolls", "vp", "length", "knights", "dev", "total", "my_vp", "my_cards", "leader_vp",
-              "target_vp", "number"):
+              "target_vp", "number", "threat_vp", "you_vp", "you_cards", "target_cards", "my_devs", "target_devs"):
         s[k] = _num(f.get(k))
+    s["title"] = f.get("title") if f.get("title") in ("longest road", "largest army") else None
     tile = f.get("tile") or {}
     s["tile_res"] = tile.get("resource") if tile.get("resource") not in (None, "desert") else None
     s["tile_num"] = _num(tile.get("number"))
@@ -149,7 +150,57 @@ def _you_lead(f: Dict[str, Any]) -> bool:
     return "you" in t and all(int(t["you"]["vp"]) > int(v["vp"]) for k, v in t.items() if k != "you")
 
 
+_VP_OF = {"pb_you_vp": ("pb_you", "you_vp"), "out_you_vp": ("out_you", "you_vp"), "argue_vp": ("argue", "you_vp"),
+          "ww_you_vp": ("ww_you", "you_vp"), "why_you_vp": ("why_you", "you_vp"), "cb_you_vp": ("cb_you", "you_vp"),
+          "pb_bot_vp": ("pb_bot", "threat_vp"), "out_bot_vp": ("out_bot", "threat_vp"),
+          "back_off_vp": ("back_off", "threat_vp"), "ww_bot_vp": ("ww_bot", "threat_vp"), "advice_vp": ("advice", "threat_vp"),
+          "calm_vp": ("calm", "threat_vp"),
+          "in_vp": ("in", "target_vp"), "isw_yes_vp": ("isw_yes", "target_vp")}
+_TITLE_OF = {"pb_you_title": "pb_you", "pb_bot_title": "pb_bot", "in_title": "in", "argue_title": "argue",
+             "ww_bot_title": "ww_bot"}
+_STANCES = frozenset({"pb_you", "pb_bot", "in", "out_you", "out_bot", "argue", "back_off", "calm", "ww_you", "ww_bot",
+                      "isw_yes", "isw_no_you", "isw_no_bot", "why_you", "why_other", "why_not_me", "advice", "advice_self",
+                      "cb_you", "cb"})
+
+
+def _va5b_cond(cond: str, f: Dict[str, Any]) -> Optional[bool]:
+    """VA5b planned replies: the stance the plan chose, a fact variant only when the fact is true and citable (VP from
+    ``VP_CITED`` up, a title the named player holds, 7+ cards), and the plan's role. None: not a VA5b condition."""
+    st, plan = f.get("stance"), f.get("plan")
+    six = lambda k: isinstance(f.get(k), int) and not isinstance(f.get(k), bool) and f[k] >= VP_CITED
+    if cond in _STANCES:
+        return st == cond
+    if cond in _VP_OF:
+        return st == _VP_OF[cond][0] and six(_VP_OF[cond][1])
+    if cond in _TITLE_OF:
+        return st == _TITLE_OF[cond] and f.get("title") in ("longest road", "largest army")
+    if cond == "argue_cards":
+        return st == "argue" and isinstance(f.get("you_cards"), int) and f["you_cards"] >= 7
+    if cond == "calm_none":  # "nobody said u were": only when no bot went after you recently
+        return st == "calm" and f.get("nobody_accused") is True
+    holder, target, count = f.get("holder"), f.get("target"), f.get("count_of")
+    role = {"pile": plan == "pile_on", "you_lead": plan == "you_lead", "you_lead_vp": plan == "you_lead" and six("you_vp"),
+            "ack": plan == "ack", "apology_ok": plan == "apology", "back": plan == "back", "unclear": plan == "unclear",
+            "title_holder": plan == "title" and _bot(holder), "title_you": plan == "title" and holder == "you",
+            "title_me": plan == "title" and holder == "me", "title_none": plan == "title" and holder is None,
+            "count_vp": plan == "count" and count == "vp" and _bot(target) and six("target_vp"),
+            "count_low": plan == "count" and count == "vp" and _bot(target) and not six("target_vp"),
+            "count_self_vp": plan == "count" and count == "vp" and target == "me" and six("my_vp"),
+            "count_self_low": plan == "count" and count == "vp" and target == "me" and not six("my_vp"),
+            "count_cards": plan == "count" and count == "cards" and _bot(target),
+            "count_self_cards": plan == "count" and count == "cards" and target == "me",
+            "count_devs": plan == "count" and count == "devs" and _bot(target),
+            "count_self_devs": plan == "count" and count == "devs" and target == "me",
+            "turn_you": plan == "turn" and f.get("current") == "you", "turn_me": plan == "turn" and f.get("current") == "me",
+            "turn_other": plan == "turn" and _bot(f.get("current")), "plan_q": plan == "plan", "trade_q": plan == "trade",
+            "question_q": plan == "question"}
+    return role.get(cond)
+
+
 def _va4_cond(cond: str, f: Dict[str, Any]) -> bool:
+    va5b = _va5b_cond(cond, f)
+    if va5b is not None:
+        return va5b
     """Spec VA4 conditions. Facts name players from the speaker's side; ``victim_rank`` is the victim's place in the
     robber's own threat ranking (1 = its top threat), absent when unknown (then no apology and no top-threat line)."""
     tg, ac, mv, bl, ld, ru = (f.get(k) for k in ("target", "actor", "mover", "blocker", "leader", "runner"))
@@ -211,7 +262,7 @@ def reply_kind(message: str) -> str:
 
 def entries(intent, tone: str, profanity: Optional[str] = None) -> List[E]:
     """Pool entries usable for this intent, tone and profanity level (condition holds, every fact slot filled)."""
-    if intent.type == "reply":
+    if intent.type == "reply" and (not intent.facts.get("plan") or intent.facts.get("plan") in ("small", "other")):
         return [E(t) for t in REPLY[reply_kind(intent.message or "")]]
     slots = fact_slots(intent)
     out = []
@@ -265,7 +316,7 @@ def options(intent, profile: VoiceProfile, rng: Optional[np.random.Generator], f
     pool = entries(intent, profile.tone, profile.profanity)
     if not pool:
         return []
-    slots = fact_slots(intent) if intent.type != "reply" else {}
+    slots = fact_slots(intent)  # VA5b: planned replies cite facts too
     lvl = LEVEL[profile.profanity]
     marks = MARKERS[canonical_accent(profile.accent_label)]
     if force is not None:

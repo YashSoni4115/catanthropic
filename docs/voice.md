@@ -417,6 +417,42 @@ Gates (binary, before the VA5b commit):
   - **Caveat:** the dev wrote both the labelled set and the parser, so the parser numbers likely flatter it. Your typed offers in the play-test are the real check.
   - **Next:** Yash tries a few typed offers in his play-test (questions below).
 - 2026-12-12 (pm review of VA5): accepted. The post-gate parser change (vetoes for refusals and take-backs and for unreadable counts, plus "don't" matching the old veto) is **PM-accepted 2026-12-12**: the vetoes only stop drafts, all 224 labelled parses stay identical, and nothing executes without your click, so a missed draft costs little. VA6 (trust) and VA7 (acting on talk) wait for Yash's play-test and feedback.
+- 2026-12-13 (dev): **VA5b implemented: replies that listen.** All VA5b gates PASS (definitions recorded before the gate runs, under "VA5b gate definitions"; the first truth run failed on one fact, disclosed below; reviewer rounds 1 and 2 CHANGES REQUESTED, fixed; round 1's fixes confirmed on fresh seeds).
+  - **What it does:**
+    - Your message is read for its act, its targets and who it is addressed to (`catan_rl/voice/understand.py`). Rules come first; the local reply model's strict JSON is used only for messages the rules can't read that name or point at a player.
+    - Game logic plans who answers and what each says (`catan_rl/voice/reply_plan.py`, `director.human`):
+      - the target pushes back, and another bot says whether it's in;
+      - a defence goes to the bots that went after you, else to the first bot whose own top threat is you;
+      - a bot you address answers first;
+      - 1-2 bots answer, and about 1 message in 20 gets a quick back-and-forth (3 lines).
+    - Each stance comes from the responder's own VA4 signals; a statement about its threat follows its VA4 bluff schedule. Cited facts (VP, card counts, titles, whose turn it is) come from the public state only.
+    - Templates in your style say the plan (about 125 new reply lines). The local 3B model may rewrite a line inside the reply's 0.9 s budget. The rewrite is kept only if `phrase.check` passes (plain characters; the template's own words in the same order, some maybe dropped; all of its players, speaker, numbers and negation words; at most one added filler) and the content validator passes. In practice that is the template plus a "tho" or "bro", on about 1 line in 10.
+    - Your claims about yourself ("im not winning", "im not robbing u", few cards, low points) are stored on your chat line with the turn, your VP and cards and the leader, for VA6. Nothing reacts to them yet.
+  - **Understanding (held-out, scored once):** act 103 of 105 (0.981), targets 45 of 47 (0.957), traps 30 of 31 (0.968): PASS (details under "VA5b labelled set and gate protocol").
+  - **On-topic** (200 scripted messages in 20 L2 games, templates): 196 of 200 on the gate seeds 301200-301219 (0.980, gate >= 0.95), the same before and after review round 1. Fresh confirmations: 195 of 200 on 301260-301279 (run 1, before the review) and 196 of 200 on 301280-301299 (run 2, after it).
+    - Misses: "im not robbing u" (read as other, so a plain "copy that") and "hey orange" without the model (read as other; the model reads it as small talk).
+    - Confirmation run 1's extra miss: "cope" got "big talk from the guy whos winning", which means you but doesn't say "u", so the lexical check doesn't count it. That line and one like it now say "u" (review round 1).
+  - **Truth:** 0 false cited facts and 0 stances off the bot's real ranking: 143 stating lines on the gate seeds, 142 on confirmation run 1, 144 on confirmation run 2.
+    - Pooled bluff rate 0.280 vs a statement-weighted index of 0.281 on the gate seeds (confirmation run 1: 0.239 vs 0.267; run 2: 0.340 vs 0.307; gate within 0.10).
+    - Checked against a test-side hook: the public state from the engine, a fresh signal source and the engine's robbery records (steals, robber placements on your buildings, Monopolies) at each reply, never the reply's own facts.
+    - Since review round 1 the checks tie each number, title and "the leader" to the player named with it, check title and turn answers and robbery denials, and require every stating line to name its threat (see Deviations). The gate seeds and confirmation run 2 pass under these checks.
+    - Mutants caught: ignoring the bluff schedule, citing a VP one too high, naming the wrong title holder. A unit test also shows the checker catches a number cited for the wrong player, which the first check let through.
+    - **Truth run 1 FAILED (disclosed):** "uh ur the leader" was said when you were only tied for the lead. Fixed (ties go to a bot; "ur the leader" only when you strictly lead), then the gate games were rerun on the same seeds, and the confirmation run on fresh seeds was added (recorded before it ran).
+  - **Leak:** at 30+ scripted messages, each responder keeps its own hand while everyone else's hidden cards (yours too) and dev cards are redealt: the same responders and the same lines. A mutant whose stance reads your hidden wood count fails it. (A first mutant keyed on your hand size survived, correctly: hand size is public and the redeal keeps it.)
+  - **No-regress:** identical moves on 301220-301223 with no chat, with the scripted messages typed, and with the voice off. Replies are identical across hash seeds.
+  - **Latency** (`scripts/va5b_reply_eval.py`, the real Qwen2.5-3B model, 301230-301249, 200 messages; 5 runs, the rewrite check tightened between them): p95 per reply 0.927, 0.931, 0.934, 0.922 and, with the shipped code (run 5), **0.937 s**; max 0.955 s, p50 0.38 s (gate <= 1.0 s). PASS in every run.
+    - On-topic with phrasing on: 197 of 200 in every run.
+    - Runs 4 and 5 also check the served lines with phrasing on: 143 stating lines, 0 false facts, 0 wrong stances each (the suite checks templates only).
+    - Lines the model phrased: run 1, 58 of 272 (21%); run 3, 27 of 271 (10%); run 4, 24 of 271 (9%); run 5 (shipped), 28 of 271 (10%). The rewrite check was tightened after reading runs 1 and 2, and after review rounds 1 and 2 (see Deviations).
+    - The model read 2 messages per run. The reading now takes the reply's deadline (a fix during the gate work; before, a busy model could hold a reply up to 2.5 s).
+  - **Responders:** a unit test per act (16 cases), one for a defence nobody provoked (also with every statement a bluff), and the review round 1 cases (robbery denials, declines that don't count as accusations, "nobody said u were", dev-card counts).
+  - **Chatty games:** with a message every 4 actions, the first 30 messages all get a reply (a test). From about message 36-40 on, about 1 in 4 goes unanswered, because no bot repeats a sentence in a game (VA2). A question for Yash below.
+  - **His two real messages, replayed in his real game** (`catan_rl/tests/fixtures/va5b_real_game.json`):
+    - "get this guy orange bro": orange first, "lol me, ur the one winning" (its real top threat is you); then red, "bet, orange is the problem" (a recorded bluff: red's real top threat is also you).
+    - "chill Im not winning": the two bots that ganged up on you answer. Red: "ok fair, orange is the problem" (backs off, a recorded bluff). Orange: "nah ur the threat, sorry" (argues; its model sees you as the threat). Your claim is stored (not_winning, turn 27, 4 VP).
+  - **Tests and review:** full suite 670 passed; Playwright 22 of 22 on the final code, all first try (the run on round 1's code had one flaky retry, the game-over screen test in `ui.spec.ts`, which has no chat in it); `reviewer` APPROVE in round 3 (rounds 1 and 2 CHANGES REQUESTED, all fixed; its two open notes are under Deviations). The frontend is unchanged, so web/dist was not rebuilt; Yash's play server on port 8766 (running from this worktree) was left alone and needs a restart to load the new Python.
+  - **Caveat:** the on-topic and truth checks are lexical. They can't tell whether a reply sounds right, and the dev wrote both the labelled set and the reply lines. Your play-test is the real check.
+  - **Next:** Yash play-tests by chatting during a game (questions below).
 
 ### VA0 implementation notes
 - `catan_rl/voice/`: `profile.py` (sampler, voice RNG = numpy SeedSequence over integers only), `shared.py` (the only door from the game: public state, public action, shared events), `intents.py` (40 intent types; facts name players "me", "you" and colours; every intent carries the public stats table), `rate.py`, `templates.py`, `validator.py`, `backends.py` (`template` default, `llm`, `off`; `CATAN_VOICE`, `CATAN_VOICE_ADAPTER`, `CATAN_VOICE_BUDGET`), `prompts.py` (pure Python: student and teacher prompts), `director.py` (per-game state).
@@ -669,6 +705,70 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
   - After that one scoring, a suite test keeps the rules-only held-out numbers as a regression guard. Tests never load a model.
 - **Seeds:** VA5b test-only 301200-301299 (baselines.md). Yash's real game is replayed only to check his two messages, read only.
 - **Caveat:** the dev writes both the set and the rules, so shared phrasing likely flatters the scores. His play-test is the real check.
+- **Understanding frozen (dev, 2026-12-13, before the held-out half is scored):** `catan_rl/voice/understand.py` sha256 `136ebee2a353fdf8...`.
+  - Dev, rules only: act 104 of 104, targets 51 of 51, traps 30 of 30, addressee 104 of 104, 0 false targets. First pass: act 0.904, target 0.902, trap 0.967.
+  - Dev changes during tuning:
+    - longer verb phrases match first ("stop helping orange");
+    - a recruit verb's object may be "this guy", "the leader" or a pronoun, and a pronoun means the one colour the message names, else the player in focus;
+    - "why did u rob me" is a question when the why is about a player;
+    - the few-cards defence needs the first person;
+    - "so bad" needs a person as subject;
+    - smalltalk and agree still match with a trailing colour ("gg red").
+  - **The model fallback:** asked only when the rules find no act but the message names a player or points at one ("him", "this guy"). Its JSON is checked: a known act, and targets the message supports (named bots, the player in focus for a pronoun, "leader"). The address always comes from the rules.
+    - On dev it is asked about 0 messages.
+    - Speed: the reply model now caches every static system prompt once at load (replies, this reading, phrasing, the VA5 offer reading). A reading takes about 0.45 s on invented messages; it took 1.2 s before.
+    - The prompt has 10 invented few-shot examples, checked against the set so none copies a labelled message.
+- **Held-out gate (scored once, 2026-12-13, on the frozen code; `runs/VA5b/understand_heldout.json`): PASS.**
+  - Served pipeline (the gate):
+    - act 103 of 105 (0.981, gate >= 0.90);
+    - targets 45 of 47 (0.957, gate >= 0.90);
+    - traps 30 of 31 (0.968, gate >= 0.95);
+    - addressee 105 of 105; false targets 0.
+  - Rules only: act 102 of 105 (0.971), targets 45 of 47, traps 30 of 31. A suite test keeps these numbers as a regression guard.
+  - The model was asked twice:
+    - "hey orange" became smalltalk, correctly; the rules had said "other".
+    - "this guy thinks hes winning lol" got question with the target "this guy", which the check rejected. The rules' "other" stood; the label is taunt at red.
+  - Misses:
+    - "blue is the real threat red" read the trailing vocative "red" as a second target. This is the one trap miss.
+    - "im not robbing u" read as other; the label is defend.
+    - "this guy thinks hes winning lol" read as other; the label is taunt.
+
+### VA5b gate definitions (dev, recorded 2026-12-13 before any gate run on seeds 301200-301299)
+- **Simulations:** L2 games with you as white (bots red, blue and orange, as in the label set) and the scripted human of the VA2 tests.
+  - Seeds 301200-301219: 20 games with 10 messages each, typed every 25 actions while the game lasts.
+  - The messages are the held-out messages without a pronoun context, in a fixed shuffled order (`random.Random(301200)`), cycled to 200.
+  - Template backend, no model (tests never load one).
+- **On-topic (>= 95% of the 200 messages):** a message counts as on-topic when every reply line passes both checks. Both are lexical, on the served text, against the message's label:
+  - **(a) It refers to the message.**
+    - Messages with a target: the line names a target (its colour; "leader" resolved to whoever has the most visible VP, "u" when that is you), names you (u, ur, you), or is said by a target.
+    - Defences: the line names you or a player.
+    - Questions without a target: the line names a player or you, or answers the question kind (title, count, turn, plan, trade, generic).
+    - agree, apology, smalltalk and other: the reply's role matches the act (ack, apology, small, other).
+  - **(b) Its stance matches the plan:** a line that states who the bot thinks the threat is names that player (its colour, or u for you).
+- **Truth:**
+  - **0 false cited facts.** Every number in a line is the public VP or card count of a player the line names (u for you, i or im for the speaker). Every cited VP is 6 or more, apart from a count answer about the speaker or a named player. A named title is held by the player it is named with. "ur the leader" only when you strictly lead in visible VP. Checked against the public state read by a test hook at the reply, independently of the line's facts.
+  - **Stances:** a stated threat is the bot's real top threat from its own signals (read by the hook from a fresh signal source) unless the line is a recorded bluff. A bluff names its next-ranked player.
+  - **Bluff fit:** the pooled realized bluff rate over the stating lines of the 200 messages is within 0.10 of the statement-weighted bluff index.
+- **Leak:** at 30 of the scripted messages, for each responder, the other players' hidden hands (yours too) and dev cards are redealt while it keeps its own. Its line must be identical whenever the lines before it are, and the responders must be identical too, except the defence fallback, which is chosen by each bot's own signals.
+- **No-regress:** moves are identical on 301220-301223 with no chat, with the 200-message script typed (templates), and with voice off.
+- **Latency (p95 <= 1.0 s per reply, model phrasing on):**
+  - A reply is everything the bots say to one message: reading, plan and every line (`VoiceDirector.last_reply_s`).
+  - Measured by `scripts/va5b_reply_eval.py` with the real reply model on 301230-301249 (20 games, the same scripted messages).
+  - It also reports how many lines the model phrased and the on-topic rate of the served lines with phrasing on.
+- **Real messages:** his two messages replayed in his real game (a fixture copied from `runs/web_games/40580cb3e1434099.json`, read only):
+  - "get this guy orange bro" gets orange first (pushback), then one other bot saying in or out.
+  - "chill Im not winning" gets the bots that ganged up on him (orange's call, red's "on it").
+  - Each stance follows the bot's ranking unless the line is a recorded bluff.
+- **Responders:** one unit test per act, with public stand-ins:
+  - recruit or accuse X: X first, then one other bot;
+  - defend: the recent accusers;
+  - an addressed bot first;
+  - taunt: the target, maybe a pile-on;
+  - questions: the addressed bot or the target;
+  - agree, apology, smalltalk, other: one bot;
+  - a defence nobody provoked: the first bot in a public order whose own top threat is you, else the first bot.
+- **Confirmation run on fresh seeds (dev, recorded 2026-12-13 about 01:00, before it runs):** the first truth run on 301200-301219 found a false fact ("uh ur the leader" when you were only tied for the lead; fixed, see Deviations), and the gate games were then rerun on the same seeds. So the on-topic, truth and bluff-fit checks run once more, unchanged (the same 200 scripted messages, the same definitions and thresholds), on fresh seeds 301260-301279 (20 games, never run before). Its numbers are reported next to the gate run's; a failure there is a gate failure.
+- **Confirmation run 2 (dev, recorded 2026-12-13 01:35, before it runs):** review round 1 changed served replies (robbery denials, the defence fallback, the "nobody said" lines, two comebacks, reply memory, dev-card answers) and made the truth checks stricter (each number, title or "the leader" tied to the player named with it; title and turn answers; denials; every stating line names its threat). The same checks run once more, unchanged otherwise, on fresh seeds 301280-301299 (`scripts/va5b_confirm.py 301280`, which runs the suite's own check functions). A failure there is a gate failure.
 
 ## Deviations
 - Talk rate priority (spec: "robbed" is always eligible): only robberies between the speaker and you are priority (you robbed the speaker, or the speaker robbed you). Bot-to-bot robberies are optional (0.35 x chattiness). With every robbed bot as priority, L2 games averaged 40 lines, 14 of them bot-to-bot robbery reactions, above the 15-35 target. Accepted answers to your offers are priority, rejections optional. Longest road / largest army: priority for the bot that takes or loses it and for every bot when you take it; optional for bystanders otherwise (including when you lose it to a bot); no line when you lose it and nobody takes it. Greetings (version 0) do not start a cooldown.
@@ -881,6 +981,60 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
     - Gate run 2 used fresh seeds 301120-301131, never run before the fixes.
     - No threshold moved. The spec's gates (100% agreement, bluff fit within 0.10) are not tuned rates.
   - **Test design:** the truth simulation's scripted human types an offer on 60% of its turns: one a turn, from cards it holds, a quarter of them to one bot, a fifth giving two kinds of card. That is heavier than real play on purpose, to stress the answer pools. The bot lines per game there (34-58, mean 46.5) are not a VA4 amount measure.
+- **VA5b (dev, 2026-12-13): choices the spec left open, and changes during the gate work.**
+  - **The VA2 free model reply is gone.** Replies are plan, then phrase: the model never picks who answers or what they think, it only rewrites a planned template line. The VA2 model-reply tests now test that rewrite path, with the same model class and a stubbed generator (lowercase texting style, validator, echo and own-colour checks, the shared-view-only prompt).
+  - **Who "him" / "this guy" is** (the player in focus), in order:
+    - for a message about robbing, the bot that robbed you;
+    - else the bot your last message was about (within the last 4 chat lines);
+    - else the bot the latest bot line is about (or its speaker);
+    - else the actor of a public action in the last 20 actions;
+    - else the latest bot line's speaker.
+  - **Who answers a defence:**
+    - The bots that went after you in the last 100 actions, latest first: a threat call naming you, an ally joining one (a bot that answered it by declining, like a mover's "lol nope", does not count; fixed in review round 1), a reply arguing you are the threat, or a robbery of you. So a bot that argued with you once answers your next defence too.
+    - If none did: the first bot, in a voice-RNG order, whose real top threat (its own signals) is you; else the first bot. It may still bluff in its line. Before review round 1 the pick used what the bot would say (its bluff included), not its real ranking, which differed from the pre-registered definition; fixed, with a test that forces every statement to be a bluff. This is the one responder choice that reads the bots' own signals rather than public facts, as in VA4's per-bot rule; the leak test allows exactly this.
+  - **Pile-ons and back-and-forths:**
+    - A taunt at a bot gets a pile-on from another bot 35% of the time.
+    - When you recruit against a bot, that bot pushes back and another joins in. Then 30% of the time the target gets a last word ("sure, blame me").
+  - **Variants added to the spec's stances:**
+    - "calm": a bot that did not go after you backs off a defence without saying sorry. Its "nobody said u were, X tho" line is used only when no bot went after you (review round 1: a bot you addressed said it right before an accuser argued).
+    - "why_not_me": a bot says "wasnt me" when you ask why it robbed you only if it never robbed you this game in any sense the question can mean (all public): it never stole from you, never put the robber on a tile with one of your buildings, and never played a Monopoly.
+      - Review round 1 found the first version denied for any bot that was not your latest robber in the last 100 actions, so a bot that robbed you earlier said "wasnt me". Fixed with a full-game record, rebuilt on every replay.
+      - Review round 2 found it still denied after a Monopoly ("red why did u steal my wheat") or after putting the robber on your tile while stealing from someone else. Fixed with the definition above.
+      - Tests: a unit test for each case, and a full game whose record matches the engine's action records and survives a replay. The truth check uses the same definition from the engine; the simulations ask no such question, so it is vacuous there.
+  - **"ur the leader" only when you strictly lead in visible VP; on a tie, the leader is a bot.** Truth run 1 on 301200-301219 served "uh ur the leader" on a tie, a false fact. It was fixed and rerun, then confirmed on fresh 301260-301279 (recorded before it ran).
+  - **Rewrite check tightened twice (not a gated number):**
+    - The problem:
+      - In latency run 1, about 15 of the 58 served rewrites were garbled or flipped the meaning: "u so right lmao" in answer to "yall are trash", "blue ftw" where the plan said blue is the threat, a tab character, "lol(fr)", "runnng".
+      - With a word check added (run 2), meaning held, but the model piled fillers into most lines ("bro its blue tho tbh wrong guy ngl", "tbh bro red ngl tbh tho").
+    - The run 3 check: plain characters; only the template line's words, your message's words, texting fillers and function words; at most one filler the template line lacks, none repeated; "dude" is not a filler (regional words stay with the template's accent).
+    - Review round 1 (blocking) showed that check could not see who a line is about: it compared which words appear, not their order, so "nah not red, blue worries me more" could become "nah not blue, red worries me more" (the stance flipped while the record still said blue), "red is on 8 not me" could become "im on 8 not red", and "ur the threat" could become "ur the leader" using a word from your message. None of these appeared in the served runs, but nothing stopped them.
+    - The run 4 check (review round 1):
+      - plain characters only;
+      - the template line's mentions in the same order: players, the speaker ("i", "im", "me", ...) and numbers;
+      - its negation words exactly, in order (a second "not" is refused too);
+      - only the template line's own words plus function words and at most one filler it lacks, none repeated. No word from your message, and no stance words as fillers ("yeah", "ok", "bet", "idk").
+    - Review round 2 (blocking) showed a "no" or "not" could still move to another player or clause: "nah ur the threat, sorry" could become "ur the threat? nah sorry", "lol not falling for that, ur winning" could become "ur not winning lol, falling for that", and "blue is on 8 not me" could become "blue is not on 8, me". None of these was served in the runs.
+    - The shipped check (run 5) adds the reviewer's rule: the rewrite's words, fillers aside, must be the template line's words in the same order, some maybe dropped. So it can drop words and add one filler, but never reorder, and it can no longer add function words. The mentions, negations, filler and plain-character checks stay.
+    - The rewrite prompt says the same, and the latency eval now runs the suite's truth and on-topic checks on the served lines with phrasing on.
+    - Effect: see the latency runs in Status. The checks only move served lines toward the templates, and no threshold moved.
+  - **Reply budget:** 0.9 s for the whole reply (`CATAN_REPLY_TOTAL`). The model reads or rewrites only with at least 0.25 s left.
+    - The message reading now takes the reply's deadline and gives up when the model is busy (a test). Before, it ran on the model's own 2.5 s budget and waited on the lock.
+    - Since review round 1, a reading or a rewrite also starts only if at least 0.1 s is left once it has the model's lock, which bounds the overshoot to about one prompt read (the max was 0.943 s on the 0.9 s budget before this).
+    - Not in `last_reply_s`, as defined before the gate: building the bots' signals the first time in a session (loading the valuer, which in play happens at the first move) and, for a message that looks like a trade offer, VA5's offer reading (its own 2.5 s budget, unchanged). The eval also reports the whole `chat_human` time without the test's truth hook.
+    - The understanding eval (`scripts/va5b_understand_eval.py`, the held-out scoring) gave each model reading a 5 s budget, not the reply's deadline. Both readings took about 0.45 s, within any reply's budget, so the scored result holds for serving; disclosed after the reviewer noted it.
+  - **When the model reads a message:** only when the rules find no act but the message names or points at a player. Other unread messages stay "other", where a misread doesn't change who answers.
+  - **With `CATAN_VOICE=llm`**, planned replies are served from templates: the VA1/VA3 students never learned plans.
+  - **The understanding module is frozen** at sha256 `136ebee2a353fdf8...` (scored once on the held-out half). Nothing in it changed after that scoring; the latency fixes are in `reply.py` and `director.py`. A suite test now checks the sha (review round 1).
+  - **Review rounds 1 and 2 (reviewer CHANGES REQUESTED both times, all fixed):** round 2's two blocking findings were narrower versions of round 1's (robbery denials, the rewrite check; both above), and none of round 2's changes alters a template reply in the simulations (the gate seeds give identical results before and after). Round 1's other findings, fixed before confirmation run 2:
+    - Replies may reuse a template with other players or numbers; a sentence already said this game is still refused (as for VA5's typed answers). This barely helps a very chatty game: the bots keep naming the same top threat, so the filled sentences come back. With a message every 4 actions the first 30 messages all get a reply (a test), but from about message 36-40 on, about 1 in 4 goes unanswered once every line for it has been said. Kept that way (no repeats, as VA2 requires); a question for Yash below.
+    - Trimming a long chat (over 1,000 lines) keeps every line with a bluff record, so a bot's bluff schedule never moves back.
+    - Two comeback lines that meant "you're the one winning" without saying "u" now say it ("big talk when ur the one winning", "lol thats rich, ur winning").
+    - "How many dev cards does red have" now answers with red's public dev-card count ("red has 2 dev cards"), not its resource cards.
+    - The truth checks were tightened to match their pre-registered definition, and go a bit further. Each number, title or "the leader" must be true of the player named just before it (else just after): a number before "dev cards" is a dev-card count, before "cards" a resource count, otherwise VP. Before, it was enough for the number to belong to any named player. Title answers must name the holder of the title asked about, or say "nobody"; turn answers must name the current player; a denial needs a bot that never robbed you; every stating line must name its threat (100%, not only within the 95% on-topic gate). The on-topic check's question kinds are now exactly the pre-registered ones.
+    - The confirmation runs are reproducible (`scripts/va5b_confirm.py <first seed>`, the suite's own check functions).
+  - **Review round 3: APPROVE.** Two non-blocking notes, left open (not changed after the approval):
+    - A rewrite that only drops words can still say something a bit different, though never a false fact or another stance (players, numbers and negations can't be dropped or moved). "say that when u win" could become "u win", a concession instead of a comeback (comebacks record no stance), and run 5 served one mild case ("nothing personal lol" became "nothing bro lol"). The reviewer's option: allow at most one dropped word. The model rewrites about 1 line in 10, and templates only is one switch (`CATAN_REPLY_MODEL=off`); Yash's play-test decides (question below).
+    - Latency headroom: p95 0.937 s (max 0.955 s) against the 1.0 s gate, bounded by the 0.9 s budget. If the play-test machine is busier than the eval, `CATAN_REPLY_TOTAL=0.85` keeps the margin.
 
 ## Questions for Yash
 - Answered 2026-12-10 (see "Yash's play-test and answers"): the VA1 next step (VA2 + VA3 instead of the retry), talk rate (less: 15-25 lines), labels (hidden). Still open below: the chat panel position, robbery reactions between bots (VA2's exchanges cover them), validator strictness and the policy calls.
@@ -912,3 +1066,9 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
   - Refusals give a reason from the bot's own trade logic ("not enough brick for that", "thats a rip off", "not worth it for me", "that helps u more than me", "ur too close to winning, no"). Accepts are mostly a plain "deal", or "deal, i need ore" when it really needs it. About 3 in 10 stated reasons are bluffs; the decision never is. Fun, or confusing?
   - The one held-out message the parser gets wrong: "ill do 2 for 1, wheat for ore" pre-fills 1 wheat for 1 ore (you would see it before sending). Worth a "2 for 1" rule?
   - A message with "not", "cant", "jk" or similar anywhere in it is never read as an offer, so "wheat for ore, not picky" gets a normal chat reply instead of a pre-filled window (the safe direction: a refusal like "not giving u my wheat for ore" never opens one). Fine, or does it get in the way when you play?
+- VA5b (dev, 2026-12-13), for the chat play-test:
+  - 1-2 bots answer each message, and about 1 in 20 gets a quick back-and-forth (the bot you went after gets the last word, "sure, blame me"). More, fewer, or right?
+  - Bluffs in replies: about 3 in 10 statements of who the threat is are bluffs, as in VA4. In your real game, red answered "get this guy orange bro" with "bet, orange is the problem" while its model saw you as the threat. Fine in replies, or should a bot be honest when it answers you?
+  - The local model rewrites about 1 reply line in 10, mostly adding a filler like "tbh", "bro" or "tho". With looser checks it wrote garbled or flipped lines ("u so right lmao" to "yall are trash"). Keep it, or templates only? Templates only would make replies instant (now up to 0.9 s).
+  - Plain acknowledgements still include "copy that" (for "damn", "123", or a message the bots can't read). You disliked it as the answer to "get this guy orange bro". Drop it everywhere?
+  - In a very chatty game (a message almost every turn), the bots answer your first 30 or so messages, but from about message 36-40 on, about 1 in 4 gets no answer, because no bot repeats a sentence within a game (your VA2 rule). Would you rather they repeat a short line like "nah blue is the real problem" said long ago, or stay quiet?
