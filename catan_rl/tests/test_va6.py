@@ -4,9 +4,10 @@ Seeds (docs/baselines.md): VA6 test-only 301500-301599. Tests use 301500-301519:
 (masking, legal trades, follow-throughs, bluffs and the leak probes), no-regress digests 301514-301517 (the base
 commit's moves, fixtures/va6_base_moves.json), web games 301507-301509 and 301518-301519 (typed deals, bribes, gifts,
 replay, payloads, quiet mode, hash seeds), API 301510. 301500-301503 and 301510-301513 also ran the dev's functional
-smokes. The labelled deal set (catan_rl/deals/labels/va6_deals.jsonl) uses no seeds; it was written and committed
-before any parser code, and its held-out half was scored once on the frozen parser (docs/voice.md). No test loads a
-language model (L2's checkpoint plays throughout).
+smokes, and 301500-301519 the exposure smoke after the PM's trigger change (scripts/va6_smoke.py). The labelled deal set
+(catan_rl/deals/labels/va6_deals.jsonl) uses no seeds; it was written and committed before any parser code, and its
+held-out half was scored once on the frozen parser (docs/voice.md). No test loads a language model (L2's checkpoint
+plays throughout).
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -34,6 +36,7 @@ from catan_rl.deals import parse as DP
 from catan_rl.deals import web as DW
 from catan_rl.deals.book import DealBook
 from catan_rl.env import COLORS, CatanEnv
+from catan_rl.env.actions import to_index
 from catan_rl.eval import agents as A
 from catan_rl.eval import match as M
 from catan_rl.tests.test_voice import _redeal, human_step, profile
@@ -52,7 +55,7 @@ PARSER_SHA256 = "175f4177142525bb0eb32e264d4ab586788b736a3b6fc1db79e3a40d6a19af0
 CK = "checkpoints/ppo_FINAL.pt"
 DEAL, TRADE, RESP = f"ppo_deal:{CK}", f"ppo_trade:{CK}", "value_function+resp"
 L2 = ["L2"] * 3
-EVAL_GAMES = [(301504, 0), (301504, 2), (301505, 1), (301505, 3), (301506, 0), (301506, 2)]
+EVAL_GAMES = [(seed, rot) for seed in (301504, 301505, 301506) for rot in range(4)]
 
 
 # ---------------------------------------------------------------------------- parser gate
@@ -243,19 +246,31 @@ def _hidden_variant(game, book, keep: str, rng: random.Random):
 
 @pytest.fixture(scope="module")
 def deal_games():
-    """Six L2-with-deals games vs 3 value_function+resp. Every overlay mask is recorded, and at extortion, deal-answer
-    and follow-through decisions the same decision is recomputed with the decider's hidden-from-it state changed (the
-    leak probes)."""
+    """Twelve L2-with-deals games vs 3 value_function+resp (3 seeds x 4 rotations). Every overlay mask is recorded, and at
+    extortion decisions past the frequency rules, deal answers and follow-through decisions with a threat action on the
+    table (the ones the bot took first) the same decision is recomputed with the decider's hidden-from-it state changed
+    (the leak probes)."""
     probes: List[Dict[str, Any]] = []
     masks: List[tuple] = []
+    creds: List[float] = []
+    edge: List[tuple] = []
     rng = random.Random(301504)
     orig_ext, orig_resp, orig_ft, orig_mask = policy.extortion, policy.respond, policy.follow_through, DealBook.mask
-    count = lambda kind: sum(p["kind"] == kind for p in probes)
+    count = lambda kind, **kw: sum(p["kind"] == kind and all(p[k] == v for k, v in kw.items()) for p in probes)
 
     def ext(book, env, me, trader, dval):
         out = orig_ext(book, env, me, trader, dval)
+        if out is not None:  # its credibility from the state it was decided in
+            creds.append(core.credibility(env.game.state, out["promise"]["type"], me, Color(out["to"])))
+            if len(edge) < 3:  # the same decision with every threat's credibility at 0.49, then at 0.5
+                with pytest.MonkeyPatch.context() as m2:
+                    m2.setattr(core, "credibility", lambda *a: 0.49)
+                    lo = orig_ext(book, env, me, trader, dval)
+                    m2.setattr(core, "credibility", lambda *a: 0.5)
+                    hi = orig_ext(book, env, me, trader, dval)
+                edge.append((lo, hi))
         key = lambda o: None if o is None else (o["to"], o["give"], o["get"], o["promise"]["type"])
-        if count("extortion") < 12:
+        if book.can_extort(me.value) and count("extortion") < 16:  # past the frequency rules: it reads the state
             g2, b2, ch = _hidden_variant(env.game, book, me.value, rng)
             probes.append({"kind": "extortion", "changed": ch, "made": out is not None,
                            "same": key(orig_ext(b2, SimpleNamespace(game=g2), me, trader, dval)) == key(out)})
@@ -271,7 +286,10 @@ def deal_games():
 
     def ft(book, game, me, allowed, dval):
         out = orig_ft(book, game, me, allowed, dval)
-        if count("follow") < 16:
+        st = game.state
+        live = any(core.breaks(st, t["type"], me, Color(t["target"]), a)  # a threat action is on the table
+                   for t in book.threats_for(me.value) for a in allowed)
+        if (out is not None and count("follow", picked=True) < 8) or (live and count("follow", picked=False) < 12):
             g2, b2, ch = _hidden_variant(game, book, me.value, rng)
             probes.append({"kind": "follow", "changed": ch, "picked": out is not None,
                            "same": orig_ft(b2, g2, me, allowed, dval) == out})
@@ -290,7 +308,54 @@ def deal_games():
         mp.setattr(DealBook, "mask", mask)
         for seed, rot in EVAL_GAMES:
             games.append(eval_game((DEAL, RESP, RESP, RESP), seed, rot))
-    return {"games": games, "probes": probes, "masks": masks}
+    return {"games": games, "probes": probes, "masks": masks, "creds": creds, "edge": edge}
+
+
+def test_va6_extortion_frequency_rules():
+    """PM decision 2 (2026-12-13 16:55): not before a bot's 3rd main-phase turn, at most 2 extortion offers a game, at
+    least 4 of its own turns apart; only L2 bots, only with deals on. Offers registered but never sent don't count."""
+    from catan_rl.deals import book as B
+    cs = [c.value for c in COLORS]
+    b = DealBook(301500, cs, {cs[0]: "L2", cs[1]: "rule", cs[2]: "human", cs[3]: "L2"})
+    me = cs[0]
+    b.turns[me] = 1
+    assert not b.can_extort(me)
+    b.turns[me] = 2
+    assert b.can_extort(me) and not b.can_extort(cs[1]) and not b.can_extort(cs[2])
+    first = {"extortion": True, "offerer": me, "status": "refused"}
+    b.deals.append(first)
+    b.last_extort[me] = 2
+    for t, ok in ((3, False), (5, False), (6, True)):
+        b.turns[me] = t
+        assert b.can_extort(me) is ok, t
+    b.deals.append({"extortion": True, "offerer": me, "status": "registered"})  # never sent
+    assert b.can_extort(me)
+    b.deals.append({"extortion": True, "offerer": me, "status": "executed"})
+    b.last_extort[me] = 6
+    b.turns[me] = 40
+    assert not b.can_extort(me) and b.can_extort(cs[3]) is False  # cs[3] is still in its opening
+    b.turns[cs[3]] = 2
+    assert b.can_extort(cs[3])
+    assert (B.MAX_EXTORTIONS, B.EVERY_TURNS, policy.MIN_C) == (2, 4, 0.5)
+    assert not DealBook(301500, cs, {c: "L2" for c in cs}, mode="talk").can_extort(me)
+
+
+def test_va6_extortions_in_games_follow_the_pm_rules(deal_games):
+    """In the eval games: every extortion was credible (c >= 0.5 in the state it was decided in), no bot made more than
+    2 in a game, and a bot's extortions were at least 4 of its END_TURNs apart (from the action records)."""
+    assert deal_games["creds"] and min(deal_games["creds"]) >= 0.5
+    # at real extortion decisions: every threat at c = 0.49 gives no offer, at c = 0.5 an offer (MIN_C is the boundary)
+    assert len(deal_games["edge"]) >= 2 and all(lo is None and hi is not None for lo, hi in deal_games["edge"])
+    n = 0
+    for env, drv, _ in deal_games["games"]:
+        for c in {d["offerer"] for d in drv.book.deals}:
+            ext = sorted((d for d in drv.book.deals
+                          if d["extortion"] and d["offerer"] == c and d["status"] != "registered"), key=lambda d: d["n"])
+            assert len(ext) <= 2
+            for a, b in zip(ext, ext[1:]):
+                assert _ends(env, c, a["n"], b["n"]) >= 4, (a, b)
+            n += len(ext)
+    assert n == len(deal_games["creds"]) >= 4
 
 
 def test_va6_every_deal_is_a_legal_trade(deal_games):
@@ -399,8 +464,10 @@ def test_va6_leak_decisions_ignore_what_the_decider_cant_see(deal_games):
         rows = [p for p in pr if p["kind"] == kind]
         assert len(rows) >= 4 and any(p["changed"] for p in rows), kind
         assert all(p["same"] for p in rows), kind
+    # probed only past the frequency rules (decisions that read the state), at least one made
     assert any(p["made"] for p in pr if p["kind"] == "extortion")
     assert {p["yes"] for p in pr if p["kind"] == "respond"} == {True, False}
+    assert any(p["picked"] for p in pr if p["kind"] == "follow")  # a follow-through the bot took
 
 
 def test_va6_deals_on_without_an_extortion_is_plain_l2():
@@ -663,13 +730,35 @@ def test_va6_bribes_are_kept_unless_planned(web_games):
     assert kept >= 1
 
 
-def test_va6_broken_promises_are_called_out_and_raise_your_premium(web_games):
-    yours = [(s, b) for s, _ in web_games.values() for b in s._book.breaks if b["promiser"] == s.human]
-    assert yours, "the scripted human never broke a promise"
-    for s, b in yours:
-        assert s._book.premium(s.human) == s._book.broken[s.human] >= 1
-        said = [x for x in s.voice.chat if x.get("intent") == "deal_broken" and x.get("deal") == b["deal"]]
-        assert said and said[0]["color"] == b["promisee"]
+def test_va6_broken_promises_are_called_out_and_raise_your_premium():
+    """Scenario: you break a promise. Holding a no_rob promise to a bot, you move the robber onto its building: the book
+    records the break with the shared predicate (not forced: other robber moves were legal), that bot calls it out and
+    your premium goes up by one. Since the PM's trigger change the fixture web games have no break of yours, so this
+    one is set up: the active promise is added to the book directly, in the form an executed deal adds it (that deals
+    bind it is tested on the typed deals), and the robber prompt is forced as in ``_robber_state``."""
+    from catanatron.models.actions import generate_playable_actions
+    s = GameSession("t", 301518, 2, L2, voice_backend=TemplateBackend(), replier=None, deals="on")
+    rng = random.Random(301518)
+    while not (s.awaiting() == "human" and s._main_phase(s.human)):
+        if s.awaiting() == "ai":
+            s.step_ai()
+        else:
+            human_step(s, rng)
+    b, st, me = s._book, s.env.game.state, Color(s.human)
+    vic = next(c for c in s._order if c != s.human)
+    deal = len(b.deals)
+    b.promises.append({"deal": deal, "promiser": s.human, "promisee": vic, "type": core.NO_ROB, "status": "active",
+                       "planned": False, "n": len(s.actions), "left": 3})
+    assert b.premium(s.human) == 0
+    st.current_prompt = ActionPrompt.MOVE_ROBBER
+    s.env.game.playable_actions = generate_playable_actions(st)
+    hit = sorted(to_index(a) for a in s.env.game.playable_actions if core.breaks(st, core.NO_ROB, me, Color(vic), a))
+    assert hit and len(hit) < len(s.env.legal_actions())
+    s.apply_human(hit[0])
+    assert [(x["promiser"], x["promisee"], x["forced"]) for x in b.breaks] == [(s.human, vic, False)]
+    assert b.premium(s.human) == b.broken[s.human] == 1 and b.masked_executed == 0
+    said = [x for x in s.voice.chat if x.get("intent") == "deal_broken"]
+    assert len(said) == 1 and said[0]["color"] == vic and said[0]["deal"] == deal
 
 
 def test_va6_gift_requests_get_an_answer(web_games):
@@ -761,7 +850,10 @@ def test_va6_deal_lines_pass_the_validator():
                                 "you_get": {"ore": 1}, "you_give": {"brick": 2}}))
     facts.append(("deal_gift", {"line": "gift", "subject": "me", "counter": False, "threat": None,
                                 "you_get": {"wheat": 1}}))
-    used, n = set(), 0
+    for typ, f in list(facts):  # the neutral fallbacks of the lines to you
+        if "you" in (f.get("offerer"), f.get("target"), f.get("victim"), f.get("breaker")) or typ == "deal_gift":
+            facts.append((typ, {**f, "again": True}))
+    used, n, texts = set(), 0, set()
     for typ, f in facts:
         it = s.voice.extractor._mk(typ, sp, "you", f, pub, priority=True)
         used |= {(typ, e.text) for e in talk.POOLS[typ] if talk.cond_ok(e.cond, f)}
@@ -772,15 +864,45 @@ def test_va6_deal_lines_pass_the_validator():
                         for o in talk.options(it, profile(tone, acc, prof), np.random.default_rng(k)):
                             v = validate(o.text, it, prof)
                             assert v.ok, (o.text, v.reasons, f)
+                            texts.add(o.text.lower())
                             n += 1
     assert n > 1000
+    # the offered cards handed back by name: "keep ur wood", never "keep ur a wood" or "keep ur 2 wood"
+    assert any("keep ur wood" in t for t in texts) and not any(re.search(r"keep ur (an?|\d+) ", t) for t in texts)
     assert used == {(typ, e.text) for typ, es in talk.POOLS.items() for e in es}  # every line is reachable
+
+
+def test_va6_lines_to_you_survive_repeats():
+    """Lines to you are musts: the same refused bluff threat typed 8 times gets 8 different answers (its 2 own lines,
+    then the neutral fallbacks), and so do 8 identical gift requests, follow-throughs against you, promises you broke
+    and promises a bot broke to you."""
+    from catan_rl.voice.shared import public_state
+    s = GameSession("t", 301510, 0, L2, voice_backend=TemplateBackend(), replier=None, deals="on")
+    s.voice._pub = public_state(s.env.game.state, Color(s.human))
+    sp = next(c for c in s._order if c != s.human)
+    other = next(c for c in s._order if c not in (s.human, sp)).title()
+    cases = [("deal_answer", {"line": "answer", "subject": "me", "offerer": "you", "type": core.NO_BLOCK, "answer": "no",
+                              "role": "threatened", "bluff_block": True, "offer_give": {"wheat": 1},
+                              "offer_get": {"ore": 1}}),
+             ("deal_gift", {"line": "gift", "subject": "me", "counter": False, "threat": None, "you_get": {"wheat": 1}}),
+             ("deal_follow", {"line": "follow", "subject": "me", "target": "you", "type": core.NO_BLOCK,
+                              "get": {"ore": 2}}),
+             ("deal_broken", {"line": "broken", "subject": "you", "breaker": "you", "victim": "me", "type": core.NO_ROB}),
+             ("deal_broken", {"line": "broken", "subject": other, "breaker": other, "victim": "you",
+                              "type": core.NO_BLOCK})]
+    for k, (typ, f) in enumerate(cases):
+        got = [talk.say(s, 100 * k + i, sp, typ, dict(f), "you", 0, must=True) for i in range(8)]
+        assert all(got) and len({x["text"] for x in got}) == 8, (typ, got)
+        assert sum(1 for e in talk.POOLS[typ] if talk.cond_ok(e.cond, f)) < 8  # the fallbacks were needed
 
 
 def test_va6_api_deals_and_promises(tmp_path):
     app = create_app(store_dir=tmp_path / "store", dist_dir=tmp_path)
     c = app.test_client()
     assert c.post("/api/games", json={"seed": 301510, "human_seat": 0, "opponents": L2, "deals": "maybe"}).status_code == 400
+    bad = c.post("/api/games", json={"seed": 5, "human_seat": 0, "opponents": L2})  # the message lists TEST_SEEDS
+    assert bad.status_code == 400 and bad.get_json()["error"] == (
+        "seed is test-only (300600-300699, 300800-301199, 301500-301599)")
     p = c.post("/api/games", json={"seed": 301510, "human_seat": 0, "opponents": L2, "deals": "on"}).get_json()
     assert p["deals"] == {"promises": [], "threats": [], "broken": {x["color"]: 0 for x in p["players"]}}
     s = app.config["store"].get(p["id"])
@@ -871,3 +993,49 @@ def test_va6_eval_valid_runs_both_arms_paired(tmp_path):
     a = [json.loads(x) for x in (tmp_path / "run" / "A" / "results.jsonl").read_text().splitlines()]
     b = [json.loads(x) for x in (tmp_path / "run" / "B" / "results.jsonl").read_text().splitlines()]
     assert len(a) == len(b) == 4 and all("deals" in r["trades"] for r in a) and not any("deals" in r["trades"] for r in b)
+
+
+def _notify_run(tmp_path: Path, name: str, job: str, quiet: bool) -> Dict[str, Any]:
+    """Run scripts/notify_run.sh on ``bash -c job`` with a recording ``curl`` stub first on PATH and a fake token (nothing
+    can reach Telegram); wait for the detached watcher and return the messages it would have sent and the job's log."""
+    import shutil
+    import time
+    stub = tmp_path / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "curl").write_text('#!/usr/bin/env bash\nfor a in "$@"; do case "$a" in text=*) '
+                               'printf "%s\\n==END==\\n" "${a#text=}" >> "$CURL_LOG";; esac; done\n')
+    (stub / "curl").chmod(0o755)
+    sent = tmp_path / f"{name}.sent"
+    env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}", "CURL_LOG": str(sent)}
+    env.pop("NOTIFY_QUIET", None)
+    env.pop("TG_BOT_TOKEN", None)
+    env.pop("TG_CHAT_ID", None)
+    env.update({"NOTIFY_QUIET": "1"} if quiet else {"TG_BOT_TOKEN": "stub", "TG_CHAT_ID": "stub"})
+    script = Path(__file__).resolve().parents[2] / "scripts" / "notify_run.sh"
+    assert shutil.which("curl", path=env["PATH"]) == str(stub / "curl")
+    subprocess.run(["bash", str(script), name, "--", "bash", "-c", job], cwd=tmp_path, env=env, check=True,
+                   capture_output=True, timeout=30)
+    want, t0 = (1 if quiet else 2), time.time()
+    done = tmp_path / f"{name}.done"  # the job writes it last; quiet runs send nothing to wait for
+    while time.time() - t0 < 30:
+        n = sent.read_text().count("==END==") if sent.exists() else 0
+        if (quiet and done.exists()) or (not quiet and n >= want):
+            break
+        time.sleep(0.1)
+    time.sleep(0.3)  # a late extra message would show up here
+    msgs = [m.strip() for m in sent.read_text().split("==END==") if m.strip()] if sent.exists() else []
+    return {"sent": msgs, "log": (tmp_path / "runs" / name / "stdout.log").read_text()}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="notify_run.sh uses macOS caffeinate")
+def test_va6_notify_run_reports_failures_and_stays_quiet(tmp_path):
+    """PM decision 5 (2026-12-13 16:55): a failing job sends the FAILED message with its exit code and log tail (before
+    the fix ``set -e`` ended the watcher first); a good job sends finished OK; NOTIFY_QUIET=1 sends nothing and needs no
+    token. Telegram is never called: ``curl`` is a stub that records what would be sent."""
+    bad = _notify_run(tmp_path, "bad", f"echo boom; touch {tmp_path}/bad.done; exit 3", quiet=False)
+    assert len(bad["sent"]) == 2 and bad["sent"][0].startswith("🚀 Catanthropic: bad started")
+    assert bad["sent"][1].startswith("🚨 Catanthropic: bad FAILED (exit=3)") and "boom" in bad["sent"][1]
+    ok = _notify_run(tmp_path, "ok", f"echo fine; touch {tmp_path}/ok.done", quiet=False)
+    assert len(ok["sent"]) == 2 and ok["sent"][1].startswith("✅ Catanthropic: ok finished OK") and "fine" in ok["sent"][1]
+    quiet = _notify_run(tmp_path, "quiet", f"echo hush; touch {tmp_path}/quiet.done; exit 4", quiet=True)
+    assert quiet["sent"] == [] and quiet["log"].strip() == "hush"

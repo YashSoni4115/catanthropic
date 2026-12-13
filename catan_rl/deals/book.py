@@ -10,8 +10,8 @@ alike) so the book sees each action with the state before and after it:
   * Every action: an active promise it breaks is recorded (forced when the seat had no other legal action, planned when
     the promiser drew the breaker flag); a pending threat it carries out is a follow-through. Both use
     ``core.breaks``, the shared predicate.
-  * END_TURN: the player's completed turns (the opening and once-per-2-rounds rules) and its windows count down;
-    a threat that runs out unfulfilled was a bluff.
+  * END_TURN: the player's completed turns (the extortion trigger's opening and spacing rules) and its windows count
+    down; a threat that runs out unfulfilled was a bluff.
 Nothing here reads a hidden card. ``events`` holds public deal events for the talk layer (no breaker flags, no bluff
 indices); ``private`` parts (flags, indices) stay server side. ``mode``: "on" (everything), or "talk" (bots never
 extort, follow through or keep promises; deals are trades plus talk).
@@ -26,7 +26,8 @@ from catanatron.models.player import Color
 from catan_rl.deals import core
 
 OPENING_TURNS = 2  # no bot extortion before its 3rd main-phase turn (two full rounds)
-EVERY_TURNS = 2  # at most one bot extortion per 2 of its own turns
+EVERY_TURNS = 4  # PM 2026-12-13 16:55: a bot's extortions at least 4 of its own turns apart
+MAX_EXTORTIONS = 2  # PM 2026-12-13 16:55: at most 2 extortion offers per bot per game
 MODES = ("on", "talk")
 
 
@@ -113,6 +114,9 @@ class DealBook:
 
     def can_extort(self, c: str) -> bool:
         if self.mode != "on" or self.kinds.get(c) != "L2" or self.turns[c] < OPENING_TURNS:
+            return False
+        made = sum(1 for d in self.deals if d["extortion"] and d["offerer"] == c and d["status"] != "registered")
+        if made >= MAX_EXTORTIONS:
             return False
         last = self.last_extort.get(c)
         return last is None or self.turns[c] - last >= EVERY_TURNS

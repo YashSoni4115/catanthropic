@@ -1,11 +1,12 @@
 """Spec VA6 decisions: bot extortion (L2 only), answers to deals (L2 and ``+resp`` bots), follow-through (L2 only).
 
 Units: L2's value head (about a win probability) for L2 seats; cards for the scripted ``+resp`` bots.
-* Extortion trigger (``extortion``): at most once per 2 of the bot's own turns and never before its 3rd main-phase turn
-  (``DealBook.can_extort``). For each other player X it has made no active promise to and each promise type with
-  credibility c > 0 and a public estimate L(X) >= ``TAU``, it scores the lopsided trades (it gives 1 card, asks 2) by
-  its own dV_self with X; it offers the best one when dV_self >= dV_self(the fair offer it would make first) +
-  ``DELTA``. Ties: the larger c x L, then seat order, then no_rob first.
+* Extortion trigger (``extortion``): never before its 3rd main-phase turn, at most 2 a game, at least 4 of its own turns
+  apart (``DealBook.can_extort``; the last two rules are the PM's of 2026-12-13 16:55). For each other player X it has
+  made no active promise to and each promise type with a credible threat (c >= ``MIN_C``, PM 16:55) and a public
+  estimate L(X) >= ``TAU``, it scores the lopsided trades (it gives 1 card, asks 2) by its own dV_self with X; it offers
+  the best one when dV_self >= dV_self(the fair offer it would make first) + ``DELTA``. Ties: the larger c x L, then seat
+  order, then no_rob first.
 * Answers (``respond``): a threatened promisee accepts if dV_self + c x L(self) > margin (L2), or if the trade passes
   its marginal-value rule or the cards it net-loses are <= c x the cards the threat would cost it over the window
   (``+resp``, needs c > 0). A promiser paid for protection accepts if dV_self - promise_cost > margin (L2) or if the
@@ -36,6 +37,7 @@ FOLLOW_SLACK = 0.02  # spec: follow through when V(threat afterstate) >= V(best 
 # target at least that much too: a threat smaller than what carrying it out may cost the threatener is not worth making.
 DELTA = FOLLOW_SLACK
 TAU = FOLLOW_SLACK
+MIN_C = 0.5  # PM 2026-12-13 16:55: only credible threats (robbing: in practice at least one unplayed dev card)
 PREMIUM_V = 0.01  # per promise the human broke, in value units (L2 bots)
 PREMIUM_CARDS = 0.5  # per promise the human broke, in card units (+resp bots)
 
@@ -99,7 +101,7 @@ def extortion(book, env, me: Color, trader, dval: DealValuer) -> Optional[Dict[s
             continue
         for typ in core.TYPES:
             cr = core.credibility(st, typ, me, x)
-            if cr <= 0:
+            if cr < MIN_C:
                 continue
             loss = dval.loss(game, typ, me, x, viewer=me, public=True)
             if loss >= TAU:

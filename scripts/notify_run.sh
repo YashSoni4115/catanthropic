@@ -67,8 +67,9 @@ $(printf '%s' "${CMD[*]}")
 @ ${TS}"
 
 (
-  caffeinate -dims nohup "${CMD[@]}" >"$LOG" 2>&1
-  CODE=$?
+  # The subshell inherits `set -e`: without `|| CODE=$?` a failing job would end it before the FAILED message.
+  CODE=0
+  caffeinate -dims nohup "${CMD[@]}" >"$LOG" 2>&1 || CODE=$?
   TAIL="$(tail -n 15 "$LOG" 2>/dev/null || true)"
   if [[ $CODE -eq 0 ]]; then
     notify "✅ Catanthropic: ${NAME} finished OK

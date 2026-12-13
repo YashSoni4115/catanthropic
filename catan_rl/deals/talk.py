@@ -4,10 +4,11 @@ Lines: a bot's extortion pitch (to you or to another bot), a bot's answer to a d
 threat, a reaction to a broken promise (the wronged bot, or a bystander when the wronged one is you), and the answer to
 a request for a gift (with a counter-offer when the bot would take one). Every line is realized like a template line
 (the bot's tone, accent marker and mild-word draw from the voice RNG), checked by the content validator and the
-no-repeat memory, and stored in the chat. Lines that involve you are said in quiet mode and past the soft cap; deal
-lines between bots are said only in full mode, under the cap, and never by a bot at 8+ visible VP. Lines state public
-facts only: the deal's terms, the promise, a "you're nowhere near my spots" refusal only when the threatener really
-can't block (c_block = 0). Breaker flags and bluff indices never reach a line.
+no-repeat memory, and stored in the chat. Lines that involve you are said in quiet mode and past the soft cap; an
+answer, follow-through, broken-promise line or gift answer to you whose own lines were all said this game falls back
+to neutral lines of its kind. Deal lines between bots are said only in full mode, under the cap, and never by a bot at
+8+ visible VP. Lines state public facts only: the deal's terms, the promise, a "you're nowhere near my spots" refusal
+only when the threatener really can't block (c_block = 0). Breaker flags and bluff indices never reach a line.
 """
 from __future__ import annotations
 
@@ -53,14 +54,14 @@ POOLS: Dict[str, List[E]] = {
         E("not happening", "no_threat_you"),
         E("{offer_get} for {offer_give}? nah, do ur worst", "no_threat_you"),
         E("not giving u {offer_get} for that", "no_threat_you"),
-        E("keep ur {offer_give}, im not scared", "no_threat_you"),
+        E("keep ur {offer_give_res}, im not scared", "no_threat_you"),
         E("{offerer} nah, do ur worst", "no_threat_bot"),
         E("{offerer} not giving u {offer_get} for that", "no_threat_bot"),
-        E("not happening {offerer}, keep ur {offer_give}", "no_threat_bot"),
+        E("not happening {offerer}, keep ur {offer_give_res}", "no_threat_bot"),
         E("ur nowhere near my spots lol", "no_bluff_you"),
-        E("u cant even reach my spots, keep ur {offer_give}", "no_bluff_you"),
+        E("u cant even reach my spots, keep ur {offer_give_res}", "no_bluff_you"),
         E("{offerer} ur nowhere near my spots", "no_bluff_bot"),
-        E("{offerer} u cant reach my spots, keep ur {offer_give}", "no_bluff_bot"),
+        E("{offerer} u cant reach my spots, keep ur {offer_give_res}", "no_bluff_bot"),
         E("deal, i wont rob u", "yes_bribe_rob"),
         E("bet, {offer_give} for {offer_get} and i keep the robber off u", "yes_bribe_rob"),
         E("deal, {offer_give} works. ill stay off u", "yes_bribe_rob"),
@@ -70,8 +71,30 @@ POOLS: Dict[str, List[E]] = {
         E("nah, pass", "no_bribe"),
         E("{offer_give} for {offer_get}? pass", "no_bribe"),
         E("nah, not for {offer_give}", "no_bribe"),
-        E("keep ur {offer_give}, no deal", "no_bribe"),
+        E("keep ur {offer_give_res}, no deal", "no_bribe"),
         E("not for {offer_give} and {offer_get}, no", "no_bribe"),
+        E("fine, deal", "again_yes"),
+        E("ok, deal", "again_yes"),
+        E("alright, deal", "again_yes"),
+        E("sure, deal", "again_yes"),
+        E("yeah ok, deal", "again_yes"),
+        E("ok fine, deal", "again_yes"),
+        E("ok, done", "again_yes"),
+        E("alright, done", "again_yes"),
+        E("fine, done", "again_yes"),
+        E("deal then", "again_yes"),
+        E("nope", "again_no"),
+        E("no thanks", "again_no"),
+        E("hard pass", "again_no"),
+        E("lol no", "again_no"),
+        E("not interested", "again_no"),
+        E("nah im good", "again_no"),
+        E("no deal", "again_no"),
+        E("thats a no", "again_no"),
+        E("not doing that", "again_no"),
+        E("no chance", "again_no"),
+        E("gonna pass", "again_no"),
+        E("pass on that", "again_no"),
     ],
     "deal_follow": [
         E("told u", "rob_you"),
@@ -87,6 +110,12 @@ POOLS: Dict[str, List[E]] = {
         E("shoulda given me {get}, that spot was urs", "block_you"),
         E("{target} shoulda taken the deal", "block_bot"),
         E("{target} shoulda given me {get}", "block_bot"),
+        E("u were warned", "again"),
+        E("i did warn u", "again"),
+        E("see, told u so", "again"),
+        E("thats on u", "again"),
+        E("u had ur chance", "again"),
+        E("ur call, remember", "again"),
     ],
     "deal_broken": [
         E("u said u wouldnt rob me", "rob_me_you"),
@@ -102,6 +131,18 @@ POOLS: Dict[str, List[E]] = {
         E("lol {breaker} said they wouldnt rob u", "rob_you_bot"),
         E("{breaker} promised not to block u lol", "block_you_bot"),
         E("cant trust {breaker} lol", "you_bot"),
+        E("wow ok", "again_me_you"),
+        E("noted", "again_me_you"),
+        E("unreal", "again_me_you"),
+        E("a deal is a deal", "again_me_you"),
+        E("i wont forget that", "again_me_you"),
+        E("thats cold", "again_me_you"),
+        E("{breaker} broke the deal", "again_you_bot"),
+        E("{breaker} went back on it", "again_you_bot"),
+        E("classic {breaker}", "again_you_bot"),
+        E("{breaker} cant be trusted", "again_you_bot"),
+        E("thats on {breaker}", "again_you_bot"),
+        E("{breaker} didnt keep their word", "again_you_bot"),
     ],
     "deal_gift": [
         E("cant just give cards away, gotta be a trade", "plain"),
@@ -112,6 +153,12 @@ POOLS: Dict[str, List[E]] = {
         E("no gifts, but ill do {you_get} for {you_give}", "counter"),
         E("cant gift it, but ill give u {you_get} for {you_give} if u stay off me", "counter_rob"),
         E("cant gift it, but ill give u {you_get} for {you_give} if u dont block me", "counter_block"),
+        E("no gifts, sorry", "again"),
+        E("gotta trade for it", "again"),
+        E("it has to be a trade", "again"),
+        E("trades only", "again"),
+        E("cant do gifts", "again"),
+        E("only trades work here", "again"),
     ],
 }
 TYPES = tuple(POOLS)
@@ -135,6 +182,14 @@ def cond_ok(cond: Optional[str], f: Dict[str, Any]) -> bool:
         return True
     typ = "rob" if f.get("type") == core.NO_ROB else "block"
     side = lambda k: "you" if f.get(k) == "you" else "bot" if f.get(k) not in (None, "me") else "me"
+    if f.get("again"):  # ``say``'s fallback for a line to you whose own lines were all said this game
+        if f.get("line") == "answer":
+            return cond == f"again_{f.get('answer')}"
+        if f.get("line") == "follow":
+            return cond == "again" and f.get("target") == "you"
+        if f.get("line") == "broken":
+            return cond == f"again_{side('victim')}_{side('breaker')}"
+        return cond == "again" and f.get("line") == "gift"
     if f.get("line") == "pitch" or f.get("line") == "follow":
         return cond == f"{typ}_{side('target')}"
     if f.get("line") == "answer":
@@ -160,6 +215,7 @@ def slots(f: Dict[str, Any]) -> Dict[str, Optional[str]]:
     for k in ("get", "give", "you_get", "you_give", "offer_get", "offer_give"):
         s[k] = cards(f[k]) if f.get(k) else None
     s["you_get_res"] = " and ".join(sorted(f["you_get"], key=RES.index)) if f.get("you_get") else None
+    s["offer_give_res"] = " and ".join(sorted(f["offer_give"], key=RES.index)) if f.get("offer_give") else None
     return s
 
 
@@ -179,19 +235,21 @@ def options(intent, profile, rng) -> List[TM.Option]:
 def say(session, n: int, speaker: str, typ: str, facts: Dict[str, Any], addressee: str, slot: int,
         must: bool, **meta) -> Optional[Dict[str, Any]]:
     """One deal line by bot ``speaker`` (None when the voice is off, the line is optional and not allowed now, or every
-    option is invalid or already said this game)."""
+    option is invalid or already said this game). A line to you (``must``) whose own lines were all said this game
+    falls back to the neutral lines of its kind (answers, follow-throughs, broken promises, gift answers)."""
     d = session.voice
     if not session._talks() or speaker not in d.bots:
         return None
     pub = d._pub
     if not must and (d.quiet or rate.capped(d.chat) or int(pub["players"][speaker]["victory_points"]) >= NEAR_WIN):
         return None
-    intent = d.extractor._mk(typ, speaker, addressee, facts, pub, priority=True)
     prof = d.profiles[speaker]
-    rng = voice_rng(LINE_STREAM, d.seed, n, d.seats[speaker], 700 + slot)
-    for opt in options(intent, prof, rng):
-        if validate(opt.text, intent, prof.profanity).ok and d.memory.ok(speaker, None, opt.text):
-            return d._add(n, speaker, "bot", opt.text, intent=typ, src="template", tid=opt.tid, **meta)
+    for f in ((facts, {**facts, "again": True}) if must else (facts,)):
+        intent = d.extractor._mk(typ, speaker, addressee, f, pub, priority=True)
+        rng = voice_rng(LINE_STREAM, d.seed, n, d.seats[speaker], 700 + slot)
+        for opt in options(intent, prof, rng):
+            if validate(opt.text, intent, prof.profanity).ok and d.memory.ok(speaker, None, opt.text):
+                return d._add(n, speaker, "bot", opt.text, intent=typ, src="template", tid=opt.tid, **meta)
     return None
 
 
