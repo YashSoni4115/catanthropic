@@ -19,9 +19,10 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 ACTS = ("recruit", "accuse", "defend", "taunt", "question", "agree", "apology", "smalltalk", "other")
 COLOURS = ("red", "blue", "white", "orange")
+NOT_PLAYING = ("green", "yellow", "purple", "pink", "black", "brown", "grey", "gray")  # VA5d: never a player here
 NORMAL = {"you": "u", "ya": "u", "your": "ur", "youre": "ur", "yours": "urs", "r": "are", "whos": "whos",
           "whose": "whos", "cuz": "because", "bc": "because", "pls": "please", "plz": "please", "rn": "now",
-          "hes": "hes", "theyre": "theyre", "aint": "isnt", "gonna": "gonna", "tryna": "trying"}
+          "hes": "hes", "theyre": "theyre", "aint": "isnt", "gonna": "gonna", "tryna": "trying", "y": "why"}
 OPENERS = {"yo", "hey", "oi", "ayo", "hi", "ok", "okay", "bro", "dude"}
 ADDR_CUES = {
     "u", "ur", "urs", "urself", "im", "i", "ive", "ill", "id", "get", "rob", "block", "target", "stop", "go", "help",
@@ -31,14 +32,16 @@ ADDR_CUES = {
     "u're", "hit", "gang", "lets", "no", "yes", "yeah", "nah", "mb"}
 PRONOUN_PHRASES = ("this guy", "that guy", "this dude", "that dude")
 VOCATIVE = {"bro", "guys", "yall", "everyone", "all", "dude", "man", "lol"}
+LEAD = {"bro", "bruh", "yo", "ok", "okay", "so", "hey", "dude", "lol", "guys", "yall", "man"}  # VA5d: before a question
 PRONOUNS = {"him", "he", "hes", "his", "himself"}
 SECOND = {"u", "ur", "urs", "urself"}
 LEADER = re.compile(r"\b(whoever ?s? (is )?(winning|in first|in the lead|ahead|leading)|the leader|first place)\b")
 
 RECRUIT_VERB = re.compile(  # longer phrases first: "stop helping orange" is not "stop" + "helping"
-    r"\b((dont|do not|nobody|no one|noone|stop|quit) (trade|trading) with|stop helping|dont help|dont let|"
-    r"put the robber on|gang up on|team up on|go after|cut off|lets get|lets rob|lets hit|"
+    r"\b((dont|do not|nobody|no one|noone|stop|quit|never) (trade|trading) with|stop helping|quit helping|dont help|"
+    r"dont let|put the robber on|gang up on|team up on|go after|cut off|lets get|lets rob|lets hit|"
     r"get|rob|block|target|stop|hit|attack|focus)\b")
+NEGATED = {"dont", "not", "nobody", "noone", "never", "wouldnt", "shouldnt", "cant"}  # VA5d: "dont rob red" asks nobody
 FILLER = {"all", "up", "on", "now", "just", "please", "really", "too"}
 
 DEFEND = re.compile(
@@ -52,18 +55,20 @@ ACCUSE = re.compile(
     r"running away|hiding points|watch out for|look at|is the (real )?(threat|problem)|worried about|"
     r"talk(ing)? about|close to winning|cooking|too far ahead|is the leader|ur winning|is on \d+|at \d+|"
     r"(has|got|have) (like )?\d+ (dev )?cards|has (longest road|largest army|like \d+)|see \w+ right|"
-    r"not the threat)\b")
+    r"not the threat|are (both |all |also )?winning|is (actually|literally|lowkey|kinda|really|clearly|def|definitely) "
+    r"winning|(has|got) ([6-9]|1[0-9]) (vp|points?))\b")
 TAUNT = re.compile(
     r"\b(ur done|(ur|u are|hes|is) so bad|cant even|got robbed|imagine being|cooked|skill issue|cry about it|really built|"
     r"road to nowhere|ez|ezz+|trash|never getting|washed|tutorial|win this easy|cant stop me|stay mad|not scared|"
     r"too easy|not ready|tragic|get good|thought that was|fell off|my game now|cope|noob|loser|u suck|clown|"
-    r"bozo|stay losing|ratio)\b")
+    r"bozo|stay losing|ratio|stfu|shut up|(u|ur|yall|red|blue|orange|white|they|all) (all |both |really |so )?sucks?|"
+    r"(ur|u|yall|red|blue|orange|white|they) (are |r |is )?going down)\b")
 QUESTION_START = {"who", "whos", "what", "whats", "why", "whyd", "how", "is", "are", "do", "does", "did", "should",
                   "can", "where", "which", "wait", "anyone", "any1", "anybody"}
 GAME_WORDS = re.compile(
     r"\b(win|winning|won|lead|leader|leading|first|points?|vp|score|cards?|road|army|rob|robbed|robbing|robber|"
     r"trade|trading|turn|dev|build|built|block|blocked|plan|doing|ahead|wheat|ore|brick|wood|sheep|wool|city|"
-    r"settlement|knight)\b")
+    r"settlement|knights?|deck|monopoly)\b")
 AGREE = re.compile(
     r"^(fair|true|ur right|u right|facts|fair enough|lol fair enough|bet|say less|ok im down|im down|aight im in|"
     r"im in|thats fair( i guess)?|yeah ok|ok|okay|real|fr|agreed|yep|yeah|valid|ok ok i am winning|i am winning|"
@@ -131,20 +136,33 @@ def _pronoun_target(body: List[str], bots: Sequence[str], focus: Optional[str]) 
     return focus if focus in bots else None
 
 
-def _recruit_targets(body: List[str], bots: Sequence[str], focus: Optional[str]) -> List[str]:
-    """Targets an action verb points at ("rob orange", "get this guy", "go after the leader"); never "me"."""
-    s = " ".join(body)
-    out: List[str] = []
+def _calls(s: str):
+    """The recruit verbs in ``s`` that are not negated ("dont rob red", "nobody rob red" ask nobody to act; VA5d), each
+    with the words after it. "why not rob red" is a suggestion, not a negation."""
     for m in RECRUIT_VERB.finditer(s):
+        before = s[:m.start()].split()
+        if before and (before[-1] in NEGATED or before[-2:] in (["do", "not"], ["no", "one"])) and before[-2:] != ["why", "not"]:
+            continue
         rest = s[m.end():].split()
         k = 0
         while k < len(rest) and k < 3 and rest[k] in FILLER:
             k += 1
-        win = " ".join(rest[k:k + 4])
-        nxt = rest[k] if k < len(rest) else ""
+        yield rest[k:]
+
+
+def _recruit_targets(body: List[str], bots: Sequence[str], focus: Optional[str]) -> List[str]:
+    """Targets an action verb points at ("rob orange", "get this guy", "go after the leader"); never "me". VA5d: a
+    negated verb points at nobody, and "them" after a leader phrase ("whoever is winning, rob them") is the leader."""
+    s = " ".join(body)
+    out: List[str] = []
+    for rest in _calls(s):
+        win = " ".join(rest[:4])
+        nxt = rest[0] if rest else ""
         if nxt in bots:
             out.append(nxt)
         elif LEADER.match(win) or win.startswith(("whoever", "the leader", "leader")):
+            out.append("leader")
+        elif nxt in ("them", "him") and LEADER.search(s):
             out.append("leader")
         elif nxt in PRONOUNS or win.startswith(PRONOUN_PHRASES):
             t = _pronoun_target(body, bots, focus)
@@ -153,7 +171,45 @@ def _recruit_targets(body: List[str], bots: Sequence[str], focus: Optional[str])
     return list(dict.fromkeys(out))
 
 
+def _unknown_call(body: List[str]) -> bool:
+    """VA5d: the message calls for action against a colour that is not in the game ("get green"): no such player."""
+    return any(rest[:1] and rest[0] in NOT_PLAYING for rest in _calls(" ".join(body)))
+
+
+CORRECTION = (("no", "wait"), ("wait", "no"), ("i", "mean"), ("i", "meant"), ("actually",), ("jk",), ("nvm",),
+              ("nevermind",), ("never", "mind"), ("just", "kidding"), ("scratch", "that"), ("or", "rather"))
+RETRACT = {("jk",), ("nvm",), ("nevermind",), ("never", "mind"), ("just", "kidding"), ("scratch", "that")}
+RETRACT_FILLER = {"lol", "lmao", "lmfao", "haha", "hahaha", "xd", "ok", "okay"}  # what may follow a retraction
+TARGETED = ("recruit", "accuse", "defend", "taunt", "question")
+
+
 def read_rules(text: str, bots: Sequence[str], focus: Optional[str] = None) -> Dict[str, Any]:
+    """The rules' reading. VA5d: a self-correction ("get red no wait blue", "rob blue, actually rob red") keeps its
+    corrected part: when the words after the last correction name a player, they decide the targets (and the act,
+    when they have one of their own). A retraction with nothing after it ("rob red jk", "red is winning, nvm") takes
+    the message back: small talk, with no targets (not "other", which would send it to the model)."""
+    whole = _read_rules(text, bots, focus)
+    toks = [w.lstrip("@") for w in tokens(text) if w not in (",", ":", "!", ".", "?")]
+    hits = [(i + len(c), c) for i in range(len(toks)) for c in CORRECTION if tuple(toks[i:i + len(c)]) == c]
+    if not hits or whole["act"] not in TARGETED:
+        return whole
+    cut, marker = max(hits)
+    tail = toks[cut:]
+    if marker in RETRACT and all(w in RETRACT_FILLER for w in tail):
+        return {**whole, "act": "smalltalk", "targets": []}
+    if {"too", "also"} & set(tail) or ("as", "well") in zip(tail, tail[1:]):
+        return whole  # "blue is winning, actually red is too" adds a player; it corrects nothing
+    named = list(dict.fromkeys(w for w in tail if w in [b.lower() for b in bots]))
+    lead = bool(LEADER.search(" ".join(tail)))
+    if not named and not lead:
+        return whole
+    part = _read_rules(" ".join(tail), bots, focus)
+    if part["act"] in TARGETED and part["targets"]:
+        return {**whole, "act": part["act"], "targets": part["targets"]}
+    return {**whole, "targets": named + (["leader"] if lead else [])}
+
+
+def _read_rules(text: str, bots: Sequence[str], focus: Optional[str] = None) -> Dict[str, Any]:
     toks = tokens(text)
     bots = [b.lower() for b in bots]
     focus = focus.lower() if focus else None
@@ -165,7 +221,7 @@ def read_rules(text: str, bots: Sequence[str], focus: Optional[str] = None) -> D
     mentions = [w.lstrip("@") for w in toks if w.lstrip("@") in bots]
     mentions = list(dict.fromkeys(mentions))
     asked = "?" in toks
-    first = words[0] if words else ""
+    first = next((w for w in words if w not in LEAD), "")  # VA5d: "bro whos even winning" is a question
 
     def out(act: str, targets: Sequence[str] = (), claim: Optional[str] = None) -> Dict[str, Any]:
         return {"act": act, "targets": list(dict.fromkeys(targets)), "addressee": addr, "mentions": mentions,
@@ -193,14 +249,19 @@ def read_rules(text: str, bots: Sequence[str], focus: Optional[str] = None) -> D
         return out("other")
     if APOLOGY.search(s):
         return out("apology")
-    core = " ".join(w for w in words if w not in bots and w not in VOCATIVE)  # "gg red", "nice one blue"
+    core = " ".join(w for w in words if w not in bots and w not in VOCATIVE and not w.startswith("@"))  # "gg red", "@green hi"
     if SMALL.match(core) or SMALL.match(s):
         return out("smalltalk")
     if AGREE.match(core) or AGREE.match(s):
         return out("agree")
+    if re.match(r"(gg|ggs|good game|well played)\b", core) and not (TAUNT.search(s) or ACCUSE.search(s)
+                                                                     or RECRUIT_VERB.search(s) or ref["named"] or "but" in words):
+        return out("smalltalk")  # VA5d: "gg go next", "good game everyone, well played" (not "gg but red cheated")
     rec = _recruit_targets(words, bots, focus)
     if rec and not re.match(r"^(should|who should|can) i\b", s):
         return out("recruit", rec)
+    if _unknown_call(words) and not ref["named"]:
+        return out("recruit")  # VA5d: "get green": no such player (the reply asks who)
     if re.search(r"\bnot the threat\b", s) and ref["named"]:
         return out("accuse", ref["named"])
     if re.search(r"\b(worried about|watch out for|look at|talk about) \w+", s) and ref["named"]:
@@ -229,6 +290,8 @@ def read_rules(text: str, bots: Sequence[str], focus: Optional[str] = None) -> D
         if addr and not t:
             t = [addr]
         return out("accuse", t)
+    if ACCUSE.search(s) and any(w in NOT_PLAYING for w in words):
+        return out("accuse")  # VA5d: "green is winning": no such player (the reply asks who)
     if re.search(r"\bwho (wants|wanna)\b", s):
         return out("question")
     return out("other")

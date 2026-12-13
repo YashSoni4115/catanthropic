@@ -29,7 +29,7 @@ import time
 from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from catan_rl.voice import rate, reply_plan, understand
+from catan_rl.voice import chat_text, rate, reply_plan, understand
 from catan_rl.voice.backends import line_seed
 from catan_rl.voice.intents import EXCHANGE_TRIGGERS, NEAR_WIN, Intent, IntentExtractor, colour_of, name_for
 from catan_rl.voice.profile import (NUDGE_STREAM, RATE_STREAM, REPLY_STREAM, VoiceProfile, bluff_index, game_profiles,
@@ -538,13 +538,15 @@ class VoiceDirector:
         defence, an addressed bot first) and what each says (its stance from its own signals, ``sig``: colour -> its
         Signals; true public facts), then phrase each line with a template, rephrased by the local model when it
         is ready and keeps the plan. Your claims about yourself are stored (VA6). ``reply`` False (VA5: a typed
-        offer): no reply; the bots answer the offer once you send it."""
+        offer): no reply; the bots answer the offer once you send it. VA5d: everything that reads the message sees
+        ``chat_text.fold(text)`` (look-alike letters as the letters they show); the chat stores ``text``."""
         t0 = time.monotonic()
         self._pub = pub
         k = sum(1 for x in self.chat if x["kind"] == "human")
         if not reply:
             self.last_candidates = []
             return [self._add(n, self.listener, "human", text)]
+        shown, text = text, chat_text.fold(text)
         deadline = t0 + REPLY_BUDGET_S
         bots = [c.lower() for c in self.bots]
         focus = self._focus(n, text)
@@ -556,7 +558,7 @@ class VoiceDirector:
             me = reply_plan.public_facts(pub, self.listener)
             meta["claim"] = {"kind": rd["claim"], "turn": int(pub.get("turn", 0)), "vp": me["vp"], "cards": me["cards"],
                              "leader": reply_plan.leader(pub, self.listener)}
-        out = [self._add(n, self.listener, "human", text, **meta)]
+        out = [self._add(n, self.listener, "human", shown, **meta)]
         hid = out[0]["id"]
         qk = understand.question_kind(text) if rd["act"] == "question" else ""
         if qk == "cards" and DEV_WORDS.search(text.lower()):

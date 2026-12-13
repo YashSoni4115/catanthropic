@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -45,7 +46,7 @@ from catan_rl.voice.backends import get_backend
 from catan_rl.voice.director import VoiceDirector
 from catan_rl.voice.reply import get_replier
 from catan_rl.voice.shared import StaticBoard, public_action, public_state, shared_events
-from catan_rl.voice import trade_parse
+from catan_rl.voice import chat_text, trade_parse
 from catan_rl.voice.signals import SignalSource
 from catan_rl.web.board import RES_NAME, describe_action, static_board
 
@@ -60,10 +61,14 @@ OPPONENTS = {  # UI name -> agent factory key in catan_rl.eval.agents
     "weighted_random": "weighted_random",
 }
 TEST_SEEDS = (range(300600, 300700), range(300800, 300900), range(300900, 301000),
-              range(301000, 301100), range(301100, 301200))  # test-only (baselines.md: U0, VA0, VA2, VA4, VA5)
+              range(301000, 301100), range(301100, 301200),
+              range(301300, 301400))  # test-only (baselines.md: U0, VA0, VA2, VA4, VA5, VA5d)
 PRE_SIGNALS = (ActionType.ROLL, ActionType.MOVE_ROBBER, ActionType.CONFIRM_TRADE)  # VA4 lines that read the old state
 CHAT_MAX_CHARS = 200
 CHAT_MIN_INTERVAL_S = 1.0
+NO_REPLY = "No reply: the bots have run out of new things to say this game"  # VA5d: a clear non-reply, never silence
+NO_REPLY_OFF = "No reply: bot voices are off"
+GAME_ID = re.compile(r"[0-9A-Za-z]{1,64}")  # ids are 16 hex characters; anything longer is not a file we wrote
 EV_RES = {"LUMBER": "wood", "BRICK": "brick", "WOOL": "sheep", "GRAIN": "wheat", "ORE": "ore"}
 LOG_MAX = 300
 
@@ -140,6 +145,7 @@ class GameSession:
         self.typed_offers = set(int(k) for k in (typed_offers or []))  # action indices of offers sent from a typed draft
         self._draft: Optional[Dict[str, Any]] = None  # the last typed offer, until sent or replaced (never executed)
         self.offer_draft: Optional[Dict[str, Any]] = None  # the draft made by the latest chat line (for the endpoint)
+        self.chat_note: Optional[str] = None  # VA5d: why the latest chat line got no bot line (for the endpoint)
         self._why: Dict[str, Dict[str, Any]] = {}  # VA5: the answering bot's own reasons for this action (talk only)
         self._window: Dict[Tuple[int, str], Dict[str, Any]] = {}  # (turn, AI color) -> offers made, tried, closed
         self.env = CatanEnv(auto_forced=False, record_events=False)
@@ -295,7 +301,7 @@ class GameSession:
     def chat_human(self, text, now: Optional[float] = None) -> List[Dict[str, Any]]:
         if not isinstance(text, str):
             raise TypeError("text must be a string")
-        text = " ".join(text.split())
+        text = chat_text.clean(text)  # VA5d: what is stored and shown; the limit counts it
         if not text:
             raise ValueError("empty message")
         if len(text) > CHAT_MAX_CHARS:
@@ -305,9 +311,13 @@ class GameSession:
             raise ChatRateLimited("at most one message per second")
         self._last_chat_t = now
         self.offer_draft = None
+        self.chat_note = None
         offer = self.parse_offer(text) if self.parse_offers else None
         if offer is None:  # VA5b: the bots that answer take their stances from their own signals
-            return self.voice.human(self.version, text, self._vpub, sig=self._chat_signals())
+            out = self.voice.human(self.version, text, self._vpub, sig=self._chat_signals())
+            if len(out) == 1:  # VA5d: nobody could answer: say so, never a silent failure
+                self.chat_note = NO_REPLY_OFF if getattr(self.voice.backend, "name", None) == "off" else NO_REPLY
+            return out
         # VA5: an offer is only a draft: it pre-fills the trade window, and the bots answer once you send it
         self._draft = {"give": _vec(offer["give"]), "get": _vec(offer["get"]), "to": offer["to"],
                        "turn": int(self.env.game.state.num_turns)}  # a draft belongs to the turn it was typed in
@@ -325,8 +335,11 @@ class GameSession:
     def parse_offer(self, text: str) -> Optional[Dict[str, Any]]:
         """Spec VA5: the offer a chat line makes, from your side ({give, get, to (a bot colour or None), desc, text}),
         or None. Rules first, then the local reply model (when it is loaded) for trade talk the rules miss. A target
-        that is not one of the bots (yourself) means it is not an offer. Never changes the game."""
-        offer = trade_parse.parse(text, llm=self._offer_llm())
+        that is not one of the bots (yourself) means it is not an offer. Never changes the game. VA5d: the parser reads
+        the folded text (look-alike letters as the letters they show), and once the game is over nothing is an offer."""
+        if self.env.done:
+            return None
+        offer = trade_parse.parse(chat_text.fold(text), llm=self._offer_llm())
         if offer is None:
             return None
         to = offer["to"].upper() if offer["to"] else None
@@ -670,7 +683,7 @@ class Store:
         tmp.replace(self._path(s.gid))
 
     def get(self, gid: str) -> Optional[GameSession]:
-        if not gid.isalnum():
+        if not GAME_ID.fullmatch(gid):  # VA5d: a 300-character id used to raise "file name too long" (a 500)
             return None
         with self.lock:
             s = self.games.get(gid)
