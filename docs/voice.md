@@ -324,6 +324,81 @@ Gates (binary, before the VA5b commit):
 - Latency: p95 <= 1.0 s per reply, with the model phrasing on (template-only as the fallback).
 - Full Python suite and all Playwright tests green; `reviewer` APPROVE; then Yash play-tests by chatting during a game.
 
+## Spec VA6: deals and extortion (thread C, branch voice/deals)
+Goal: extortion and promise deals work both ways, the way real players do it: "gimme a wheat for my sheep and i wont block u", "2 wheat for a sheep or the robber's on you", "ill give u 2 wheat for a sheep if u keep the robber off me". He can extort bots and buy protection from them; bots extort him and each other when it makes sense; promises are kept or, by bluffers, broken; broken promises are remembered and called out.
+Why now: Yash, 2026-12-13: "make sure extortion is possible, like I wont block you if u give me a wheat and make sure the bots do that too, if it makes sense ofc."
+Rules constraint (engine fork untouched): the engine follows Catan's rules and rejects gifts (`is_valid_trade`: both sides need at least one card, and no resource on both sides). So a deal is a legal trade, usually lopsided, plus a promise. A deal offer is a normal OFFER_TRADE on the offerer's own turn after rolling, with the promise attached in the deal layer. A request for a plain gift ("just give me a wheat") gets a chat answer that gifts aren't allowed, with a lopsided counter if it makes sense.
+Scope: a deals module used by BOTH the web session and the eval harness (session-only wiring would not reach the benchmark), understanding of deal messages, deal planning and templates, `catan_rl/web/session.py` hooks, the trade builder UI and the incoming-offer popup (show the promise), tests, docs, a win-rate eval. Out of scope: engine changes, retraining L2, audio, the general trust model (VA7 builds on this).
+
+Roles and deal shape:
+- The promiser is the side that receives the favourable trade and could hurt the other (extortion "or i rob u", or a bribe "if u keep the robber off me"). Either side may propose. Promise types: no_rob and no_block.
+- Seat roles: L2 bots propose (extortion only), respond, keep promises (overlay) and follow through. Scripted `value_function+resp` bots only respond. Yash proposes and responds; his promises can't be enforced, only checked.
+
+Promise semantics (one shared, public predicate per type, used by masking, follow-through and break detection):
+- A promise binds only when the deal's trade executes. It lasts for the rest of that turn plus the promiser's next 2 full turns.
+- no_rob is broken iff the promiser moves the robber to a tile adjacent to any of the promisee's buildings, or steals from the promisee.
+- no_block is broken iff a build by the promiser shrinks R1(promisee): the set of nodes where the promisee could legally build a settlement with at most one more road (cards ignored).
+- Several active promises all apply. An active promise to a target beats a follow-through against that target. If masking would leave no legal action, the bot takes its normal choice and every promise that choice breaks is recorded as a forced break.
+
+Leverage and credibility (public information only):
+- c_rob = 1 - (5/6)^2 x P(no knight | the threatener's unplayed dev card count, the knights already played publicly, the deck composition). c_block = 1 if the threatener's roads or buildings are within one road of a node in R1(target), else 0. A threat with c = 0 is a pure bluff.
+- The threatener may use its own hand for its own decisions; a target uses only public facts plus its own hand.
+
+Valuation (L2 units: its value head's win probability, from its own view):
+- Move value: the value head on the afterstate; robber moves are averaged over steal outcomes using public hand sizes.
+- Threat loss L(target) = V_target(now) - V_target(threat applied): the robber on its best-producing tile with one steal, or losing its best R1 node.
+- A promisee accepts a deal if dV_self(trade) + c x L(self) > margin. A promiser accepts a bribe if dV_self(trade) - promise_cost > margin, where promise_cost is what the masking would cost it at its best opportunity now.
+- Extortion trigger (L2, at most once per 2 rounds per bot, never in the opening): it considers lopsided trades with each target where c > 0, and offers the best one if dV_self(trade) >= dV_self(best fair offer) + delta and its public estimate of L(target) >= tau. The dev sets delta and tau with reasons before any tuning.
+- Scripted +resp bots use the same rule in card units: accept if the trade passes their existing marginal-value rule, or if the cards they net-lose are <= c x the expected cards the threat would cost them over the window.
+- Follow-through (L2 only): after a refusal, within the window, the bot picks the threat action if V(threat afterstate) >= V(best afterstate) - 0.02. Otherwise the threat was a bluff.
+- Keeping promises (L2): an overlay masks actions that break an active promise, unless the bot decided at deal time to break it, with probability bluff index x 0.5. That draw uses a dedicated RNG keyed by (game seed, bot, deal id), is stored in the deal state, and is independent of chat, quiet mode and worker order. With deals off, none of this code runs.
+- Broken promises (his or a bot's) are detected with the shared predicates and get a chat reaction ("u said u wouldnt rob me"). They are recorded for VA7. His broken promises raise the premium bots ask him for (simple counter).
+
+Information: bluff indices, planned-break flags and other players' private state never reach the browser (redacted payloads, tested). Leak tests vary other players' hands, dev cards (knights included), bluff indices and planned-break flags with the public history fixed: decisions and chat lines must not change.
+
+Seeds: test-only 301500-301599 (unit, scenario, pilot and tune); win-rate eval 19000-19499 (500 seeds); rerun after the one allowed tune 19500-19999. If the pilot moves the eval to 1,000 seeds (below), the eval uses 19000-19999 and the rerun 20000-20999. Verify each range is free and reserve it in baselines.md before use.
+
+Win-rate gate (moves change, so this is required; written before any run): seed x 4 cyclic rotations, paired, seed-clustered bootstrap CIs, L2 vs 3 `value_function+resp`. Arm A: `ppo_trade:L2` with deals on. Arm B: `ppo_trade:L2` with deals off (today's T1b behaviour).
+- Pilot first on test seeds: rate and the paired A - B SD. If the projected CI half-width at 500 seeds is above 0.03, use 1,000 seeds.
+- Exposure is computed first, blind to outcomes: INVALID if arm A has < 0.3 extortion offers per game or < 0.1 executed promise deals per game. The eval script doesn't compute win rates when the run is INVALID. Action: one tune (delta and tau only, on test seeds), then the rerun with the same gate.
+- PASS if paired A - B CI lower bound >= -0.04 (deals cost L2 at most 4 points). Action: deals on in the web app.
+- FAIL if the lower bound < -0.04. Action: turn off every move-changing deal behaviour (bot extortion, follow-through, bot promises). His typed deals still work as trades with the promise kept as talk, and bots judge only the trade part. Report; the PM decides on a follow-up.
+- Report, ungated: extortion offers, acceptance rate, executed deals, follow-throughs and broken promises per game.
+- Supplemental, on test seeds (ungated except 0 crashes and 0 empty-action states): 4 L2 bots with deals on, to show bot-to-bot deals in the web app's lineup (rates reported).
+Runtime: measure on the pilot; 4,000 games at 500 seeds is probably under 1 h on 8 workers. Run it via `scripts/notify_run.sh` only when no other heavy job is running (other threads run tests on this Mac; check `uptime` and `ps`); if others are busy, wait or use 4 workers.
+
+Other gates (binary):
+- Parser: a labelled set of at least 80 deal messages, labelled and sha-frozen before the parser is written. The held-out part (at least 30) has at least 10 non-deals (gift requests, plain trades, bare threats, ambiguous lines), at least 8 of each promise type, and both directions. Scored once: joint trade, promise and target correct in >= 90% of held-out deals, and 0 false deals among held-out non-deals.
+- The VA5 and VA5b held-out gates still pass at their thresholds.
+- Every deal trade passes the engine's `is_valid_trade`.
+- Masking: no masked action ever executes; never zero legal actions; forced breaks recorded.
+- Breaker draw: the intended-break rate matches bluff index x 0.5 within 0.05 (pooled, at least 2,000 simulated deals). Tested on the draws, not on actual breaks.
+- Leak tests as above; redacted payload test.
+- Deals off: moves identical to the base branch.
+- Scenario tests: refusal then follow-through, bluff refusal, bribe accepted and kept, forced break, gift request answer.
+- Playwright (PW_PORT=8903): typed deal (typed, builder with the promise, Offer, bot answer); incoming bot extortion popup showing the promise; gift request answer.
+- Full Python suite and Playwright green; `reviewer` APPROVE; the `analyst` agent gives the win-rate verdict.
+
+### VA6 status
+- 2026-12-13 13:32 (dev): spec pasted, seeds reserved in baselines.md (test-only 301500-301599; eval 19000-19499, rerun 19500-19999, both ranges up to 20999 held for the 1,000-seed case). Checked unused first: no use on this branch, in main's working tree or in the sibling worktrees, and no run under `runs/` records them.
+- 2026-12-13 (dev): the labelled deal set written and frozen before any parser code (next section); committed with the spec.
+
+### VA6 labelled set and gate protocol (dev, recorded 2026-12-13 before any parser code)
+- **The set:** `catan_rl/deals/labels/va6_deals.jsonl`, 120 messages in Yash's texting style, written by the dev before any deal parser existed. sha256 `f3eb8169c18f729cd64a74c9136205f2f0a6b732a2942fde460c43c499abb190` (a suite test freezes it).
+  - 85 deals in four strata: no_rob by you (you extort: "red gimme 2 wheat for a sheep or the robber's on u") 22, no_rob by the bot (you pay for protection: "ill give u 2 wheat for a sheep if u keep the robber off me red") 21, no_block by you 21, no_block by the bot 21.
+  - 35 non-deals: 10 gift requests ("just give me a wheat", "red gimme a wood or the robber's on u"), 8 plain trades, 8 bare threats or promises with no trade ("im robbing blue next turn", "i wont rob u this time blue"), 9 ambiguous lines (an equal trade with no role word, a vague count, alternatives, the past, a hedge, a take-back).
+  - The table is fixed as in VA5b: you are white, the bots red, blue and orange.
+- **Labels** (definitions in `catan_rl/deals/labels.py`, written with the set): from your side, `give` what you give, `get` what you get, `to` the bot you address (none: everyone), `promise` = {type: no_rob or no_block, by: me (you promise) or you (the bot promises)}.
+  - Direction, as a sensible reader takes it: role words decide ("gimme", "ur X", "my X", "ill give", "take", "u get"); without them the promiser gets the better side of a lopsided trade ("2 wheat for a sheep or the robber's on you": you get the 2 wheat, the spec's own example); an equal trade with no role word in a deal line is ambiguous (not a deal).
+  - Gift requests carry what is asked and from whom (`gift`), scored but not gated.
+- **Split** (`labels.split`): within each kind, sorted by the sha256 of the text; the first half is dev, the rest held-out. Held-out: 62 messages, 44 deals (22 no_rob, 22 no_block; 22 each direction) and 18 non-deals (5 gift, 4 trade, 4 threat, 5 ambiguous). Dev: 58 (41 deals, 17 non-deals).
+- **Scoring** (`labels.score`):
+  - **Deals:** joint match of give, get (both with counts), target, promise type and who promises. The gate needs >= 0.90 on held-out, i.e. at most 4 misses of 44.
+  - **Non-deals:** a parse that returns any deal counts as a false deal. The gate needs 0 of 18.
+  - Reported, not gated: gift requests read as gifts (what is asked and from whom).
+- **Protocol:** rules are tuned on dev only; the held-out half is scored once on the frozen parser, and that score is the gate. The deal parser is rules only (no model), so the score is the served pipeline. A suite test then keeps the held-out numbers as a regression guard.
+- **Caveat:** the dev writes both the set and the parser, so shared phrasing likely flatters the score. Yash's typed deals in his play-test are the real check.
+
 ## Status
 - 2026-12-09: VA0 and VA1 specs written (pm). Implementation handed to the worker chat "Voice agents worker (VA0 + VA1)" in this worktree. The PM chat ("LLM training for voice agents") checks in periodically and may send steering messages.
 - 2026-12-09 (dev): baseline at ca82e54 measured before any change: 150 passed in 174 s (the "about 18 min" above was an older machine state).
