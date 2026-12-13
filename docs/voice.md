@@ -452,7 +452,7 @@ Gates (binary, before the VA5b commit):
     - "chill Im not winning": the two bots that ganged up on you answer. Red: "ok fair, orange is the problem" (backs off, a recorded bluff). Orange: "nah ur the threat, sorry" (argues; its model sees you as the threat). Your claim is stored (not_winning, turn 27, 4 VP).
   - **Tests and review:** full suite 670 passed; Playwright 22 of 22 on the final code, all first try (the run on round 1's code had one flaky retry, the game-over screen test in `ui.spec.ts`, which has no chat in it); `reviewer` APPROVE in round 3 (rounds 1 and 2 CHANGES REQUESTED, all fixed; its two open notes are under Deviations). The frontend is unchanged, so web/dist was not rebuilt; Yash's play server on port 8766 (running from this worktree) was left alone and needs a restart to load the new Python.
   - **Caveat:** the on-topic and truth checks are lexical. They can't tell whether a reply sounds right, and the dev wrote both the labelled set and the reply lines. Your play-test is the real check.
-  - **Next:** Yash play-tests by chatting during a game (questions below).
+  - **Play-test (Yash, 2026-12-13 12:59): PASS.** "really like the messages now, could be slightly better, but its good enough for now". The VA5b questions below stay open.
 
 ### VA0 implementation notes
 - `catan_rl/voice/`: `profile.py` (sampler, voice RNG = numpy SeedSequence over integers only), `shared.py` (the only door from the game: public state, public action, shared events), `intents.py` (40 intent types; facts name players "me", "you" and colours; every intent carries the public stats table), `rate.py`, `templates.py`, `validator.py`, `backends.py` (`template` default, `llm`, `off`; `CATAN_VOICE`, `CATAN_VOICE_ADAPTER`, `CATAN_VOICE_BUDGET`), `prompts.py` (pure Python: student and teacher prompts), `director.py` (per-game state).
@@ -982,6 +982,7 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
     - No threshold moved. The spec's gates (100% agreement, bluff fit within 0.10) are not tuned rates.
   - **Test design:** the truth simulation's scripted human types an offer on 60% of its turns: one a turn, from cards it holds, a quarter of them to one bot, a fifth giving two kinds of card. That is heavier than real play on purpose, to stress the answer pools. The bot lines per game there (34-58, mean 46.5) are not a VA4 amount measure.
 - **VA5b (dev, 2026-12-13): choices the spec left open, and changes during the gate work.**
+  - **PM-accepted 2026-12-13:** the model only rewrites planned lines; the truth-run fix, confirmed on fresh seeds; the repeated latency runs (all passed, logged); the chatty-game no-repeat behaviour (a question for Yash).
   - **The VA2 free model reply is gone.** Replies are plan, then phrase: the model never picks who answers or what they think, it only rewrites a planned template line. The VA2 model-reply tests now test that rewrite path, with the same model class and a stubbed generator (lowercase texting style, validator, echo and own-colour checks, the shared-view-only prompt).
   - **Who "him" / "this guy" is** (the player in focus), in order:
     - for a message about robbing, the bot that robbed you;
