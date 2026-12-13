@@ -1,0 +1,23 @@
+/* Spec VA5c: your line while it sends, a failed or slowed-down line with its retry, the typing row in the chat and the
+   small typing bubble by the typing bot's player box. */
+.voice-log li[data-state] { opacity: 0.62; }
+.voice-log li[data-state="failed"], .voice-log li[data-state="limited"] { opacity: 1; border-left-color: #ff6b81; }
+.voice-note { margin-left: 6px; font-size: 11px; color: #ffb4c0; }
+.voice-log [data-testid="chat-retry"] { margin-left: 6px; padding: 0 6px; font-size: 11px; line-height: 16px; }
+.voice-log li[data-kind="typing"] { border-left-style: dotted; color: var(--muted); font-style: italic; }
+.voice-log li[data-kind="typing"] b { margin-right: 0; font-style: normal; }
+.voice-dots i { font-style: normal; animation: voiceDot 1.2s ease-in-out infinite; }
+.voice-dots i:nth-child(2) { animation-delay: 0.2s; }
+.voice-dots i:nth-child(3) { animation-delay: 0.4s; }
+@keyframes voiceDot { 0%, 60%, 100% { opacity: 0.25; } 30% { opacity: 1; } }
+.voice-typing {
+  position: absolute; transform: translateY(-50%); padding: 9px 10px; border-radius: 12px 12px 2px 12px; line-height: 0;
+  background: rgba(8, 16, 32, 0.92); border: 1px solid var(--vc); box-shadow: 0 0 10px color-mix(in srgb, var(--vc) 35%, transparent);
+  animation: voiceIn .18s ease-out;
+}
+.voice-typing .voice-dots i { display: inline-block; width: 6px; height: 6px; margin: 0 2px; border-radius: 50%; background: var(--vc);
+  font-size: 0; vertical-align: middle; }
+@media (prefers-reduced-motion: reduce) {
+  .voice-dots i { animation: none; opacity: 0.8; }
+  .voice-typing { animation: none; }
+}

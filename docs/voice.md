@@ -324,6 +324,124 @@ Gates (binary, before the VA5b commit):
 - Latency: p95 <= 1.0 s per reply, with the model phrasing on (template-only as the fallback).
 - Full Python suite and all Playwright tests green; `reviewer` APPROVE; then Yash play-tests by chatting during a game.
 
+## Spec VA5c: natural chat flow (thread B, branch voice/chat-flow)
+Goal: when Yash presses Send, his message shows instantly, then 1-2 bots answer one after the other with typing indicators and natural pauses. Nothing arrives all at once.
+Why now: Yash, 2026-12-13: "right now theres a pause before you send anything, and then your message and the bots messages comes up simultaneously, make it so in the front end your message comes and then a bot or 2 respond."
+Scope: `web/src/voice.ts`, `web/src/voice.css` (and a minimal hook in `main.ts` if needed); the chat endpoint only if the frontend can't do it alone; Playwright tests; docs. Out of scope: reply content (VA5b), audio (VA8, which will drive timing through the existing SpeechOutput interface, so keep that interface intact), deals (VA6), any change to moves.
+Design:
+- Optimistic echo: on Send, his line is appended immediately with a client id and a pending state, then reconciled with the server's stored line (no duplicates, by id).
+- Typing: while the request is in flight, a typing indicator shows ("..." in the chat and a small typing bubble by the player box). Once the server answers, the indicator names the responder ("red is typing").
+- Staggered replies: reply 1 appears after a natural delay, 600-1800 ms, scaled by its length and the bot's speaking rate, counted from his message appearing (not from the server's answer). Reply 2 follows 700-1500 ms after reply 1 finishes typing. Bubbles and the speaking glow follow each reply in order. Replies to his message come before any queued event lines.
+- Failures: 429 keeps his line with a "slow down" hint and no typing; 400 removes it with a short notice; a network error marks it failed with a retry.
+- Reload and resume show the same chat once, in order, without replaying the animation.
+- Replies and event lines go through one speech queue that waits for each line's SpeechOutput to finish before starting the next. VA8 (audio, on another branch) plugs an audio SpeechOutput into the same interface, so later the audio's length sets the pacing with no change here.
+Gates (Playwright, PW_PORT=8902):
+- With the server's chat response delayed 1.5 s (route interception), his line is visible within 150 ms of Send, and the typing indicator shows.
+- Replies appear after his line, in order, at least 500 ms apart, never at the same moment.
+- No duplicate lines after the server response merges or after a reload.
+- The 429, 400 and network-failure paths behave as designed.
+- Quiet mode and mute are unchanged; event-line bubbles still play.
+- All existing Playwright tests and the full Python suite green; `reviewer` APPROVE.
+Seeds: test-only 301400-301499.
+
+### VA5c: why there was a pause (dev, measured 2026-12-13 before the frontend change)
+- **Frontend at 342bac5:** `send()` awaited the POST and drew nothing until the answer came. Then one `render()` drew your line and every reply together. The bubbles played one by one after that, but the chat log showed it all at once. A second message within 1 s of the first was refused.
+- **Server, reply model on** (`scripts/va5c_chat_timing.py`, `runs/VA5c/server_timing.json`):
+  - Setup: 2 L2 games (seeds 301405-301406, you as white). 48 sends: one piece of trade talk the rules can't read, then VA5b's scripted messages. Half went on your turn, half while a bot's step ran. Timers were wrapped around the served code, which was not changed. The machine was busy with other chats' jobs (load average about 8), and torch ran single-threaded (`OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`).
+  - Whole request: p50 0.335 s, p95 0.729 s, max 0.902 s. With 1 reply (37 sends): p50 0.289 s, max 0.580 s. With 2 replies (11 sends): p50 0.698 s, max 0.902 s.
+  - The local model was 98.4% of that time, mostly rephrasing each reply line (about 0.3 s a line, so two lines use most of the 0.9 s reply budget). Reading a message the rules can't read took 0.39 s once; reading trade talk the rules can't read took 0.20 s and 0.27 s.
+  - Most of that rephrasing is thrown away: the phrase check rejected 41 of the 47 rewrites, so the template line was served after all (6 rewrites kept). A question for the PM below.
+  - Everything else is small. Waiting for the game's lock during a bot's step (24 sends): p50 2 ms, max 77 ms; an L2 step itself took 1-24 ms. Signals, saving the game and building the payload: about 1 ms each. The 9 sends that needed no model answered in 4 ms or less. After a server restart, reloading the game took 34-40 ms and the first chat 2-9 ms.
+- **In the browser, end to end** (`scripts/va5c_trace.mjs`, the frontend at 342bac5, reply model on, L2 game seed 301410, `runs/VA5c/trace_before.json`):
+  - On your turn, your line showed 316-755 ms after Enter, at the moment the answer arrived. Every reply landed in the same millisecond as your line, three at once for "get this guy white bro".
+  - During the bots' turn the server needed no model and answered in 39-52 ms. The reply still arrived together with your line.
+- **Cause:** the frontend waited for the whole answer, and the answer waited for the local model to phrase each reply. The fix belongs in the frontend, as the spec assumed, so the chat endpoint is unchanged.
+
+### VA5c implementation notes (dev, 2026-12-13)
+- **New `web/src/chatflow.ts` and `chatflow.css`:**
+  - `postChat`: one chat POST, its answer sorted into ok, limited (429), rejected (another 4xx) or failed (no answer, a 5xx, or no answer within 15 s).
+  - The pauses. `firstDelay`: 400 ms plus 25 ms a character (that part divided by the bot's speaking rate), kept within 600-1800 ms and counted from your line appearing. `nextDelay`: 300 ms plus 25 ms a character (divided the same way), kept within 700-1500 ms and counted from the end of the previous reply's SpeechOutput. Replies never show closer than 600 ms apart, muted or not, and across messages too.
+  - `SpeechQueue`: one queue for event lines and replies. Replies go first, in order, each when due. Event lines wait while a line of yours is sending or replies are waiting. Every line starts only after the previous line's `SpeechOutput.speak()` resolved, so an audio voice (VA8) sets the pace by its own length. A `speak()` that fails is skipped, and one that never finishes is cut off after 30 s, so the queue can't stall. The `SpeechOutput` interface is unchanged.
+  - The typing state: "..." while your line is sending, then "Red is typing" for the next reply. While a reply is being spoken it shows nothing, or "..." when another line of yours is sending and no reply is waiting.
+- **`web/src/voice.ts`:**
+  - Your line shows at once, dimmed, with a client id. While it sends it sits below every stored line, in the order you sent. It goes out through an outbox, one request at a time and 1 s after the previous answer (the server's one-a-second clock starts before it answers).
+  - On the answer, the stored copy replaces it: the answer's last line of yours, since the server stores it and its replies under the game's lock. The bot lines after it are the replies. They stay out of the log until their turn, and so do bot lines stored after them. Your own lines never wait.
+  - Lines from other payloads that arrive while a request is in flight are merged after its answer.
+  - A failed line's retry first fetches the game. If the server already stored the line (its answer was lost), that stored copy replaces it instead of a second send. Stored copies are matched by text, and only among lines newer than every line known when you sent it. A stored copy also replaces a line of yours with the same text still waiting in the outbox. A line that is resent goes after the lines already waiting.
+  - The log keeps the newest 60 stored lines (the payload's window), and the local trade hints don't count toward them.
+  - Known limit: if two lines of yours with the same text are failed or waiting at once, text matching can't tell their stored copies apart. Nothing is lost or doubled, but a retry may need a second click.
+  - The typing row is the last row of the chat. The typing bubble (three dots in the bot's colour) sits by the typing bot's box, in the same overlay as the speech bubbles. A bubble starts with its line's first text, so an audio voice can start it with the sound.
+  - The log scrolls to the end for new lines as before, but a change of the typing row doesn't pull you down if you scrolled up.
+  - Server lines carry `data-id` in the log.
+- **Server:** only `TEST_SEEDS` gains 301400-301499. `app.py`'s message for a refused seed is now built from `TEST_SEEDS`, so it can't go stale.
+- **Tests:** `web/tests/va5c.spec.ts` (6 tests) and its in-page recorder `web/tests/chattrace.ts`, which `scripts/va5c_trace.mjs` uses too. The recorder times, on the page's own clock: Enter, each line's first appearance and its leaving, the order of your lines, the typing row, the bubbles, each chat request and answer (matched to its line through the answer's body), and the game's other API answers.
+- **Review round 1 (CHANGES REQUESTED, all fixed):**
+  - Blocking: a second line of yours vanished for a few seconds when its answer came while the first line's replies were still waiting, and a line still sending could sort above an earlier one. Fixed as above.
+  - Blocking: no test sent quickly or had payloads arrive during a send. A new test covers both. Undoing each fix makes it fail: holding your stored line fails "never leaves the log", dropping the deferral fails "once each", and the old sort key fails "in the order you sent them".
+  - Blocking: the queue-order test depended on timing; it now queues in two steps.
+  - Also fixed: replies at least 600 ms apart, a failing or stuck voice can't stall the queue, an old game's request no longer delays a new game's first message, a retry respects the 3-line limit and looks before sending again, the seed message, a narrower console filter in the tests, and the scroll.
+- **Review round 2 (CHANGES REQUESTED, all fixed):**
+  - Blocking: the quick-send test could pass without hitting the race it guards against. The answers to its first two lines now wait until the test lets them go, bubbles stay up 6 s in that test, and the test asserts the race happened: the other payloads came during the first line's flight, the second line's answer came before the first line's last reply (5.8 s before it in the full run, `runs/VA5c/playwright_va5c_reports.log`), and the third line was sent while the second was in flight.
+  - Also fixed: a retry looks for a stored copy in the fetched chat itself, so a line in flight can't hide it. A stored copy also replaces the same line still waiting in the outbox. Your own lines are never held, on the failure path too. A voice that sends text after it was cut off draws nothing. A resent line goes after the lines already waiting. The 3-line limit is checked again after the retry's fetch. A new game resets the one-a-second clock.
+  - New checks: the 3-line limit, a voice whose `speak()` fails, two muted replies to two messages at least 600 ms apart, and a new game started while a line is sending.
+- **Review round 3 (CHANGES REQUESTED, fixed; one path left untested, below):**
+  - Blocking: the new-game test could pass without the race. The old line's answer now waits until the new game's first line has been answered. It then comes back as a real answer (status 200), and the test asserts that order from the two requests' start times. The recorder forgets the old game's rows when the game changes (two games on one seed repeat their ids).
+  - Also fixed: matching a stored copy by text only looks at lines newer than every line known at the send (an old line that came back into the window could match before); local hints no longer push stored lines out of the 60-line window; the quick-send test injects its payloads only after the server stored m1 and checks each one held it, and turns idle nudges off for its long wait.
+  - New checks: the lost-answer retry (the server stored the line, its answer was dropped; the retry adopts the stored copy and sends nothing), and the 3-line limit with a held answer instead of a timed one.
+  - Still untested: a stored copy replacing the same line while it waits in the outbox (it needs a lost answer, a held request and a failed fetch at once), and an old game's answer arriving while the new game's first line is still sending (the test lets the old answer go only after the new line's answer).
+- **Review round 4: APPROVE**, on the condition that the full Playwright and Python suites pass at normal load. Its notes, taken: the new-game test releases the old answer right after the new line's answer and checks it arrived as a 200; the recorder's reply search only looks after the send; a check of the 60-line window with hints; the known limit above; one fresh-seed timing trace (301411) next to the paired one.
+- **Review round 5 (the delta after round 4, tests and docs only): CHANGES REQUESTED on the docs, fixed.** The Playwright counts were wrong, and the last gate row said PASS while round 4's condition was unmet (U3 had failed).
+- **Review round 6: CHANGES REQUESTED** (no commit while the only full Playwright run had a failing test). Closed by one declared rerun of the full suite, which passed 28 of 28 on the first try (gate table).
+- **Review round 7: APPROVE** (numbers only: the rerun, the gate tables and the trace numbers checked against the run files).
+- **For the merge:** `TEST_SEEDS` and the refused-seed message in `app.py` will conflict with VA5d, VA6 and VA8. VA5d adds 301300-301399 inside the `TEST_SEEDS` tuple itself; VA6 generates the message with its own `seed_ranges_text()`. Keep every range (in the tuple or a `TEST_SEEDS +=` line) and exactly one generated message.
+
+### VA5c deviations (dev, 2026-12-13, pending PM review)
+- **No typing bubble while the request is in flight.** The spec puts "a small typing bubble by the player box" in that phase, but only the server's answer says who replies, and a guess would jump between boxes. In flight, "..." shows in the chat. From the answer on, "Red is typing" shows in the chat and the typing bubble by Red's box.
+- **Fast typing waits its turn instead of being refused.** Every Send shows your line at once, and the lines go out a second apart, so this tab never triggers its own 429. At most 3 lines can wait; a 4th gets "Slow down" and stays in the box. The old client refused a second message within 1 s ("One message per second").
+- **A 429 line has a retry button too,** next to its "slow down" note. The spec gives a retry only to network errors, but a kept line that can't be resent would just vanish on reload.
+- **A 400 puts your text back in the box** (when the box is empty), besides removing the line with a short notice.
+- **"Reply 2 follows 700-1500 ms after reply 1 finishes typing"** is counted from the end of reply 1's SpeechOutput. With text bubbles that includes the 1.4 s the bubble stays up to be read, so reply 2 shows about 2.1-2.9 s after reply 1's text is fully typed. With VA8's audio, the end of the audio will mark it.
+- **Muted:** the replies still come one by one in the chat with the typing row. Each holds the floor for its typing time at the bot's rate, with no bubble, typing bubble or glow. Event lines show at once while muted, as before, unless they come after a reply still waiting its turn.
+- **Your second message while replies to the first are still due:** those replies show above your second line when their turn comes. The server stored them first, and a reload shows the same order.
+- **Event lines from the bots' moves** that arrive during a send or behind a waiting reply show in the log after it. Their bubbles play after the replies, as the spec asks.
+
+### VA5c open questions (dev, 2026-12-13, for the PM)
+- **Mute after merging with VA8.** VA8's working tree makes mute "audio off, bubbles still show". This branch keeps today's mute (no bubbles, no glow) and paces replies silently while muted. After the merge one meaning has to win. Here mute is read in a few places: the queue's `muted` callback, the event-line filter in `merge()`, `setMuted()`/`stopAll()` and the typing bubble. The mute checks in `voice.spec.ts` and `va5c.spec.ts` follow the chosen meaning. VA8 also passes the line to `speak()` and prepares audio ahead (`prepare`); both fit in `speakLine` (inside its 30 s cutoff, so a stuck `prepare` can't stall the queue) and where lines enter the queue.
+- **Rephrasing cost (VA5b).** The model's rewrites are most of every server answer, and 41 of 47 were thrown away by the phrase check. The chat flow hides that wait now: your line shows at once, and reply 1 waits its natural pause anyway. Turning rephrasing off or narrowing it would still make replies arrive sooner when the server is slow.
+- **U3, a known flake that failed the first full run.** The U3 Playwright test (`screens.spec.ts`: the dice overlay caught inside its 1.5 s life) failed all 4 tries in the first full run, at load average 23-26 while other chats ran Playwright and pytest. The declared rerun passed it on the first try (below), so the gate is met; the failure stays on record for the PM.
+  - Interleaved under similar load (load average 16-26), it passed 2 of 4 on the base frontend and 3 of 4 on this branch's, so 3 of 8 on this branch under load in all, 4 of 9 with the rerun's first-try pass (commands in `runs/VA5c/flaky_compare.cmd`). Four runs against four can't show a difference either way: no evidence of a regression, not proof of none.
+  - How it fails: the overlay shows its sum after ten 60 ms ticks and is removed at 1.5 s (`main.ts`). When a loaded machine slips the ticks past 1.5 s, the sum never shows and the test waits out its 90 s limit. None of that code changes here, and the VA0 and VA2 Deviations record the same flake.
+  - Declared before it ran (written 18:01): one more full Playwright run with `--retries 3` at today's load, reported whatever happens. A U3 pass on a retry counts as flaky, as in VA0's record run. If U3 fails all its tries again, the gate goes to the PM for a waiver, with no further reruns.
+  - The rerun (18:01-18:15, load average about 18.5-19.5, `runs/VA5c/playwright_rerun.log`): all 28 tests passed on the first try, U3 in 21.5 s. Not a quiet machine, which today never was.
+
+### VA5c gates (dev, 2026-12-13)
+Numbers from the record run: the declared full Playwright rerun (`runs/VA5c/playwright_rerun.log`: 28 tests, `PW_PORT=8902`, `--retries 3`, 14.1 min at load average about 18.5-19.5 by `playwright_rerun.load`; its VA5c lines in `playwright_rerun_va5c_reports.log`). The first full run (`playwright_full.log`, 16:55-17:19, load 23-26) measured similar numbers, within 0.1 s; its VA5c lines are in `playwright_va5c_reports.log`.
+
+| Gate | Measured | Verdict |
+|---|---|---|
+| Your line within 150 ms of Send, the server's chat answer delayed 1.5 s (route interception); the typing indicator shows | Your line 3 ms after Enter, "..." at 3 ms, the answer at 1.53 s (first run: 5 ms, 5 ms, 1.60 s) | **PASS** |
+| Replies after your line, in order, at least 500 ms apart, never at the same moment | Delayed answer: replies 1.53 s and 4.67 s after your line. Normal speed: 0.88 s and 3.98 s, reply 1 named in the chat from 56 ms, with its typing bubble by the box between the answer and the reply. Muted: 0.99 s and 2.73 s. Two muted replies to two messages: 603 ms apart (600 by design). Three quick sends with the answers held: no line of yours ever left the log, doubled or swapped (the second line's answer came 5.8 s before the first line's last reply) | **PASS** |
+| No duplicates after the server response merges or after a reload | 7, 10 and 9 lines in three tests, all distinct, the same after a reload. 3 game payloads that arrived mid-send (each holding your line) merged without doubling it. A new game's old answer (status 200, 84 ms after the new line's) showed nothing | **PASS** |
+| The 429, 400 and network-failure paths | 429: kept with "slow down", no typing row, no reply; its retry sends it once. 400: removed with the server's notice, your text back in the box. Network: "not sent" with a retry that sends it once. Lost answer: the retry adopts the stored copy and sends nothing. A 4th waiting line is refused | **PASS** |
+| Quiet mode and mute unchanged; event-line bubbles still play | The VA4 quiet-mode and VA0 mute tests pass unchanged; the greeting bubble test passes; event lines queued before replies play after them, each after the previous one finished; a voice that fails is skipped | **PASS** |
+| All existing Playwright tests and the full Python suite green; `reviewer` APPROVE | Playwright record run: 28 of 28 passed, all on the first try. On record too, the first full run: 27 of 28 (32 runs with retries), U3 failed all 4 tries and "refresh resumes" (`ui.spec.ts`) passed on its 2nd after a board marker vanished between two calls; interleaved under similar load, 16-26 (`runs/VA5c/flaky_compare.log`), U3 passed 2 of 4 on the base frontend and 3 of 4 on this branch's. Python: 670 passed in 28.7 min (load average 22 at the start; the same 670 as before the change, which adds no Python test). Reviewer: APPROVE in round 4 on the condition that both full suites pass at normal load; both passed, at the day's load (no quiet machine today). Round 5 checked the docs, round 6 asked for one declared full rerun, round 7 checked it: APPROVE | **PASS** |
+
+### VA5c timing trace: real sends, reply model on (dev, 2026-12-13)
+`scripts/va5c_trace.mjs`: a server with Qwen2.5-3B loaded (port 8912, a temp store), three L2 bots at normal speed, 4 messages on your turn and 2 during the bots' turn. Times in ms after Enter. Before: the frontend at 342bac5 (14:29, load average 4-9). After: this branch's final code (17:31, load average 18-25, so the server answered slower than in the before run). Load readings: `runs/VA5c/trace_loads.txt`.
+
+| Message (seed 301410, paired) | Before: your line | Before: replies | After: your line and "..." | After: answer | After: named | After: replies |
+|---|---|---|---|---|---|---|
+| get this guy white bro | 755 | 755, 755, 755 | 23 | 993 | 998 | 1087, 4534, 7478 |
+| whos winning rn | 550 | 550 | 2 | 943 | 947 | 947 |
+| chill im not winning | 554 | 554 | 2 | 893 | 896 | 1264 |
+| red ur cooked lol | 316 | 316 | 2 | 878 | 882 | 883 |
+| blue hurry up (bots' turn) | 53 | 53 | 2 | 54 | 57 | 604 |
+| nice roll (bots' turn) | 40 | 40 | 2 | 54 | 56 | 602 |
+
+- **Fresh seed 301411** (`runs/VA5c/trace_after_fresh.json`): your line 2-6 ms after Enter. On your turn the answers came at 872-961 ms and the first replies at 903-1068 ms; the two 2-reply messages had their second reply 3.4-3.6 s after the first. During the bots' turn: answers 36-54 ms, replies 602-704 ms.
+- **What changed for Yash:** on your turn your line shows at once (2-23 ms after Enter instead of 316-755 ms), with "..." right away. The replies come one by one, announced by name whenever the answer comes before the pause ends: the exchange that landed in one millisecond now arrives at 1.1, 4.5 and 7.5 s.
+- **Under load:** on your turn the answers came 0.87-0.99 s after Enter today. When the answer comes after reply 1's pause is already over, reply 1 shows the moment it arrives, and the named indicator only flashes. In the earlier preview on a quieter machine (`trace_after_preview.json`, earlier code, the same first-reply pause), answers took 0.26-0.96 s and reply 1 waited its own 0.6-1.3 s pause.
+
 ## Status
 - 2026-12-09: VA0 and VA1 specs written (pm). Implementation handed to the worker chat "Voice agents worker (VA0 + VA1)" in this worktree. The PM chat ("LLM training for voice agents") checks in periodically and may send steering messages.
 - 2026-12-09 (dev): baseline at ca82e54 measured before any change: 150 passed in 174 s (the "about 18 min" above was an older machine state).
