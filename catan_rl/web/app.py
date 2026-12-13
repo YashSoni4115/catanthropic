@@ -56,9 +56,12 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
         quiet = body.get("quiet", request.cookies.get("catan_voice_quiet") == "1")
         if not isinstance(quiet, bool):
             return err(400, "quiet must be true or false")
+        deals = body.get("deals")  # Spec VA6: on, talk or off for this game (default: CATAN_DEALS)
+        if deals is not None and deals not in ("on", "talk", "off"):
+            return err(400, "deals must be on, talk or off")
         try:
             s = GameSession(os.urandom(8).hex(), seed, int(body.get("human_seat", 0)),
-                            list(body.get("opponents", ["L2", "L2", "L2"])), quiet=quiet)
+                            list(body.get("opponents", ["L2", "L2", "L2"])), quiet=quiet, deals=deals)
         except (ValueError, TypeError) as e:
             return err(400, str(e))
         store.put(s)
@@ -108,7 +111,7 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
 
     @app.post("/api/games/<gid>/trade")
     def trade(gid):
-        """Player trades: {kind: offer (give, get, to?) | accept | reject | confirm (partner) | cancel}."""
+        """Player trades: {kind: offer (give, get, to?, promise?) | accept | reject | confirm (partner) | cancel}."""
         s = session_or_404(gid)
         body = request.get_json(silent=True) or {}
         kind = body.get("kind")
@@ -117,7 +120,7 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
                 return err(409, "stale version")
             try:
                 if kind == "offer":
-                    s.offer_human(body.get("give"), body.get("get"), body.get("to"))
+                    s.offer_human(body.get("give"), body.get("get"), body.get("to"), body.get("promise"))
                 elif kind in ("accept", "reject"):
                     s.respond_human(kind == "accept")
                 elif kind in ("confirm", "cancel"):

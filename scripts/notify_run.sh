@@ -24,10 +24,15 @@
 # This launches the command with `caffeinate -dims nohup`, logs to
 # runs/<run-name>/stdout.log, and returns immediately. A detached watcher process
 # sends Telegram notifications for start and completion (with exit code + log tail).
+#
+# NOTIFY_QUIET=1 runs the job the same way but sends no Telegram message (and needs no
+# TG_BOT_TOKEN / TG_CHAT_ID), for jobs whose end needs nobody's input:
+#   NOTIFY_QUIET=1 scripts/notify_run.sh <run-name> -- <command...>
 
 set -euo pipefail
 
-if [[ -z "${TG_BOT_TOKEN:-}" || -z "${TG_CHAT_ID:-}" ]]; then
+QUIET="${NOTIFY_QUIET:-0}"
+if [[ "$QUIET" != "1" ]] && [[ -z "${TG_BOT_TOKEN:-}" || -z "${TG_CHAT_ID:-}" ]]; then
   echo "Missing TG_BOT_TOKEN and/or TG_CHAT_ID env vars. See the setup comment at the top of this script." >&2
   exit 1
 fi
@@ -48,6 +53,9 @@ TS="$(date '+%Y-%m-%d %H:%M:%S')"
 
 notify() {
   # $1 = message text (Telegram pushes natively, no priority levels needed)
+  if [[ "$QUIET" == "1" ]]; then
+    return 0
+  fi
   curl -s \
     --data-urlencode "chat_id=${TG_CHAT_ID}" \
     --data-urlencode "text=$1" \
@@ -74,5 +82,9 @@ ${TAIL}"
 disown
 
 echo "Launched '${NAME}' (PID $!) -> ${LOG}"
-echo "Notifications -> Telegram chat ${TG_CHAT_ID}"
+if [[ "$QUIET" == "1" ]]; then
+  echo "Notifications: off (NOTIFY_QUIET=1)"
+else
+  echo "Notifications -> Telegram chat ${TG_CHAT_ID}"
+fi
 

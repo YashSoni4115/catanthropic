@@ -77,6 +77,9 @@ def get(name: str) -> AgentSpec:
             from catan_rl.trade.valuer import ValueTrader
             return ValueTrader(c, load_net(path), lam, fair=fair)
         register(name, base.factory, base.peeking, base.needs_belief, trader=trader)
+    if name not in REGISTRY and prefix == "ppo_deal":  # Spec VA6: ppo_deal:<checkpoint>, L2 with deals on
+        from catan_rl.deals.agents import register_deal_agent
+        register_deal_agent(name)
     if name not in REGISTRY and name.startswith("ppo:"):  # ppo:<checkpoint path>, argmax, non-peeking
         path = name[4:]
         from catan_rl.rl.agent import needs_belief

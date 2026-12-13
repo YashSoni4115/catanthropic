@@ -1,0 +1,6 @@
+/* Spec VA6: the promise of a deal, in the trade window and the offer popups. */
+.tw-deal { display: flex; align-items: center; gap: 8px; padding: 5px 8px; font-size: 13px; color: #ffd84d;
+  border: 1px dashed rgba(255, 216, 77, .6); border-radius: 6px; }
+.tw-deal button { margin-left: auto; padding: 2px 8px; font-size: 12px; }
+.tw-deal.none { color: var(--muted); border-color: rgba(255, 255, 255, .18); }
+.deal-promise { font-size: 15px; color: #ffd84d; }
