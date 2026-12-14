@@ -696,3 +696,105 @@ def test_the_exit_waits_once_at_most_for_a_line_that_outlasts_the_cap(tmp_path):
         if p.poll() is None:
             p.kill()
         p.communicate()
+
+
+SIDECAR_EXIT = """
+import atexit, os, sys, threading, time
+from catan_rl.voice import tts
+out = sys.argv[1]
+class Kokoro(tts.FakeEngine):
+    def load(self):  # like blis: a library's own teardown, registered while the engine loads
+        atexit.register(lambda: open(out, "w").write(f"{tts._HELD} {tts._GAVE_UP} {time.monotonic()}"))
+melo = tts.SidecarEngine(backend="fake", restart_gap_s=0.0, env={**os.environ, "CATAN_TTS_FAKE_DELAY": "20"})
+svc = tts.TTSService(tts.MixedEngine(Kokoro(0.0), {"melo": melo}), out + ".cache").start()
+assert svc.ready.wait(60) and svc.error is None
+open(out + ".pid", "w").write(str(melo.proc.pid))
+fb = tts.Voice("UK", "female", (("bf_emma", 1.0),), 1.0)
+svc.submit("g", 1, "a slow sidecar line", tts.Voice("UK", "female", (("EN-AU", 1.0),), 1.0, engine="melo", fallback=fb))
+threading._register_atexit(lambda: open(out + ".exiting", "w").write(repr(time.monotonic())))
+time.sleep(1.0)  # the worker now waits on the sidecar's 20 s line
+"""
+
+
+def test_the_exit_kills_a_busy_sidecar_instead_of_waiting_for_its_line(tmp_path):
+    """Spec VA8c (PM, 2026-12-14 09:40): the freeze kills the sidecars (SIGKILL; they keep no state) before it waits,
+    so a sidecar's line in progress ends at once instead of holding the exit, and the freeze still gets the lock before
+    any library's exit hook. Fake engines only; the sidecar is killed with SIGKILL, nothing can crash."""
+    out = tmp_path / "seen"
+    r = subprocess.run([sys.executable, "-c", SIDECAR_EXIT, str(out)], cwd=ROOT, capture_output=True, text=True,
+                       timeout=120, env={**os.environ, "PYTHONPATH": str(ROOT)})
+    assert r.returncode == 0, r.stderr[-2000:]
+    held, gave_up, done = out.read_text().split()
+    assert (held, gave_up) == ("True", "False")  # the freeze held the lock through the exit hooks
+    assert float(done) - float(Path(str(out) + ".exiting").read_text()) < 5.0  # not the line's 20 s
+    pid, end = int(Path(str(out) + ".pid").read_text()), time.monotonic() + 5.0
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError(f"the sidecar {pid} outlived its server")
+
+
+def test_va8s_latency_and_prefetch_runs_measure_the_mix_as_shipped_by_default(tmp_path, monkeypatch):
+    """PM, 2026-12-14 09:40: VA8's decision run (scripts/va8_tts_eval.py latency and prefetch) measures accent set v2
+    by default: v2's voices in the line set, MixedEngine with the accent engines, the app's new games in v2. ``--accents
+    v1`` is VA8's runs (lines200.json, kept as recorded). Fake engines; one game's lines (301706: an Australian woman)."""
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location("va8_tts_eval", ROOT / "scripts" / "va8_tts_eval.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    seen = []
+    monkeypatch.setattr(m, "cmd_latency", lambda a: seen.append(a.accents))
+    for argv in (["latency"], ["latency", "--accents", "v1"]):
+        monkeypatch.setattr(sys, "argv", ["va8_tts_eval.py", *argv])
+        m.main()
+    assert seen == ["v2", "v1"]
+    monkeypatch.setattr(m, "OUT", tmp_path)
+    monkeypatch.setattr(m, "LINE_SEEDS", (301706,))
+    m.cmd_lines(SimpleNamespace(accents="v2"))
+    with pytest.raises(SystemExit, match="stays as recorded"):  # a recorded line set is never rewritten
+        m.cmd_lines(SimpleNamespace(accents="v2"))
+    assert m.lines_path("v1").name == "lines200.json" and not m.lines_path("v1").exists()
+    rows = json.loads(m.lines_path("v2").read_text())
+    assert {r["engine"] for r in rows} == {"melo", "kokoro"}
+    for r in rows:
+        v = m.row_voice(r)
+        assert v.key == r["voice"] and m.engine_of(v.key) == v.engine and (v.fallback is None) == (v.engine == "kokoro")
+    run, svc, app, replier = m.start_app("fake", False, "t", "v2")
+    try:
+        assert isinstance(svc.engine, tts.MixedEngine) and replier is None and app.config["accents"] == "v2"
+        assert svc.stats()["accents"] == {"melo": "ready", "piper": "ready"}
+        g = app.test_client().post("/api/games", json={"seed": 301706, "human_seat": 0, "opponents": WR}).get_json()
+        assert app.config["store"].get(g["id"]).voice.accents == "v2"
+        melo = next(r for r in rows if r["engine"] == "melo")
+        assert svc.audio("latency", 1, melo["text"], m.row_voice(melo), wait_s=30.0) is not None
+        assert m.engine_of(svc.timeline[-1]["voice"]) == "melo" and svc.engine.fallbacks == 0
+        assert m.by_engine([{"voice": melo["voice"], "synth_s": 0.5}])["melo"]["lines"] == 1
+    finally:
+        svc.engine.close()
+
+
+def test_no_sidecar_starts_once_the_exit_has_begun(monkeypatch):
+    """Spec VA8c (review round 4): the freeze kills the live sidecars, so none may start after it began, not even one
+    whose start was under way when it did (it is killed at once). SIGKILL only."""
+    eng = tts.SidecarEngine(backend="fake")
+    monkeypatch.setattr(tts, "_FROZEN", True)
+    with pytest.raises(tts.EngineDown):
+        eng._spawn()
+    assert eng.proc is None and eng.spawns == 0
+    monkeypatch.setattr(tts, "_FROZEN", False)
+    real, started = subprocess.Popen, []
+
+    def popen(*a, **k):  # the exit begins while the sidecar starts
+        started.append(real(*a, **k))
+        monkeypatch.setattr(tts, "_FROZEN", True)
+        return started[-1]
+
+    monkeypatch.setattr(tts.subprocess, "Popen", popen)
+    late = tts.SidecarEngine(backend="fake")
+    with pytest.raises(tts.EngineDown):
+        late._spawn()
+    assert late.proc is None and len(started) == 1 and started[0].wait(timeout=10) is not None

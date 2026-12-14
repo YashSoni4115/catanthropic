@@ -43,6 +43,7 @@ import threading
 import time
 import unicodedata
 import wave
+import weakref
 import zlib
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
@@ -345,6 +346,7 @@ FREEZE_WAIT_S = 30.0  # at exit, the longest wait for the engine call in progres
 _FROZEN = False  # the interpreter is exiting: no engine call starts
 _HELD = False  # the exiting thread holds SYNTH_LOCK for good
 _GAVE_UP = False  # the call in progress outlasted FREEZE_WAIT_S: the exit goes on without waiting again
+_SIDECARS: "weakref.WeakSet[Any]" = weakref.WeakSet()  # every SidecarEngine of the process, for the freeze
 
 
 class EngineDown(RuntimeError):
@@ -353,14 +355,21 @@ class EngineDown(RuntimeError):
 
 def _freeze_synthesis() -> None:
     """Interpreter exit, before the libraries' exit hooks: wait for the engine call in progress, then keep the lock, so
-    no engine runs while those hooks tear the libraries down. It acts once, whichever of its two hooks runs first. A
-    Ctrl-C during the wait (a second one, as people press when an exit stalls) leaves at once through ``os._exit``,
-    skipping the exit hooks: running them now would free state the call in progress still uses."""
+    no engine runs while those hooks tear the libraries down. It acts once, whichever of its two hooks runs first.
+    Sidecars are killed first (SIGKILL; they keep no state): a sidecar's line or start in progress then fails at once
+    instead of being waited for. A Ctrl-C during the wait (a second one, as people press when an exit stalls) leaves at
+    once through ``os._exit``, skipping the exit hooks: running them now would free state the call in progress still
+    uses."""
     global _FROZEN, _HELD, _GAVE_UP
     _FROZEN = True
     if _HELD or _GAVE_UP:
         return
     try:
+        for eng in list(_SIDECARS):
+            try:
+                eng.close()
+            except Exception:  # noqa: BLE001 - one that can't be killed is waited for, like any engine call
+                pass
         _HELD = SYNTH_LOCK.acquire(timeout=FREEZE_WAIT_S)  # never released: the daemon worker starts no other call
     except KeyboardInterrupt:
         os._exit(130)
@@ -567,6 +576,7 @@ class SidecarEngine(Engine):
         self.spawns = 0
         self._spawned_at = 0.0
         self._lock = threading.Lock()
+        _SIDECARS.add(self)
 
     def load(self) -> None:
         with self._lock:
@@ -574,6 +584,8 @@ class SidecarEngine(Engine):
         atexit.register(self.close)
 
     def _spawn(self) -> None:
+        if _FROZEN:  # the interpreter is exiting: no new sidecar (the freeze kills the live ones)
+            raise EngineDown("the interpreter is exiting")
         self.spawns += 1
         self._spawned_at = time.monotonic()
         env = dict(self.env)
@@ -581,6 +593,9 @@ class SidecarEngine(Engine):
         try:
             self.proc = subprocess.Popen([self.python, "-m", "catan_rl.voice.tts_sidecar", self.backend, str(os.getpid())],
                                          cwd=str(ROOT), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+            if _FROZEN:  # the exit began while it started, maybe after the freeze's kills: this one goes too
+                self._kill()
+                raise EngineDown("the interpreter is exiting")
             info = json.loads(self._frame(time.monotonic() + self.load_timeout_s))
         except (OSError, EOFError, TimeoutError, ValueError) as e:
             self._kill()
@@ -705,11 +720,13 @@ class MixedEngine(Engine):
                     log.warning("TTS accent engine %s made no audio for a line; it uses the Kokoro voice", voice.engine)
                 except EngineDown as e:
                     self.down[voice.engine] = f"{type(e).__name__}: {e}"
-                    log.warning("TTS accent engine %s is down (%s); its bots speak in their Kokoro voices", voice.engine,
-                                e)
+                    if not _FROZEN:  # (at exit every engine is refused: no news)
+                        log.warning("TTS accent engine %s is down (%s); its bots speak in their Kokoro voices",
+                                    voice.engine, e)
                 except Exception as e:  # noqa: BLE001 - this line in the bot's Kokoro voice
-                    log.warning("TTS accent engine %s failed on a line (%s: %s); it uses the Kokoro voice",
-                                voice.engine, type(e).__name__, e)
+                    if not _FROZEN:  # (at exit the freeze kills the sidecars: no news)
+                        log.warning("TTS accent engine %s failed on a line (%s: %s); it uses the Kokoro voice",
+                                    voice.engine, type(e).__name__, e)
             if voice.fallback is None:
                 raise RuntimeError(f"no {voice.engine} audio and no fallback voice")
             self.fallbacks += 1
@@ -864,7 +881,8 @@ class TTSService:
                 self._urgent.clear()
                 self._queue.clear()
         except Exception:  # noqa: BLE001 - a failed line is shown with text timing
-            log.exception("TTS failed for line %s of game %s; text only", job.line_id, job.gid)
+            if not _FROZEN:  # (at exit the freeze kills the sidecars, cutting their lines: no news)
+                log.exception("TTS failed for line %s of game %s; text only", job.line_id, job.gid)
             self._count("error")
         finally:
             with self._cv:
