@@ -4,10 +4,12 @@
 // hidden (Yash, VA2; the payload keeps them for TTS). All chat text is set with textContent, never as HTML. The glow is a body attribute
 // (body[data-speaking~=COLOR]) because main.ts rebuilds #panel on every render; bubbles live in their own
 // overlay outside #panel. VA5c (chatflow.ts): your line shows at once, a typing indicator runs, and the replies come
-// one by one through the same speech queue as event lines.
+// one by one through the same speech queue as event lines. VA8 (voice_audio.ts): with the server's voices on, each line
+// plays its local audio through that queue (fetched when the line is queued), and mute silences the audio only.
 import "./voice.css";
 import type { GameState } from "./api";
 import { dots, normalize, postChat, SpeechQueue, storedKey, type ChatResult, type Pending, type Typing } from "./chatflow";
+import { AudioSpeechOutput } from "./voice_audio";
 
 export interface ChatLine { id: number; n: number; color: string; kind: "bot" | "human" | "system"; text: string }
 export interface VoiceSummary { accent: string; family: string; tone: string; rate: number }
@@ -16,11 +18,16 @@ export interface OfferDraft { give: Record<string, number>; get: Record<string, 
 export type VoiceState = GameState & { chat?: ChatLine[]; voices?: Record<string, VoiceSummary>; voice_quiet?: boolean;
   offer_draft?: OfferDraft | null; chat_note?: string | null };
 
-/** TTS groundwork: speak a line in a voice, resolving when done. Text-only now; a local TTS engine
- * (Kokoro-82M) implements the same interface later, and the glow follows it unchanged. */
+/** Spec VA8: the stored chat line being spoken (an audio implementation fetches that line's audio). */
+export interface SpeechLine { gid: string; id: number }
+
+/** TTS: speak a line in a voice, resolving when done. TextSpeechOutput types it at the voice's rate; AudioSpeechOutput
+ * (voice_audio.ts, Spec VA8) plays the line's local Kokoro audio and falls back to text timing. The glow follows it. */
 export interface SpeechOutput {
-  speak(text: string, voice: VoiceSummary | undefined, onText: (shown: string) => void): Promise<void>;
+  speak(text: string, voice: VoiceSummary | undefined, onText: (shown: string) => void, line?: SpeechLine): Promise<void>;
   cancel(): void;
+  /** Optional: get a line ready ahead of time (its audio), so its bubble and glow start with the sound. */
+  prepare?(line: SpeechLine): Promise<void>;
 }
 
 /** STT groundwork: transcripts go through the same path as typed text. */
@@ -102,7 +109,8 @@ export interface VoiceHost {
 }
 
 export class VoiceUI {
-  readonly out: SpeechOutput = new TextSpeechOutput();
+  readonly audio = new AudioSpeechOutput(new TextSpeechOutput()); // VA8: bot voices out loud, text timing as fallback
+  readonly out: SpeechOutput = this.audio;
   readonly mic: SpeechInput | null;
   private root: HTMLElement;
   private list: HTMLOListElement;
@@ -138,10 +146,11 @@ export class VoiceUI {
   private typingNow: Typing | null = null;
   private typingBubble: HTMLElement | null = null;
   readonly speech = new SpeechQueue({
-    muted: () => this.muted,
+    muted: () => this.bubblesMuted, // VA8: with voices, a muted line still has its bubble and glow (text timing)
     rate: (c) => this.voices[c]?.rate || 1,
     silentMs: (l) => (1000 * l.text.length) / (CPS * (this.voices[l.color]?.rate || 1)),
     reveal: (l) => this.reveal(l),
+    prepare: (l) => { if (this.gid) void this.out.prepare?.({ gid: this.gid, id: l.id }); }, // VA8: its audio, early
     speak: (l) => this.speakLine(l),
     typing: (t) => this.setTyping(t),
   });
@@ -160,7 +169,7 @@ export class VoiceUI {
     const quiet = this.button("chat-quiet", "Quiet", () => this.setQuiet(!this.quiet));
     const mute = this.button("voice-mute", "", () => this.setMuted(!this.muted));
     const toggle = this.button("chat-toggle", "", () => this.setHidden(!this.hidden));
-    head.append(title, quiet, mute, toggle);
+    head.append(title, quiet, mute, this.audio.volumeInput(), toggle);
     this.list = document.createElement("ol");
     this.list.className = "voice-log";
     this.list.dataset.testid = "chat-log";
@@ -218,6 +227,9 @@ export class VoiceUI {
     return b;
   }
 
+  /** With voices on, mute silences them and bubbles still show (Spec VA8); text-only, it hides the bubbles as before. */
+  private get bubblesMuted() { return this.muted && !this.audio.voiced; }
+
   setMuted(m: boolean) {
     this.muted = m;
     localStorage.setItem(LS_MUTE, m ? "1" : "0");
@@ -225,7 +237,8 @@ export class VoiceUI {
     b.textContent = m ? "🔇" : "🔊";
     b.title = m ? "Unmute bot voices" : "Mute bot voices";
     b.setAttribute("aria-pressed", String(m));
-    if (m) this.stopAll();
+    this.audio.setMuted(m);
+    if (this.bubblesMuted) this.stopAll();
     else this.syncTypingBubble();
   }
 
@@ -328,7 +341,7 @@ export class VoiceUI {
     for (const l of added) {
       if (this.seen.has(l.id)) continue;
       this.seen.add(l.id);
-      if (speak && l.kind === "bot" && !this.muted && !replies.includes(l)) this.speech.event(l);
+      if (speak && l.kind === "bot" && !this.bubblesMuted && !replies.includes(l)) this.speech.event(l);
     }
     this.render();
     if (replies.length) this.speech.reply(replies, mine!.shownAt);
@@ -601,23 +614,31 @@ export class VoiceUI {
 
   // ------------------------------------------------------------------ speech, bubbles, glow
   /** One line on the floor (the speech queue, chatflow.ts, decides which and when): the bubble and the glow follow
-   * the speaker while its SpeechOutput runs, from the line's first text on. A voice that never finishes is cut off
-   * after SPEAK_CAP_MS. */
+   * the speaker while its SpeechOutput runs, from the line's first text on (VA8: when the sound starts, for audio). Its
+   * audio comes first (fetched when the line was queued; a line whose game was replaced by a new one meanwhile says
+   * nothing). A voice that never finishes is cut off after SPEAK_CAP_MS, its audio's wait included. */
   private async speakLine(l: ChatLine) {
+    const gid = this.gid;
+    const line = gid ? { gid, id: l.id } : undefined;
     let bubble: HTMLElement | null = null;
     let done = false; // a voice that calls onText after it was cut off draws nothing
     let cap = 0;
+    const say = async () => {
+      if (line) await this.out.prepare?.(line);
+      if (done || gid !== this.gid) return;
+      await this.out.speak(l.text, this.voices[l.color], (shown) => {
+        if (done) return;
+        if (!bubble) {
+          bubble = this.bubble(l.color);
+          this.setSpeaking(l.color, true);
+          this.syncTypingBubble();
+        }
+        bubble.textContent = shown;
+      }, line);
+    };
     try {
       await Promise.race([
-        this.out.speak(l.text, this.voices[l.color], (shown) => {
-          if (done) return;
-          if (!bubble) {
-            bubble = this.bubble(l.color);
-            this.setSpeaking(l.color, true);
-            this.syncTypingBubble();
-          }
-          bubble.textContent = shown;
-        }),
+        say(),
         new Promise<void>((res) => { cap = window.setTimeout(() => { this.out.cancel(); res(); }, SPEAK_CAP_MS); }),
       ]);
     } finally {
@@ -639,10 +660,11 @@ export class VoiceUI {
     this.syncTypingBubble();
   }
 
-  /** The small typing bubble by the typing bot's box: not while muted, nor while that bot's speech bubble is up. */
+  /** The small typing bubble by the typing bot's box: not while mute hides bubbles, nor while that bot's speech bubble
+   * is up. */
   private syncTypingBubble() {
     const t = this.typingNow?.color;
-    const c = t && !this.muted && !this.bubbleOf.has(t) ? t : null;
+    const c = t && !this.bubblesMuted && !this.bubbleOf.has(t) ? t : null;
     if (this.typingBubble && this.typingBubble.dataset.color !== c) {
       this.typingBubble.remove();
       this.typingBubble = null;

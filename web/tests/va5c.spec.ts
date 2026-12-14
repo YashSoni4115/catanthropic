@@ -255,6 +255,12 @@ test("429 keeps your line with a slow-down hint, 400 removes it, a network error
 
 test("muted: replies still come one by one, with the typing row but no bubbles", async ({ page }) => {
   test.setTimeout(90_000);
+  // without voices, as the app ships by default (Spec VA8: with voices on, mute silences them and the bubbles stay;
+  // va8.spec.ts), so this holds with PW_TTS=fake too
+  await page.route("**/api/meta", async (route) => {
+    const r = await route.fetch();
+    await route.fulfill({ response: r, json: { ...(await r.json()), tts: null } });
+  });
   const g = await startGame(page, 301402);
   await page.getByTestId("voice-mute").click();
   const m = recruit(g.bots[2]);
@@ -336,6 +342,11 @@ test("one speech queue: replies go before queued event lines, each line after th
 
 test("lines sent quickly never vanish or swap, and payloads that arrive during a send merge after its answer", async ({ page }) => {
   test.setTimeout(240_000);
+  // without voices (as in the muted test): this race needs text timing's long hold, which audio doesn't have
+  await page.route("**/api/meta", async (route) => {
+    const r = await route.fetch();
+    await route.fulfill({ response: r, json: { ...(await r.json()), tts: null } });
+  });
   // bubbles stay up 6 s, so m1's replies are still waiting when m2's answer comes (checked below)
   const g = await startGame(page, 301407, "&voice_hold=6000&nudge_ms=600000"); // (no idle nudge in the long wait)
   const t0 = await page.evaluate(() => performance.now());

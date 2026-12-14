@@ -98,6 +98,11 @@ test("the speaking bot glows only while it speaks; typed lines appear; chat rend
 });
 
 test("mute and hide-chat persist across reloads; a muted bot line shows in the log without a bubble", async ({ page }) => {
+  // without voices, as the app ships by default (Spec VA8: with voices on, mute silences them instead; va8.spec.ts)
+  await page.route("**/api/meta", async (route) => {
+    const r = await route.fetch();
+    await route.fulfill({ response: r, json: { ...(await r.json()), tts: null } });
+  });
   await startGame(page, 300862, 0, true, "&voice_delay=0");
   await expect.poll(async () => (await app(page)).awaiting, { timeout: 30_000 }).toBe("human");
   await page.getByTestId("voice-mute").click();

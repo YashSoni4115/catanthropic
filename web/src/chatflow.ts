@@ -3,7 +3,7 @@
 // bot "types", and the replies come one after another: reply 1 600-1800 ms after your line appeared (by its length and
 // the bot's speaking rate), each next reply 700-1500 ms after the previous one finished speaking. Replies and the bots'
 // event lines share one speech queue that waits for each line's SpeechOutput to finish, so a TTS voice (VA8) sets the
-// pacing by its own length with no change here.
+// pacing by its own length; the queue only tells its host when a line is queued (`prepare`: VA8 fetches its audio).
 import "./chatflow.css";
 import type { ChatLine, VoiceState } from "./voice";
 
@@ -65,6 +65,8 @@ export async function postChat(gid: string, text: string, timeoutMs = SEND_TIMEO
 export interface Typing { color: string | null }
 
 export interface QueueHost {
+  /** mute hides the bubbles: lines take the floor silently (Spec VA8: only without voices; with them a muted line
+   * still has its bubble and glow, at text timing) */
   muted(): boolean;
   /** the bot's speaking rate (1.0 is average) */
   rate(color: string): number;
@@ -72,6 +74,8 @@ export interface QueueHost {
   silentMs(l: ChatLine): number;
   /** a reply's turn came: show it in the log */
   reveal(l: ChatLine): void;
+  /** a line joined the queue: get it ready before its turn (Spec VA8: fetch its audio while earlier lines play) */
+  prepare?(l: ChatLine): void;
   /** speak a line (bubble, glow and the SpeechOutput); resolves once the SpeechOutput finished */
   speak(l: ChatLine): Promise<void>;
   /** the typing indicator changed */
@@ -107,6 +111,7 @@ export class SpeechQueue {
   event(l: ChatLine) {
     this.events.push(l);
     while (this.events.length > MAX_QUEUE) this.events.shift();
+    this.host.prepare?.(l);
     this.kick();
   }
 
@@ -116,6 +121,7 @@ export class SpeechQueue {
       const rate = this.host.rate(l.color);
       this.replies.push(k === 0 ? { line: l, earliest: shownAt + firstDelay(l.text, rate), gap: GAP_MS }
         : { line: l, earliest: 0, gap: nextDelay(l.text, rate) });
+      this.host.prepare?.(l);
     });
     this.kick();
   }

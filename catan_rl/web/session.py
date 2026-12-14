@@ -70,6 +70,7 @@ TEST_SEEDS = (range(300600, 300700), range(300800, 300900), range(300900, 301000
               range(301300, 301400))  # test-only (baselines.md: U0, VA0, VA2, VA4, VA5, VA5d)
 TEST_SEEDS += (range(301400, 301500),)  # VA5c chat flow: Playwright games and the timing traces (baselines.md)
 TEST_SEEDS += (range(301500, 301600),)  # VA6 deals: API and Playwright games (baselines.md)
+TEST_SEEDS += (range(301600, 301700),)  # VA8 (TTS) test-only, baselines.md
 PRE_SIGNALS = (ActionType.ROLL, ActionType.MOVE_ROBBER, ActionType.CONFIRM_TRADE)  # VA4 lines that read the old state
 CHAT_MAX_CHARS = 200
 CHAT_MIN_INTERVAL_S = 1.0

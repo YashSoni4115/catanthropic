@@ -41,6 +41,15 @@ test("U3: random seat by default, roll and steal effects render", async ({ page 
   await expect(page.getByTestId("seat")).toHaveValue("r");
   await page.getByTestId("start").click();
   await expect(page.getByTestId("setup-modal")).toHaveCount(0);
+  // The board's first render is one long task under software WebGL (about 1.7-1.9 s on a loaded machine, docs/voice.md
+  // VA8), and the dice overlay lives ~1.5 s: start the effects only once this game's board (with the 3D models, which
+  // rebuild it when they arrive) has been drawn, i.e. two animation frames after it is built.
+  await page.waitForFunction(() => {
+    const app = (window as any).__catan?.app;
+    const sc = app?.scene;
+    return !!app?.state && sc?.lastBoard?.id === app.state.id && (sc.models !== null || sc.modelError !== null);
+  }, undefined, { polling: 50 });
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
   const human = await page.evaluate(() => (window as any).__catan.app.state.human as string);
   await page.evaluate((h) => {
     const app = (window as any).__catan.app;
