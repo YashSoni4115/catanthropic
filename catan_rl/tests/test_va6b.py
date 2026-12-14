@@ -763,6 +763,38 @@ def test_va6b_api_answers_a_threat_and_saves_the_rules(tmp_path):
     assert old.application.config["store"].get(q["id"]).deal_rules == "va6"
 
 
+def test_va6b_server_main_starts_games_with_va6b_rules(monkeypatch):
+    """The PASS action: ``python -m catan_rl.web.app`` (what ``scripts/play.sh`` runs) starts new games with VA6b's
+    rules; ``CATAN_DEAL_RULES`` overrides that and ``--deal-rules`` overrides both; any other value stops it before it
+    serves. Apps made in code (the tests') keep the library default, VA6's rules."""
+    from catan_rl.web import app as W
+    got: List[Any] = []
+    monkeypatch.setattr(W, "start_replier", lambda: None)
+    monkeypatch.setattr(W, "start_tts", lambda after=None: None)
+    monkeypatch.setattr(W, "create_app", lambda store, dist, deals=None, deal_rules=None, **kw: (
+        got.append(deal_rules), SimpleNamespace(run=lambda **k: None))[1])
+
+    def main(argv, env=None):
+        monkeypatch.delenv("CATAN_DEAL_RULES", raising=False)
+        if env is not None:
+            monkeypatch.setenv("CATAN_DEAL_RULES", env)
+        monkeypatch.setattr(sys, "argv", ["app.py", *argv])
+        W.main()
+        return got[-1]
+
+    assert main([]) == "va6b"
+    assert main([], env="va6") == "va6"
+    assert main(["--deal-rules", "va6b"], env="va6") == "va6b"
+    n = len(got)
+    for argv, env in (([], "va7"), ([], ""), (["--deal-rules", "maybe"], "va6b")):
+        with pytest.raises(SystemExit) as e:
+            main(argv, env)
+        assert e.value.code == 2
+    assert len(got) == n  # it never got as far as making the app
+    monkeypatch.delenv("CATAN_DEAL_RULES", raising=False)
+    assert DW.rules(None) == DW.DEFAULT_RULES == "va6"
+
+
 # ---------------------------------------------------------------------------- the eval script
 def _fake_b(n_seeds: int, ext: int, exe: int, car: int) -> List[dict]:
     out = _fake_results(n_seeds, ext, exe)

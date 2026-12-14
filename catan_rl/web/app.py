@@ -1,6 +1,7 @@
 """Flask app: JSON API for browser games plus the built frontend (web/dist).
 
 Run: .venv-rl/bin/python -m catan_rl.web.app [--host 127.0.0.1] [--port 8765] [--deals on|talk|off]
+     [--deal-rules va6|va6b]
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from catan_rl.web.session import (CHAT_MAX_CHARS, OPPONENTS, TEST_SEEDS, ChatRat
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_DEALS = "on"  # Spec VA6 win-rate gate PASS (docs/voice.md): the server's default for new games
-SERVER_DEAL_RULES = "va6"  # Spec VA6b: VA6's rules until the VA6b verdict (PASS: "va6b"; docs/voice.md)
+SERVER_DEAL_RULES = "va6b"  # Spec VA6b win-rate gate PASS (docs/voice.md): the deal rules of new games
 log = logging.getLogger(__name__)
 
 
