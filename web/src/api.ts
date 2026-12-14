@@ -3,7 +3,11 @@ export interface NodeP { id: number; x: number; y: number }
 export interface EdgeP { id: string; a: number; b: number }
 export interface Port { x: number; y: number; resource: string | null; ratio: number; nodes: number[] }
 export interface Board { tiles: Tile[]; nodes: NodeP[]; edges: EdgeP[]; ports: Port[] }
-export interface Target { kind: "node" | "edge" | "tile" | "resource" | "trade"; id?: number | string; victim?: string | null; give?: string; n?: number; get?: string }
+export interface Target {
+  kind: "node" | "edge" | "tile" | "resource" | "trade" | "yop" | "monopoly";
+  id?: number | string; victim?: string | null; give?: string; n?: number; get?: string;
+  res?: string | string[]; // UX1: the cards a Year of plenty (list) or Monopoly (one resource) takes
+}
 export interface Legal { index: number; type: string; group: string; label: string; target: Target | null }
 export interface PlayerRow {
   color: string; kind: string; is_human: boolean; vp: number; cards: number; dev_cards: number;

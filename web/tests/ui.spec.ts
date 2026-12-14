@@ -253,7 +253,16 @@ test("a scripted human plays through the real UI (board clicks, menus, discard, 
       await page.getByTestId("trade-bank").click();
     } else if (g === "play_dev") {
       await page.getByTestId("btn-dev").click();
-      await page.getByTestId(`dev-${a.index}`).click();
+      const kind = a.target?.kind; // UX1: Year of plenty and Monopoly open a picker: pick the cards, then Take
+      if (kind === "yop" || kind === "monopoly") {
+        const pre = kind === "yop" ? "yop" : "mono";
+        const opt = kind === "monopoly" ? a : s.legal.filter((x: any) => x.target?.kind === "yop")
+          .sort((x: any, y: any) => y.target.res.length - x.target.res.length)[0]; // a single card only if the bank has one left
+        used.add(`picker-${pre}`);
+        await page.getByTestId(`dev-${pre}`).click();
+        for (const r of [opt.target.res].flat()) await page.getByTestId(`${pre}-card-${r}`).click();
+        await page.getByTestId(`${pre}-take`).click();
+      } else await page.getByTestId(a.type === "PLAY_KNIGHT_CARD" ? "dev-knight" : "dev-road").click();
     } else {
       await page.getByTestId({ roll: "btn-roll", end: "btn-end", buy_dev: "btn-buy" }[g as "roll"]).click();
     }

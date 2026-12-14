@@ -93,10 +93,12 @@ def describe_action(action, tile_ids: Dict[Any, int]) -> Dict[str, Any]:
         group, label = "play_dev", "Knight"
     elif t == ActionType.PLAY_ROAD_BUILDING:
         group, label = "play_dev", "Road building"
-    elif t == ActionType.PLAY_YEAR_OF_PLENTY:
+    elif t == ActionType.PLAY_YEAR_OF_PLENTY:  # Spec UX1: the pickers read these targets, never the labels
         group, label = "play_dev", "Year of plenty: " + " + ".join(_r(x) for x in v)
+        target = {"kind": "yop", "res": [_r(x) for x in v]}
     elif t == ActionType.PLAY_MONOPOLY:
         group, label = "play_dev", f"Monopoly: {_r(v)}"
+        target = {"kind": "monopoly", "res": _r(v)}
     elif t == ActionType.MOVE_ROBBER:
         coord, victim = v
         group = "robber"
