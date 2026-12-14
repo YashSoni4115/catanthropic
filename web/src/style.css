@@ -102,6 +102,15 @@ button.ghost { background: transparent; }
 #popover[hidden], #tooltip[hidden], #toast[hidden] { display: none; }
 .pop-title { font-family: var(--font-display); font-size: 11px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--violet); padding: 2px 4px 6px; }
 .pop-item { text-align: left; }
+/* Spec UX1: Year of plenty / Monopoly pickers (colonist.io style): the bank's cards, your pick's slots, Take */
+.picker { display: flex; flex-direction: column; gap: 10px; padding: 4px 4px 2px; }
+.pick-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.pick-cards, .pick-slots { display: flex; gap: 8px; }
+.pick-slots { padding: 6px; border: 1px solid rgba(176, 77, 255, 0.45); border-radius: 8px; background: rgba(176, 77, 255, 0.08); box-shadow: inset 0 0 12px rgba(176, 77, 255, 0.18); }
+.pick-arrow { color: var(--violet); font-size: 18px; text-shadow: 0 0 8px var(--violet); }
+.pick-slot.empty { flex: none; width: 40px; height: 56px; border: 1px dashed var(--line); border-radius: 6px; background: rgba(37, 230, 255, 0.04); }
+.picker .rcard[disabled] { opacity: 0.25; filter: grayscale(1); box-shadow: none; cursor: not-allowed; }
+.pick-actions { display: flex; justify-content: flex-end; gap: 8px; }
 #tooltip {
   position: fixed; z-index: 15; pointer-events: none; padding: 4px 8px; font-size: 12px;
   background: rgba(8, 16, 32, 0.92); border: 1px solid var(--cyan); border-radius: 3px;

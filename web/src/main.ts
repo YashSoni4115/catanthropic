@@ -4,6 +4,7 @@ import { HoloScene, PLAYER_COLORS, type MarkerSpec } from "./scene";
 import { TradeUI, cardsText, resCard } from "./trade";
 import { VoiceUI } from "./voice";
 import type { DealPromise } from "./deal";
+import { DevPick, pickOptions, type PickKind } from "./devpick";
 
 const params = new URLSearchParams(location.search);
 const FAST = params.has("fast");
@@ -24,6 +25,13 @@ const DEV_NAME: Record<string, string> = {
   KNIGHT: "Knight", YEAR_OF_PLENTY: "Year of plenty", MONOPOLY: "Monopoly", ROAD_BUILDING: "Road building", VICTORY_POINT: "Victory point",
 };
 const DEV_ICON: Record<string, string> = { KNIGHT: "⚔", YEAR_OF_PLENTY: "✚", MONOPOLY: "◎", ROAD_BUILDING: "⟋", VICTORY_POINT: "★" };
+// Spec UX1: the Play dev menu has one entry per card type; Year of plenty and Monopoly open a picker, the others play at once
+const DEV_PLAYS: { type: string; card: string; id: string; pick?: PickKind }[] = [
+  { type: "PLAY_KNIGHT_CARD", card: "KNIGHT", id: "knight" },
+  { type: "PLAY_ROAD_BUILDING", card: "ROAD_BUILDING", id: "road" },
+  { type: "PLAY_YEAR_OF_PLENTY", card: "YEAR_OF_PLENTY", id: "yop", pick: "yop" },
+  { type: "PLAY_MONOPOLY", card: "MONOPOLY", id: "mono", pick: "monopoly" },
+];
 const KIND_NAME: Record<string, string> = { L2: "L2", value_function: "ValueFn", alpha_beta: "AlphaBeta", weighted_random: "WRandom", human: "You" };
 const LS_KEY = "catanthropic.game";
 // 3x3 pip grids for die faces 1..6 (index 0 unused)
@@ -323,6 +331,14 @@ class App {
     this.popAnchor = anchor;
     anchor?.classList.add("open");
     anchor?.setAttribute("aria-expanded", "true");
+    this.placePopover(at);
+    (pop.querySelector("button:not([disabled])") as HTMLButtonElement | null)?.focus({ preventScroll: true });
+  }
+  popItems: MenuItem[] = [];
+
+  /** Puts the popover above an anchor element (or just below a point), inside the window. */
+  placePopover(at: { x: number; y: number } | HTMLElement) {
+    const pop = $("popover");
     const r = at instanceof HTMLElement ? at.getBoundingClientRect() : { left: at.x, top: at.y, width: 0, height: 0 };
     const pr = pop.getBoundingClientRect();
     let left = r.left + r.width / 2 - pr.width / 2;
@@ -332,19 +348,92 @@ class App {
     top = Math.max(8, top);
     pop.style.left = `${left}px`;
     pop.style.top = `${top}px`;
-    (pop.querySelector("button:not([disabled])") as HTMLButtonElement | null)?.focus({ preventScroll: true });
   }
-  popItems: MenuItem[] = [];
 
   closePopover() {
     const pop = $("popover");
     if (pop.hidden && !this.popAnchor) return;
+    const hadFocus = pop.contains(document.activeElement);
     pop.hidden = true;
     pop.innerHTML = "";
     this.popItems = [];
+    this.pick = null;
     this.popAnchor?.classList.remove("open");
     this.popAnchor?.setAttribute("aria-expanded", "false");
+    if (hadFocus) this.popAnchor?.focus({ preventScroll: true }); // keyboard users land back on the menu's button
     this.popAnchor = null;
+  }
+
+  // ------------------------------------------------------------------ dev card pickers (Spec UX1)
+  pick: DevPick | null = null;
+
+  /** Year of plenty / Monopoly, colonist.io style: pick the cards, then Take sends exactly the matching legal action. */
+  openPicker(kind: PickKind, anchor: HTMLElement) {
+    const options = pickOptions(this.legal("play_dev"), kind);
+    if (!this.canAct() || !options.length) return;
+    this.closePopover();
+    this.tooltip(null, 0, 0);
+    this.pick = new DevPick(kind, options);
+    this.popAnchor = anchor;
+    anchor.classList.add("open");
+    anchor.setAttribute("aria-expanded", "true");
+    $("popover").hidden = false;
+    this.renderPicker();
+  }
+
+  /** Draws the open picker; ``focus`` (a selector) keeps a keyboard user's place, else the first enabled button. */
+  renderPicker(focus?: string) {
+    const p = this.pick, s = this.state;
+    if (!p || !s) return;
+    const yop = p.kind === "yop", pre = yop ? "yop" : "mono";
+    const choice = p.choice();
+    const title = !yop ? "Monopoly: take every card of one resource"
+      : p.size === 2 ? "Year of plenty: take 2 cards from the bank" : "Year of plenty: the bank has 1 card left";
+    const cards = RES.map((r) => {
+      const ok = p.canPick(r);
+      const label = `${ok ? "Pick" : "Can't pick"} ${r}` + (yop ? ` (bank has ${s.bank[r] ?? 0})` : "");
+      return resCard(r, 0, `data-pick="card" data-r="${r}" data-testid="${pre}-card-${r}" ${ok ? "" : "disabled"}`, label);
+    }).join("");
+    const slots = p.slots.map((r, i) => r
+      ? `<button class="rcard res-${r} pick-slot" data-pick="slot" data-i="${i}" data-r="${r}" data-testid="${pre}-slot-${i}" aria-label="${r}: click to put it back" title="Put back"><span aria-hidden="true">${RES_ICON[r]}</span></button>`
+      : `<span class="pick-slot empty" data-r="" data-testid="${pre}-slot-${i}" role="img" aria-label="Empty slot ${i + 1}"></span>`).join("");
+    const take = yop ? "Take" : choice ? `Take all ${choice.res[0]}` : "Take all";
+    const pop = $("popover");
+    pop.innerHTML = `<div class="pop-title">${esc(title)}</div>
+      <div class="picker" data-testid="${pre}-picker" role="group" aria-label="${yop ? "Year of plenty" : "Monopoly"}">
+        <div class="pick-row"><div class="pick-cards" role="group" aria-label="Resources">${cards}</div>
+          <span class="pick-arrow" aria-hidden="true">▸</span><div class="pick-slots" role="group" aria-label="Your pick">${slots}</div></div>
+        <div class="pick-actions"><button class="ghost" data-pick="cancel" data-testid="${pre}-cancel">Cancel</button>
+          <button class="primary" data-pick="take" data-testid="${pre}-take" ${choice ? "" : "disabled"}>${esc(take)}</button></div>
+      </div>`;
+    this.placePopover(this.popAnchor ?? { x: innerWidth / 2, y: innerHeight / 2 });
+    const want = focus ? pop.querySelector<HTMLElement>(`button${focus}:not([disabled])`) : null; // an emptied slot is no button
+    (want ?? pop.querySelector<HTMLElement>("button:not([disabled])"))?.focus({ preventScroll: true });
+  }
+
+  onPickerClick(btn: HTMLButtonElement) {
+    const p = this.pick;
+    if (!p) return;
+    const pre = p.kind === "yop" ? "yop" : "mono";
+    switch (btn.dataset.pick) {
+      case "card": {
+        const r = btn.dataset.r!;
+        if (p.pick(r)) this.renderPicker(p.choice() ? `[data-testid="${pre}-take"]` : `[data-testid="${pre}-card-${r}"]`);
+        break;
+      }
+      case "slot": {
+        if (p.unpick(Number(btn.dataset.i))) this.renderPicker(); // focus goes back to the cards
+        break;
+      }
+      case "cancel": this.closePopover(); break;
+      case "take": {
+        const c = p.choice();
+        if (!c || !this.canAct()) return;
+        this.closePopover();
+        void this.submit(c.index);
+        break;
+      }
+    }
   }
 
   tooltip(label: string | null, x: number, y: number) {
@@ -386,6 +475,7 @@ class App {
     if (!btn || btn.disabled) return;
     const pi = btn.dataset.pop;
     if (pi !== undefined) { const it = this.popItems[Number(pi)]; this.closePopover(); it?.onSelect(); return; }
+    if (btn.dataset.pick) { this.onPickerClick(btn); return; } // UX1: Year of plenty / Monopoly picker
     if (btn.dataset.t) { this.trade.handle(btn); return; } // trade window (bank row, offer, column)
     const act = btn.dataset.act;
     if (!act) return;
@@ -408,9 +498,18 @@ class App {
         this.openPopover(btn, "Build: legal spots glow on the board", items, btn);
         break;
       }
-      case "dev": this.openPopover(btn, "Play a development card", this.legal("play_dev").map((a) => ({
-        label: a.label, testid: `dev-${a.index}`, onSelect: () => void this.submit(a.index),
-      })), btn); break;
+      case "dev": {
+        const plays = this.legal("play_dev");
+        this.openPopover(btn, "Play a development card", DEV_PLAYS.filter((d) => plays.some((a) => a.type === d.type)).map((d) => ({
+          label: DEV_NAME[d.card], testid: `dev-${d.id}`,
+          onSelect: () => {
+            if (d.pick) { this.openPicker(d.pick, btn); return; }
+            const a = this.legal("play_dev").find((x) => x.type === d.type);
+            if (a) void this.submit(a.index);
+          },
+        })), btn);
+        break;
+      }
       case "trade": this.trade.open(); break;
     }
   }

@@ -24,6 +24,9 @@ may carry a promise as its 5th element; the game's ``DealBook`` (attached to the
 VA4: on live actions each bot's own model signals (voice/signals.py: L2's value head on its own view and on the
 others' public views, and its needs) go to the voice director, read-only and computed on first use; just before a
 roll, a robber move or a trade they are frozen for the old state. Replays compute none. Quiet mode is per game.
+
+UX1: a test game (an explicit seed in UX1_DEV_SEEDS, flagged ``test_devs`` and saved with it) starts with the human
+holding one of each playable dev card. No other game is ever changed.
 """
 from __future__ import annotations
 
@@ -79,6 +82,11 @@ NO_REPLY_OFF = "No reply: bot voices are off"
 GAME_ID = re.compile(r"[0-9A-Za-z]{1,64}")  # ids are 16 hex characters; anything longer is not a file we wrote
 EV_RES = {"LUMBER": "wood", "BRICK": "brick", "WOOL": "sheep", "GRAIN": "wheat", "ORE": "ore"}
 LOG_MAX = 300
+# Spec UX1 test-only (baselines.md): a game created with one of these seeds given explicitly (a test) starts with the
+# human holding TEST_DEVS, so the dev card pickers can be tested without playing for the cards. Never any other game.
+UX1_DEV_SEEDS = range(301910, 301930)
+TEST_SEEDS += (UX1_DEV_SEEDS,)
+TEST_DEVS = ("KNIGHT", "YEAR_OF_PLENTY", "MONOPOLY", "ROAD_BUILDING")
 
 
 def seat_order(seed: int) -> List[str]:
@@ -129,10 +137,21 @@ def is_test_seed(seed) -> bool:
     return isinstance(seed, int) and not isinstance(seed, bool) and any(seed in r for r in TEST_SEEDS)
 
 
+def _give_test_devs(state, color: Color) -> None:
+    """Spec UX1 test hook: ``color`` holds one of each TEST_DEVS card, drawn from the deck (so the card totals stay
+    right) and playable from their first turn."""
+    k = f"P{state.color_to_index[color]}"
+    for d in TEST_DEVS:
+        state.development_listdeck.remove(d)
+        state.player_state[f"{k}_{d}_IN_HAND"] += 1
+        state.player_state[f"{k}_{d}_OWNED_AT_START"] = True
+
+
 class GameSession:
     def __init__(self, gid: str, seed: int, human_seat: int, opponents: List[str], actions=None,
                  voice_state: Optional[Dict[str, Any]] = None, voice_backend=None, replier="default", quiet: bool = False,
-                 typed_offers: Optional[List[int]] = None, parse_offers: bool = True, deals: Optional[str] = None):
+                 typed_offers: Optional[List[int]] = None, parse_offers: bool = True, deals: Optional[str] = None,
+                 test_devs: bool = False):
         if not 0 <= human_seat <= 3:
             raise ValueError("human_seat must be 0..3")
         if len(opponents) != 3 or any(o not in OPPONENTS for o in opponents):
@@ -161,6 +180,9 @@ class GameSession:
         self._pending: List[object] = []
         self.env.reset(seed, [None] * 4)
         assert [c.value for c in self.env.game.state.colors] == order, "seat order must depend on the seed only"
+        self.test_devs = bool(test_devs) and seed in UX1_DEV_SEEDS  # Spec UX1: flagged at creation, on its seeds only
+        if self.test_devs:
+            _give_test_devs(self.env.game.state, Color(self.human))
         self.board = static_board(self.env.game.state.board.map)
         self._tile_ids = {c: t.id for c, t in self.env.game.state.board.map.land_tiles.items()}
         self.deals_mode = deal_web.mode(deals)  # VA6: before any action, so a replay rebuilds the deal book
@@ -190,13 +212,14 @@ class GameSession:
     def to_dict(self) -> Dict[str, Any]:
         return {"id": self.gid, "seed": self.seed, "human_seat": self.human_seat,
                 "opponents": self.opponents, "actions": self.actions, "voice": self.voice.to_dict(),
-                "typed_offers": sorted(self.typed_offers), "deals": self.deals_mode}
+                "typed_offers": sorted(self.typed_offers), "deals": self.deals_mode,
+                **({"test_devs": True} if self.test_devs else {})}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any], voice_backend=None) -> "GameSession":
         return cls(d["id"], int(d["seed"]), int(d["human_seat"]), list(d["opponents"]), list(d["actions"]),
                    voice_state=d.get("voice", {}), voice_backend=voice_backend, typed_offers=d.get("typed_offers"),
-                   deals=d.get("deals", "off"))
+                   deals=d.get("deals", "off"), test_devs=d.get("test_devs") is True)
 
     # ------------------------------------------------------------ engine
     @property

@@ -14,8 +14,8 @@ from flask import Flask, Response, abort, jsonify, request, send_from_directory
 from catan_rl.voice import chat_text
 from catan_rl.voice.reply import get_replier, start_replier
 from catan_rl.voice.tts import get_tts, start_tts
-from catan_rl.web.session import (CHAT_MAX_CHARS, OPPONENTS, TEST_SEEDS, ChatRateLimited, GameSession, Store,
-                                  is_test_seed)
+from catan_rl.web.session import (CHAT_MAX_CHARS, OPPONENTS, TEST_SEEDS, UX1_DEV_SEEDS, ChatRateLimited, GameSession,
+                                  Store, is_test_seed)
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_DEALS = "on"  # Spec VA6 win-rate gate PASS (docs/voice.md): the server's default for new games
@@ -77,6 +77,7 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default") -> Flas
             seed = int.from_bytes(os.urandom(4), "little")  # UI games are not evals; never recorded
         elif not is_test_seed(seed):
             return err(400, "seed is test-only (" + ", ".join(f"{r.start}-{r.stop - 1}" for r in TEST_SEEDS) + ")")
+        test_devs = body.get("seed") is not None and seed in UX1_DEV_SEEDS  # Spec UX1: explicit test seeds only
         # quiet mode (Spec VA4): the body's flag, else the voice panel's cookie, so a new game starts the way you left it
         quiet = body.get("quiet", request.cookies.get("catan_voice_quiet") == "1")
         if not isinstance(quiet, bool):
@@ -88,7 +89,7 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default") -> Flas
             return err(400, "deals must be on, talk or off")
         try:
             s = GameSession(os.urandom(8).hex(), seed, int(body.get("human_seat", 0)),
-                            list(body.get("opponents", ["L2", "L2", "L2"])), quiet=quiet, deals=deals)
+                            list(body.get("opponents", ["L2", "L2", "L2"])), quiet=quiet, deals=deals, test_devs=test_devs)
         except (ValueError, TypeError) as e:
             return err(400, str(e))
         store.put(s)

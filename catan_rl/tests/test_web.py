@@ -497,3 +497,78 @@ def test_quiet_mode_endpoint_and_cookie(tmp_path):
     b = create_app(tmp_path / "s", tmp_path / "d").test_client()  # restart: the flag comes from the saved game
     assert b.get(f"/api/games/{gid}").get_json()["voice_quiet"] is True
     assert b.post(f"/api/games/{gid}/voice", json={"quiet": False}).get_json()["voice_quiet"] is False
+
+
+# ---------------------------------------------------------------- dev card pickers (Spec UX1). Seeds 301910-301929.
+def test_ux1_yop_and_monopoly_targets(client):
+    """The pickers read each Year of plenty / Monopoly action's cards from its target, never from its label; the labels
+    and every other action stay as they were. Single-card options (the bank is short) are targets of one card."""
+    from catanatron.models.actions import year_of_plenty_possibilities
+    from catanatron.models.enums import Action
+    from catanatron.models.player import Color
+    from catan_rl.web.board import RES_NAME, describe_action
+    seen = set()
+    for bank in ([19] * 5, [19, 19, 19, 19, 1], [19, 19, 19, 19, 0], [1, 0, 0, 0, 1], [0, 0, 0, 0, 1]):
+        for a in year_of_plenty_possibilities(Color.RED, bank):
+            res = [RES_NAME[x] for x in a.value]
+            seen.add(len(res))
+            assert describe_action(a, {}) == {"type": "PLAY_YEAR_OF_PLENTY", "group": "play_dev",
+                                              "label": "Year of plenty: " + " + ".join(res),
+                                              "target": {"kind": "yop", "res": res}}
+    assert seen == {1, 2}
+    for r in RESOURCES:
+        assert describe_action(Action(Color.RED, ActionType.PLAY_MONOPOLY, r), {}) == {
+            "type": "PLAY_MONOPOLY", "group": "play_dev", "label": f"Monopoly: {RES_NAME[r]}",
+            "target": {"kind": "monopoly", "res": RES_NAME[r]}}
+    p = ux1_first_turn(client, 301913)
+    devs = [a for a in p["legal"] if a["group"] == "play_dev"]
+    assert sorted(a["label"] for a in devs if a["target"] is None) == ["Knight", "Road building"]
+    assert len([a for a in devs if (a["target"] or {}).get("kind") == "yop"]) == 15
+    assert sorted(a["target"]["res"] for a in devs if (a["target"] or {}).get("kind") == "monopoly") == sorted(RES5)
+    s = client.application.config["store"].get(p["id"])  # leak: the targets carry nothing hidden
+    before = json.dumps(s.payload(), sort_keys=True)
+    assert any(_redeal(s.env.game.state, s.human, random.Random(301913 + k)) for k in range(5))
+    assert json.dumps(s.payload(), sort_keys=True) == before
+
+
+def ux1_first_turn(client, seed):
+    """A UX1 game played to the human's first turn (setup: the first legal spot each time)."""
+    p = new(client, seed, 0)
+    while not (p["awaiting"] == "human" and p["prompt"] == "PLAY_TURN"):
+        if p["awaiting"] == "ai":
+            r = client.post(f"/api/games/{p['id']}/step", json={"version": p["version"], "n": 50})
+        else:
+            r = client.post(f"/api/games/{p['id']}/action", json={"version": p["version"], "index": p["legal"][0]["index"]})
+        assert r.status_code == 200, r.get_json()
+        p = r.get_json()
+    return p
+
+
+def test_ux1_test_devs_only_in_explicit_test_games(client, tmp_path, monkeypatch):
+    """The UX1 test hook: a game created with an explicit seed in 301910-301929 starts with the human holding one of
+    each playable dev card, drawn from the deck; a random seed never does, even one in that range; a flag on any other
+    seed is ignored; a non-test game's saved file is unchanged; a test game replays the same after a restart."""
+    import catan_rl.web.app as web_app
+    p = ux1_first_turn(client, 301914)
+    me = next(x for x in p["players"] if x["is_human"])
+    assert me["dev_hand"] == {"KNIGHT": 1, "YEAR_OF_PLENTY": 1, "MONOPOLY": 1, "ROAD_BUILDING": 1, "VICTORY_POINT": 0}
+    assert p["dev_deck"] == 21 and next(x for x in p["players"] if x["is_human"])["dev_cards"] == 4
+    assert {a["type"] for a in p["legal"] if a["group"] == "play_dev"} == {
+        "PLAY_KNIGHT_CARD", "PLAY_YEAR_OF_PLENTY", "PLAY_MONOPOLY", "PLAY_ROAD_BUILDING"}
+    store = client.application.config["store"]
+    assert store.get(p["id"]).to_dict()["test_devs"] is True
+    yop = next(a for a in p["legal"] if (a["target"] or {}).get("res") == ["wood", "ore"])
+    q = client.post(f"/api/games/{p['id']}/action", json={"version": p["version"], "index": yop["index"]}).get_json()
+    assert q["version"] == p["version"] + 1
+    restarted = create_app(tmp_path / "store", tmp_path / "nodist").test_client()  # replays the saved game
+    assert json.dumps(restarted.get(f"/api/games/{p['id']}").get_json(), sort_keys=True) == json.dumps(q, sort_keys=True)
+
+    real = os.urandom
+    monkeypatch.setattr(web_app.os, "urandom", lambda n: (301915).to_bytes(4, "little") if n == 4 else real(n))
+    r = client.post("/api/games", json={"human_seat": 0, "opponents": OPP})  # a random seed that lands in the range
+    assert r.status_code == 200
+    s = store.get(r.get_json()["id"])
+    assert s.seed == 301915 and not s.test_devs and "test_devs" not in s.to_dict()
+    assert r.get_json()["dev_deck"] == 25 and not any(next(x for x in r.get_json()["players"] if x["is_human"])["dev_hand"].values())
+    assert not GameSession("x", 300600, 0, OPP, test_devs=True).test_devs  # the flag means nothing outside the range
+    assert not GameSession("y", 301916, 0, OPP).test_devs  # and the range nothing without the flag
