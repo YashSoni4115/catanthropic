@@ -523,6 +523,7 @@ Branch `voice/chat-flow`, details in docs/voice.md (Spec VA5c and its sections).
 | All Playwright and Python tests green; reviewer APPROVE | Playwright record run 28 of 28, all first try (declared before it ran). The first full run (load 23-26) stays on record: 27 of 28, U3 failed all 4 tries (interleaved under similar load, 16-26: base frontend 2 of 4, this branch 3 of 4). Python 670 passed. APPROVE (round 4) on the condition of green full runs at normal load; with no quiet machine today, round 6 accepted one declared rerun instead; round 7 APPROVE | **PASS** |
 
 - **Timing trace** (reply model on, L2 game seed 301410, paired before/after; fresh seed 301411): on your turn your line showed 316-755 ms after Enter before, 2-23 ms after; replies arrived in the same millisecond as your line before, one by one after (a 3-line exchange at 1.1, 4.5 and 7.5 s). The after-runs ran at load average 18-25 (answers on your turn 0.87-0.99 s after Enter).
+- **Play-test** (PM, 2026-12-13 23:32): Yash play-tested the merged branch (5482ba0) on 2026-12-13, 23:06-23:29 (game f938df57aebd8d74; deals on, voices off): 'solid game honestly, i liked it way more than before great progress'. Play-test: PASS for VA5c and VA6 (with VA5d's hardening in). In that game: 5 bot-to-bot extortion offers (2 accepted, 3 refused), none aimed at Yash; he typed 2 messages and no deals, so the human side of VA6 (his typed deals, threats aimed at him) is not play-tested yet.
 
 ### VA5d: chat fuzz and hardening, test seeds 301300-301399
 
@@ -543,6 +544,8 @@ The labelled subset is the set the fixes were made from, so its 0.911 flatters t
 
 Since the PM's decision of 2026-12-13 20:50 the gate runs in both VA6 deals modes, off (as recorded above) and on (as Yash plays), and both must pass (`scripts/va5d_fuzz.py` runs both by default). First run, the dev seeds 301300-301303 (`runs/VA5d/integration_5_{off,on}`): every gate PASS in both modes, 0 findings, 0 leaks (20,446 and 19,836 probes), labelled 0.911 in both. These are the seeds the gift labels and the gift answers' word rule were written from, so the deals-on pass is expected by design, not a confirmation.
 
+**Play-test** (PM, 2026-12-13 23:32): Yash play-tested the merged branch (5482ba0) on 2026-12-13, 23:06-23:29 (game f938df57aebd8d74; deals on, voices off): 'solid game honestly, i liked it way more than before great progress'. Play-test: PASS for VA5c and VA6 (with VA5d's hardening in). In that game: 5 bot-to-bot extortion offers (2 accepted, 3 refused), none aimed at Yash; he typed 2 messages and no deals, so the human side of VA6 (his typed deals, threats aimed at him) is not play-tested yet.
+
 ### VA6: deals and extortion (branch `voice/deals`), parser gate and the win-rate eval
 
 Details in docs/voice.md (Spec VA6 and its subsections). Parser: the labelled deal set (120 messages, sha256 `f3eb8169...`, committed before any parser code as `4c8be7d`), held-out half scored once on the frozen rules-only parser (`catan_rl/deals/parse.py` sha256 `175f4177...`; `runs/VA6/parser_heldout.json`).
@@ -554,6 +557,8 @@ Details in docs/voice.md (Spec VA6 and its subsections). Parser: the labelled de
 **Parser gate: PASS.** Win-rate eval: PASS (below; pre-registered in docs/voice.md, "VA6 gate definitions").
 
 Known parser misses outside the labelled set (PM, 2026-12-13 22:42; reported, not gated): VA5d corpus f445, f452 and f459, gift requests by VA6's labelling rules that the deal parser doesn't read; they take the normal chat path.
+
+**Play-test** (PM, 2026-12-13 23:32): Yash play-tested the merged branch (5482ba0) on 2026-12-13, 23:06-23:29 (game f938df57aebd8d74; deals on, voices off): 'solid game honestly, i liked it way more than before great progress'. Play-test: PASS for VA5c and VA6 (with VA5d's hardening in). In that game: 5 bot-to-bot extortion offers (2 accepted, 3 refused), none aimed at Yash; he typed 2 messages and no deals, so the human side of VA6 (his typed deals, threats aimed at him) is not play-tested yet.
 
 Trigger change before the pilot (PM decision 2, 2026-12-13 16:55; outcome-blind): only credible threats (c >= 0.5), at most 2 extortion offers per bot per game, at least 4 of its own turns apart; delta and tau stay 0.02; the win-rate gate and its thresholds unchanged. Exposure smoke on the functional-smoke seeds 301500-301519, deal counts only (no winner read: arm A's results saved blinded, the web games never look at one): `scripts/va6_smoke.py --seeds 301500-301519 --workers 4 --out runs/VA6_smoke` (`runs/VA6_smoke/summary.json`, `stdout.log`), run on the trigger code of this commit.
 
