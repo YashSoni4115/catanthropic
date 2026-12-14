@@ -4,6 +4,8 @@
 // messages. Test seeds 301390-301392 (VA5d test-only range 301300-301399). The Python harness (scripts/va5d_fuzz.py)
 // covers the API side. Since VA5c (merged after VA5d) your line shows at once (the optimistic echo, also checked here as
 // text) and goes out through an outbox (one a second, at most 3 waiting); the server's own 429 is checked at the API.
+// With PW_DEALS=on (playwright.config.ts) the test server starts its games with VA6's deals on, so every accepted case
+// also goes through the deal path first (PM, 2026-12-13); the default is off.
 import { expect, test, type APIRequestContext, type Page, type Request } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
