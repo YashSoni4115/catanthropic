@@ -11,6 +11,12 @@ Each row: ``id``, ``cat`` (the category, ``CATS``), ``text`` (the raw message, s
   ``{give, get, to}`` from the writer's side (VA5 label rules), or "?" (unclear: reported, never gated). Not offers
   by the VA5 rules: a target that is the writer or not in the game, refusals and take-backs, bank or port talk, and
   counts that can't be read exactly (0, negative, fractions, "all", exponents, words above four).
+- ``gift`` (added 2026-12-13 by the PM's decision of 20:50 to exactly the 7 rows VA6's deal parser reads as gift
+  requests, the only rows changed since the corpus was written): ``{get, to}``, what is asked and from whom, by VA6's
+  labelling rules (``catan_rl/deals/labels.py``). By those rules f445, f452 and f459 ask for cards for nothing too, but
+  VA6's parser doesn't read them as gift requests (they get no gift answer), so they stay unlabelled. Still a non-offer
+  (``offer`` None): with deals off nothing may be drafted; with deals on (as Yash plays) the answering bot's gift answer
+  may come with a counter trade, the one draft such a row may get (it gives what was asked, from the bot asked).
 - ``label`` (the labelled subset): ``{act, targets, addressee}`` by the VA5b definitions
   (``understand_labels``), or ``{act: "offer", give, get, to}`` for an offer (the draft must equal it). For fuzzed
   text the labels say what a player reading it at this table means:

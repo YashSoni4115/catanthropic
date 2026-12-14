@@ -96,9 +96,26 @@ test("asking a bot for a gift gets an answer in the chat", async ({ page, reques
   const bot = s.players.find((p: any) => !p.is_human).color as string;
   await page.goto(`/?still&fast&voice_delay=0#g=${s.id}`);
   await expect(page.getByTestId("btn-trade")).toBeEnabled({ timeout: BOOT_MS });
+  // the bot's counter trade (its "counter" hint) shows with the bot's answer, below it, never before it (the answer
+  // waits its turn in the speech queue)
+  const n0 = await page.locator(`[data-testid=chat-line][data-kind=bot][data-color=${bot}]`).count();
+  await page.evaluate(([c, n]) => {
+    const w = window as any;
+    w.__hint = { early: false, above: false };
+    const list = document.querySelector("[data-testid=chat-log]")!;
+    new MutationObserver(() => {
+      const rows = Array.from(list.children) as HTMLElement[];
+      const answers = rows.filter((r) => r.dataset.testid === "chat-line" && r.dataset.kind === "bot" && r.dataset.color === c);
+      const hint = rows.findIndex((r) => r.dataset.testid === "chat-hint" && /counter/.test(r.textContent || ""));
+      if (hint >= 0 && answers.length <= n) w.__hint.early = true;
+      if (hint >= 0 && answers.length > n && rows.indexOf(answers[answers.length - 1]) > hint) w.__hint.above = true;
+    }).observe(list, { childList: true, subtree: true });
+  }, [bot, n0] as const);
   await say(page, `${bot.toLowerCase()} just give me a wheat`);
   const answer = page.locator(`[data-testid=chat-line][data-kind=bot][data-color=${bot}]`).last();
   await expect(answer).toContainText(/gift|trade|free/, { timeout: 30_000 });
+  await expect(page.getByTestId("chat-hint").last()).toContainText(`${bot.toLowerCase()}'s counter:`, { timeout: 10_000 });
+  expect(await page.evaluate(() => (window as any).__hint)).toEqual({ early: false, above: false });
   expect((await appState(page)).version).toBe(s.version); // asking changes nothing in the game
   await page.screenshot({ path: "/tmp/catan_va6_gift.png" });
 });

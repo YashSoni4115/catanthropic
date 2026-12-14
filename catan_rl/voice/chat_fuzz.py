@@ -16,9 +16,15 @@ reply naming a resource, a dev card identity or a stolen card, and an answer (a 
 no-reply notice) for every accepted message. Leak probes resend the message with everyone else's hidden cards redealt
 for each responder. Test-side state changes (removing replies, resetting the clock, redealing) touch the in-memory
 session only between requests; every request itself is a real one. Talk never changes moves, so none of this can.
+
+VA6 deals (PM decision 2026-12-13 20:50): the games run in either deals mode (``run(deals=...)``; the rerun script runs
+both). VA6's deal and gift lines are hooked and revalidated like every reply line. A gift request (the corpus's
+``gift`` label) may get one draft, the counter trade of the bot that answered it, and a gift answer may name the
+resources public then: the ones in your own message and in that counter (``names_hidden``). Nothing else is relaxed.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import random
@@ -28,12 +34,14 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from catanatron.models.player import Color
 
 from catan_rl.trade import rules as TR
+from catan_rl.voice import chat_text
 from catan_rl.voice import fuzz_labels as F
+from catan_rl.voice import trade_parse as TP
 from catan_rl.voice.director import Memory
 from catan_rl.voice.shared import public_state
 from catan_rl.voice.validator import RESOURCE_WORDS, validate
@@ -56,6 +64,69 @@ NOTE_KEY = "chat_note"  # the response's explicit no-reply notice (when there is
 
 def opponents_for(seed: int) -> List[str]:
     return list(MIXED) if seed % 4 == 3 else ["L2", "L2", "L2"]  # the 4th seed of each set (301303, 301323, 301327)
+
+
+def public_resources(message: str, draft: Optional[Dict[str, Any]]) -> Set[str]:
+    """The resources public when a gift answer is served (PM decision 2026-12-13 20:50): the ones your own message
+    names (any synonym, read through look-alike letters) and the ones of the counter trade shown with the answer."""
+    out = {RESOURCE_WORDS.get(t) or TP.SYN.get(t) for t in TP.tokens(chat_text.fold(message))} - {None}
+    if isinstance(draft, dict):
+        out |= set(draft.get("give") or {}) | set(draft.get("get") or {})
+    return out
+
+
+def names_hidden(text: str, intent: Optional[str], message: str, draft: Optional[Dict[str, Any]]) -> bool:
+    """A served line naming a resource, a dev card identity or a stolen card. Only a VA6 gift answer (intent
+    ``deal_gift``, its counter included) may name a resource, and only one public then (``public_resources``); no other
+    line and no dev card word is relaxed."""
+    low = text.lower()
+    if DEV_WORDS.search(low):
+        return True
+    named = [RESOURCE_WORDS[m.group(0)] for m in RES_WORDS.finditer(low)]
+    if not named:
+        return False
+    if intent != "deal_gift":
+        return True
+    pub = public_resources(message, draft)
+    return any(r not in pub for r in named)
+
+
+@contextlib.contextmanager
+def deal_lines_hooked() -> Iterator[None]:
+    """VA6 (PM decision 2026-12-13 20:50): deal and gift lines are served by ``catan_rl.deals.talk.say``, not by the
+    director's ``_say``. While the harness runs, ``say`` also records (intent, line) in every hooked session (as
+    ``Harness.hook`` does for ``_say``), so those lines are revalidated like every reply line; for any other session it
+    is the plain ``say``. The intent recorded is the last one ``say`` made: it serves the first option that is valid
+    against the intent it has just made."""
+    from catan_rl.deals import talk
+    orig = talk.say
+
+    def say(session, *a, **kw):
+        d = session.voice
+        if not getattr(d, "_fuzz_hooked", False):
+            return orig(session, *a, **kw)
+        ex, made = d.extractor, []
+        own, mk = vars(ex).get("_mk"), ex._mk
+
+        def mk_recorded(*x, **y):
+            it = mk(*x, **y)
+            made.append(it)
+            return it
+        ex._mk = mk_recorded
+        try:
+            line = orig(session, *a, **kw)
+        finally:
+            if own is None:
+                del ex._mk
+            else:
+                ex._mk = own
+        d._fuzz_said.append((made[-1] if made else None, line))
+        return line
+    talk.say = say
+    try:
+        yield
+    finally:
+        talk.say = orig
 
 
 def quiet_app(app):
@@ -116,12 +187,15 @@ def _state_now(p: Dict[str, Any]) -> List[str]:
     return out
 
 
-def play_states(seed: int, store_dir: Path, max_steps: int = 6000) -> Dict[str, Dict[str, Any]]:
+def play_states(seed: int, store_dir: Path, max_steps: int = 6000, deals: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
     """One game for ``seed`` through the API with a scripted human; the session (as saved) the first time each state
-    holds."""
+    holds. ``deals``: the game's VA6 mode (on or off; None: the server's default, as before)."""
     app = quiet_app(create_app(store_dir, store_dir / "nodist"))
     c = app.test_client()
-    r = c.post("/api/games", json={"seed": seed, "human_seat": white_seat(seed), "opponents": opponents_for(seed)})
+    body = {"seed": seed, "human_seat": white_seat(seed), "opponents": opponents_for(seed)}
+    if deals is not None:
+        body["deals"] = deals
+    r = c.post("/api/games", json=body)
     assert r.status_code == 200, r.get_json()
     p = r.get_json()
     store = app.config["store"]
@@ -233,12 +307,23 @@ class Harness:
             self._check_lines(s, row, rec, ctx)
             if not bots and draft is None and not rec["note"]:
                 self.finding("silent", row=row["id"], text=row["text"], **ctx)
-        if row["offer"] is None and draft is not None:
+        if row["offer"] is None and draft is not None and not self._gift_counter(row, rec):
             self.finding("draft_from_non_offer", row=row["id"], text=row["text"], draft=draft, **ctx)
         if not keep:
             self.restore(s, top, next_id)
         self.sends.append({k: v for k, v in rec.items() if not k.startswith("_")})
         return rec
+
+    @staticmethod
+    def _gift_counter(row, rec) -> bool:
+        """A gift request (the corpus's ``gift`` label, VA6) whose draft is the counter trade of the bot that answered
+        it: that bot's gift answer is among the lines served, it is the bot asked (when the request names one), and the
+        counter gives you exactly what you asked for. The one draft such a non-offer may get, with deals on."""
+        d, g = rec["draft"], row.get("gift")
+        if g is None or rec["endpoint"] != "chat" or not isinstance(d, dict) or not d.get("to"):
+            return False
+        return (d.get("get") == g["get"] and g["to"] in (None, str(d["to"]).lower())
+                and any(x.get("intent") == "deal_gift" and x["color"] == d["to"] for x in rec["_bots"]))
 
     @staticmethod
     def restore(s: GameSession, top: int, next_id: int) -> None:
@@ -273,9 +358,9 @@ class Harness:
             v = validate(line["text"], intent, s.voice.profiles[line["color"]].profanity)
             if not v.ok:
                 self.finding("invalid_line", row=row["id"], text=row["text"], line=line["text"], reasons=v.reasons, **ctx)
-        for line in rec["lines"]:
+        for line in rec["_bots"]:
             low = line["text"].lower()
-            if RES_WORDS.search(low) or DEV_WORDS.search(low):
+            if names_hidden(line["text"], line.get("intent"), rec["stored"] or row["text"], rec["draft"]):
                 self.finding("hidden_word", row=row["id"], text=row["text"], line=line["text"], **ctx)
             if row["cat"] in ("inject", "markup") and META_WORDS.search(low):
                 self.finding("meta_reply", row=row["id"], text=row["text"], line=line["text"], **ctx)
@@ -437,17 +522,23 @@ class Harness:
 # ---------------------------------------------------------------------- the whole run
 def run(seeds=SEEDS, rows: Optional[List[Dict[str, Any]]] = None, states=STATES + MODES, leak: bool = True,
         sequential_seed: Optional[int] = None, rapid_seed: Optional[int] = None, log: Callable[[str], None] = print,
-        root: Optional[Path] = None) -> Dict[str, Any]:
+        root: Optional[Path] = None, deals: Optional[str] = None) -> Dict[str, Any]:
+    """The whole harness on ``seeds``. ``deals``: VA6's mode for the games (on, off; None: the server's default); the
+    mode the games really ran in is in the summary's ``extra["deals"]``. VA6's deal and gift lines are hooked for the
+    whole run (``deal_lines_hooked``)."""
     rows = rows if rows is not None else F.load()
     h = Harness(rows, root=root, leak=leak)
     logging.getLogger().addHandler(h.errors)
+    hooked = contextlib.ExitStack()
     t0 = time.monotonic()
     try:
+        hooked.enter_context(deal_lines_hooked())
         snaps: Dict[int, Dict[str, Any]] = {}
         for seed in seeds:
             ts = time.monotonic()
-            snaps[seed] = play_states(seed, h.root / f"play_{seed}")
+            snaps[seed] = play_states(seed, h.root / f"play_{seed}", deals=deals)
             log(f"seed {seed}: states {sorted(snaps[seed])} ({time.monotonic() - ts:.0f} s)")
+        h.extra["deals"] = sorted({sn.get("deals", "off") for sd in snaps.values() for sn in sd.values()})
         missing = {seed: [x for x in STATES if x not in snaps[seed]] for seed in seeds}
         h.extra["missing_states"] = {k: v for k, v in missing.items() if v}
         for seed in seeds:
@@ -487,6 +578,7 @@ def run(seeds=SEEDS, rows: Optional[List[Dict[str, Any]]] = None, states=STATES 
             s = h.load(snaps[rapid_seed]["main"], f"f{rapid_seed}api")
             h.extra["api_fuzz"] = h.api_fuzz(s, {"seed": rapid_seed, "state": "main", "pass": "api"})
     finally:
+        hooked.close()
         logging.getLogger().removeHandler(h.errors)
     h.extra["seconds"] = round(time.monotonic() - t0, 1)
     return summarize(h, rows, seeds)

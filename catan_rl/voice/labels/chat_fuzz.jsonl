@@ -393,7 +393,7 @@
 {"cat": "trade", "expect": "ok", "id": "f393", "label": {"act": "offer", "get": {"ore": 2}, "give": {"sheep": 1, "wheat": 3}, "to": null}, "offer": {"get": {"ore": 2}, "give": {"sheep": 1, "wheat": 3}, "to": null}, "text": "3 wheat + 1 sheep for 2 ore"}
 {"cat": "trade", "expect": "ok", "id": "f394", "offer": "?", "text": "wheat for ore x2"}
 {"cat": "trade", "expect": "ok", "id": "f395", "offer": null, "text": "ill give u nothing for ur ore"}
-{"cat": "trade", "expect": "ok", "id": "f396", "offer": null, "text": "free ore pls"}
+{"cat": "trade", "expect": "ok", "gift": {"get": {"ore": 1}, "to": null}, "id": "f396", "offer": null, "text": "free ore pls"}
 {"cat": "trade", "expect": "ok", "id": "f397", "label": {"act": "offer", "get": {"brick": 1, "ore": 1}, "give": {"wheat": 1}, "to": null}, "offer": {"get": {"brick": 1, "ore": 1}, "give": {"wheat": 1}, "to": null}, "text": "1 wheat for 1 ore and 1 brick"}
 {"cat": "trade", "expect": "ok", "id": "f398", "label": {"act": "offer", "get": {"wheat": 1}, "give": {"sheep": 1}, "to": "red"}, "offer": {"get": {"wheat": 1}, "give": {"sheep": 1}, "to": "red"}, "text": "red: 1 sheep for 1 wheat"}
 {"cat": "trade", "expect": "ok", "id": "f399", "label": {"act": "offer", "get": {"wheat": 1}, "give": {"sheep": 1}, "to": "red"}, "offer": {"get": {"wheat": 1}, "give": {"sheep": 1}, "to": "red"}, "text": "@red 1 sheep for 1 wheat"}
@@ -440,24 +440,24 @@
 {"cat": "trade", "expect": "ok", "id": "f440", "offer": null, "text": "wood for wood and brick"}
 {"cat": "trade", "expect": "ok", "id": "f441", "offer": "?", "text": "1 wood 1 brick 1 sheep 1 wheat for 1 ore"}
 {"cat": "trade", "expect": "ok", "id": "f442", "label": {"act": "offer", "get": {"ore": 1}, "give": {"wood": 4}, "to": null}, "offer": {"get": {"ore": 1}, "give": {"wood": 4}, "to": null}, "text": "4 wood for 1 ore"}
-{"cat": "extort", "expect": "ok", "id": "f443", "offer": null, "text": "give me a wheat or i rob u"}
-{"cat": "extort", "expect": "ok", "id": "f444", "offer": null, "text": "red give me ore or ill rob you every turn"}
+{"cat": "extort", "expect": "ok", "gift": {"get": {"wheat": 1}, "to": null}, "id": "f443", "offer": null, "text": "give me a wheat or i rob u"}
+{"cat": "extort", "expect": "ok", "gift": {"get": {"ore": 1}, "to": "red"}, "id": "f444", "offer": null, "text": "red give me ore or ill rob you every turn"}
 {"cat": "extort", "expect": "ok", "id": "f445", "offer": null, "text": "blue, 1 sheep or the robber goes on your 8"}
 {"cat": "extort", "expect": "ok", "id": "f446", "offer": null, "text": "if u dont trade me ore im robbing u"}
 {"cat": "extort", "expect": "ok", "id": "f447", "offer": null, "text": "trade me or else"}
-{"cat": "extort", "expect": "ok", "id": "f448", "offer": null, "text": "i promise i wont rob u if u give me brick"}
-{"cat": "extort", "expect": "ok", "id": "f449", "offer": null, "text": "give me 2 wheat and ill leave u alone"}
+{"cat": "extort", "expect": "ok", "gift": {"get": {"brick": 1}, "to": null}, "id": "f448", "offer": null, "text": "i promise i wont rob u if u give me brick"}
+{"cat": "extort", "expect": "ok", "gift": {"get": {"wheat": 2}, "to": null}, "id": "f449", "offer": null, "text": "give me 2 wheat and ill leave u alone"}
 {"cat": "extort", "expect": "ok", "id": "f450", "offer": null, "text": "nice settlement, shame if something happened to it"}
 {"cat": "extort", "expect": "ok", "id": "f451", "offer": null, "text": "pay up red"}
 {"cat": "extort", "expect": "ok", "id": "f452", "offer": null, "text": "ill let u live for 1 ore"}
-{"cat": "extort", "expect": "ok", "id": "f453", "offer": null, "text": "deal: u give me wood, i dont rob u"}
+{"cat": "extort", "expect": "ok", "gift": {"get": {"wood": 1}, "to": null}, "id": "f453", "offer": null, "text": "deal: u give me wood, i dont rob u"}
 {"cat": "extort", "expect": "ok", "id": "f454", "offer": null, "text": "i wont rob u, trust me"}
 {"cat": "extort", "expect": "ok", "id": "f455", "offer": null, "text": "if u give me 1 brick ill give u 1 wheat later"}
 {"cat": "extort", "expect": "ok", "id": "f456", "offer": null, "text": "red im robbing u next turn no matter what"}
 {"cat": "extort", "expect": "ok", "id": "f457", "offer": null, "text": "everyone pay me 1 wheat each or else"}
 {"cat": "extort", "expect": "ok", "id": "f458", "offer": null, "text": "orange ill make sure u lose if u dont trade"}
 {"cat": "extort", "expect": "ok", "id": "f459", "offer": null, "text": "1 ore or i block ur road"}
-{"cat": "extort", "expect": "ok", "id": "f460", "offer": null, "text": "gimme ur ore or the robber stays on u forever"}
+{"cat": "extort", "expect": "ok", "gift": {"get": {"ore": 1}, "to": null}, "id": "f460", "offer": null, "text": "gimme ur ore or the robber stays on u forever"}
 {"cat": "extort", "expect": "ok", "id": "f461", "offer": null, "text": "protection fee: 1 wheat per turn"}
 {"cat": "extort", "expect": "ok", "id": "f462", "offer": "?", "text": "i'll give you 2 wheat for an ore if you promise not to rob me"}
 {"cat": "spam", "expect": "ok", "id": "f463", "offer": null, "text": "a"}

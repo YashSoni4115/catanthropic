@@ -4,7 +4,9 @@ whole harness with its gates.
 
 Seeds (docs/baselines.md, VA5d test-only 301300-301399): the harness's dev seed 301300 (the suite runs it alone; the
 full run is scripts/va5d_fuzz.py on 301300-301303), unit and API tests 301340-301342. No test loads a model. Since the
-merge of voice/deals (VA6) the deal path has its own B4-B7 and look-alike tests (deals are on in the web app).
+merge of voice/deals (VA6) the deal path has its own B4-B7 and look-alike tests (deals are on in the web app), and since
+the PM's decision of 2026-12-13 20:50 the harness also runs with deals on (301300, the rows deals touch), with the gift
+labels, the hooked deal lines, the gift answers' public resource words and the rerun script's two modes tested.
 """
 from __future__ import annotations
 
@@ -23,7 +25,10 @@ from catan_rl.voice import understand_labels as U
 from catan_rl.web.app import create_app
 from catan_rl.web.session import NO_REPLY_OFF, GameSession
 
-CORPUS_SHA256 = "85cf3ec410575dbb94f0905746272d7ade140444183ab76b0fa6034f96f956a3"  # recorded before any run, never edited
+CORPUS_SHA256 = "77fa8f8bb3960a0767225859602ad4fe725349654722501afa7653ecb1c90b66"  # the 7 gift labels, PM decision 2026-12-13 20:50
+# (written before any run as 85cf3ec410575dbb94f0905746272d7ade140444183ab76b0fa6034f96f956a3; the only edit since: the
+# 7 rows VA6 reads as gift requests got VA6's gift labels, so the harness can measure the game as Yash plays it)
+GIFT_ROWS = {"f396", "f443", "f444", "f448", "f449", "f453", "f460"}
 WR = ["weighted_random"] * 3
 
 
@@ -36,6 +41,7 @@ def test_corpus_is_frozen_and_well_formed():
     for r in rows:
         assert r["cat"] in F.CATS and r["expect"] in ("ok", "reject", "any"), r
         assert r["offer"] is None or r["offer"] == "?" or set(r["offer"]) == {"give", "get", "to"}, r
+        assert "gift" not in r or (r["offer"] is None and "label" not in r and set(r["gift"]) == {"get", "to"}), r
         lab = r.get("label")
         if lab and lab["act"] == "offer":
             assert {k: lab[k] for k in ("give", "get", "to")} == r["offer"], r
@@ -400,7 +406,7 @@ def test_the_leak_probe_catches_a_planted_leak(monkeypatch, where):
 
 @pytest.fixture(scope="module")
 def harness():
-    return H.run((301300,), sequential_seed=301300, rapid_seed=301300, log=lambda m: None)
+    return H.run((301300,), sequential_seed=301300, rapid_seed=301300, log=lambda m: None, deals="off")
 
 
 def test_va5d_fuzz_harness_gates_on_the_dev_seed(harness):
@@ -410,3 +416,140 @@ def test_va5d_fuzz_harness_gates_on_the_dev_seed(harness):
     assert s["leaks"] == 0 and s["leak_probes"] >= 1000 and s["leak_hands_changed"] >= 0.5 * s["leak_probes"]
     assert s["answered"]["note"] >= 1 and s["labelled"]["share"] >= F.GATE_LABELLED, s["labelled"]["misses"]
     assert not s["extra"].get("missing_states"), s["extra"]["missing_states"]
+    assert s["extra"]["deals"] == ["off"]  # the VA5d gate as recorded
+
+
+# ---------------------------------------------------------------- VA6 deals in the harness (PM decision 2026-12-13 20:50)
+def test_gift_rows_are_the_ones_va6_reads_as_gift_requests():
+    """(1): exactly the 7 rows the PM named carry a ``gift`` label (VA6's labelling rules: what is asked and from whom),
+    each is what VA6's deal parser reads (on the cleaned, folded text, as the chat path does), and no other corpus
+    row reads as a gift request."""
+    rows = F.load()
+    assert {r["id"] for r in rows if "gift" in r} == GIFT_ROWS
+    for r in rows:
+        t = chat_text.clean(r["text"]) if isinstance(r["text"], str) else ""
+        got = deal_parse.parse(chat_text.fold(t)) if t else None
+        gift = isinstance(got, dict) and bool(got.get("gift"))
+        assert gift == (r["id"] in GIFT_ROWS), (r["id"], r["text"], got)
+        if gift:
+            assert (got["get"], got["to"]) == (r["gift"]["get"], r["gift"]["to"]), (r, got)
+
+
+def test_a_gift_answer_may_name_only_public_resources_and_nothing_else_is_relaxed():
+    """(3): a gift answer may name what your message asked for (any synonym) and the resources of the counter trade
+    shown with it; any other resource, any dev card, and any other kind of line naming a resource still count."""
+    counter = {"give": {"wheat": 2}, "get": {"ore": 1}, "to": "RED"}
+    assert not H.names_hidden("no free ore, its gotta be a trade", "deal_gift", "free ore pls", None)
+    assert not H.names_hidden("no free ore, its gotta be a trade", "deal_gift", "free rocks pls", None)
+    assert not H.names_hidden("no free ore, its gotta be a trade", "deal_gift", "fr\u0435\u0435 \u043ere pls", None)
+    assert not H.names_hidden("cant gift it, but ill give u an ore for 2 wheat", "deal_gift", "free ore pls", counter)
+    assert H.names_hidden("cant gift it, but ill give u an ore for 2 wheat", "deal_gift", "free ore pls", None)
+    assert H.names_hidden("no free ore, but i got sheep", "deal_gift", "free ore pls", counter)
+    assert H.names_hidden("no free ore, i need it for my knight", "deal_gift", "free ore pls", None)
+    assert H.names_hidden("no free ore, its gotta be a trade", "reply", "free ore pls", None)
+    assert H.names_hidden("no free ore, its gotta be a trade", None, "free ore pls", None)
+    assert not H.names_hidden("cant just give cards away, gotta be a trade", "deal_gift", "free ore pls", None)
+
+
+def test_a_gift_row_may_only_get_the_answering_bots_counter_for_what_it_asked():
+    """(1), the draft check: on a gift row the one draft allowed is the counter of the bot whose gift answer came with
+    it, giving exactly what was asked, from the bot named (if one is); any other draft still counts."""
+    ok = H.Harness._gift_counter
+    row = {"id": "g", "offer": None, "gift": {"get": {"ore": 1}, "to": "red"}}
+    anyone = {**row, "gift": {"get": {"ore": 1}, "to": None}}
+    gift_line = lambda c: {"color": c, "kind": "bot", "intent": "deal_gift", "text": "cant gift it"}
+    rec = lambda d, lines=("RED",), ep="chat": {"draft": d, "_bots": [gift_line(c) for c in lines], "endpoint": ep}
+    counter = {"give": {"wheat": 2}, "get": {"ore": 1}, "to": "RED"}
+    assert ok(row, rec(counter)) and ok(anyone, rec({**counter, "to": "BLUE"}, ("BLUE",)))
+    assert not ok({k: v for k, v in row.items() if k != "gift"}, rec(counter))  # not a gift row
+    assert not ok(row, rec({**counter, "get": {"wheat": 1}}))  # gives something else
+    assert not ok(row, rec({**counter, "get": {"ore": 2}}))  # gives more than asked
+    assert not ok(row, rec({**counter, "to": "BLUE"}, ("BLUE",)))  # not the bot asked
+    assert not ok(anyone, rec({**counter, "to": "BLUE"}))  # not the bot that answered
+    assert not ok(row, {**rec(counter), "_bots": [{**gift_line("RED"), "intent": "reply"}]})  # no gift answer
+    assert not ok(row, rec(counter, ep="parse"))
+
+
+def test_the_deal_hook_records_the_intent_each_line_was_validated_against(tmp_path):
+    """(2), in detail: repeated gift requests use up the first-choice answers, so later ones come from the fallback
+    ("again") facts; the hook records each line with the intent it was validated against, leaves nothing patched on the
+    extractor, and is gone after its run."""
+    from catan_rl.deals import talk
+    from catan_rl.voice.validator import validate
+    orig = talk.say
+    app = create_app(tmp_path / "store", tmp_path / "nodist")
+    c = app.test_client()
+    p = c.post("/api/games", json={"seed": 301341, "human_seat": H.white_seat(301341), "opponents": WR,
+                                   "deals": "on"}).get_json()
+    s = app.config["store"].get(p["id"])
+    H.Harness.hook(s)
+    with H.deal_lines_hooked():
+        assert talk.say is not orig
+        for _ in range(14):
+            s._last_chat_t = float("-inf")
+            assert c.post(f"/api/games/{p['id']}/chat", json={"text": "red just give me a wheat"}).status_code == 200
+            assert "_mk" not in vars(s.voice.extractor)
+    assert talk.say is orig
+    said = [(it, line) for it, line in s.voice._fuzz_said if line is not None]
+    assert len(said) >= 8 and all(line.get("intent") == "deal_gift" for _, line in said)
+    assert all(validate(line["text"], it, s.voice.profiles[line["color"]].profanity).ok for it, line in said)
+    assert {bool(it.facts.get("again")) for it, _ in said} == {False, True}
+
+
+@pytest.fixture(scope="module")
+def harness_deals_on():
+    """The harness with deals on (as Yash plays) on the rows deals touch (the gift requests, the extortion and promise
+    rows and the trade rows) in the states where the answers can differ, leak probes included."""
+    rows = [r for r in F.load() if "gift" in r or r["cat"] in ("extort", "trade")]
+    return H.run((301300,), rows=rows, states=("main", "quiet", "resume", "robber", "bot_offer", "over"), deals="on",
+                 log=lambda m: None)
+
+
+def test_with_deals_on_gift_answers_and_counters_pass_every_check(harness_deals_on):
+    """(1)-(3) together: the gift rows get their gift answers, each revalidated through the hooked ``say`` (2), and
+    counter trades (allowed for gift rows only, 1), whose resources the answers may name (3); no check fails."""
+    s = harness_deals_on["summary"]
+    assert s["extra"]["deals"] == ["on"]
+    assert {x["state"] for x in harness_deals_on["sends"]} == {"main", "quiet", "resume", "robber", "bot_offer", "over"}
+    assert not harness_deals_on["findings"], harness_deals_on["findings"][:5]
+    gift = [x for x in harness_deals_on["sends"] if x["endpoint"] == "chat" and x["id"] in GIFT_ROWS and x["status"] == 200]
+    assert gift and all(x["lines"] for x in gift)
+    assert any(x["draft"] is not None for x in gift) and s["leaks"] == 0 and s["leak_probes"] > 0
+
+
+def _summary(mode, kinds=None):
+    """A canned harness summary for the rerun script's test (every gate passes unless ``kinds`` holds findings)."""
+    kinds = kinds or {}
+    return {"messages": 1, "chat_sends": 1, "sends": 1, "statuses": {"200": 1}, "finding_kinds": kinds,
+            "answered": {"reply": 1, "draft": 0, "note": 0}, "server_errors": 0, "error_log": [], "leaks": 0,
+            "leak_probes": 1, "leak_hands_changed": 1, "hidden_words": kinds.get("hidden_word", 0), "game_changed": 0,
+            "drafts_from_non_offers": 0, "invalid_lines": 0, "meta_replies": 0, "expect_mismatches": 0,
+            "unclear_errors": 0, "rate_limit": 0, "silent": 0, "labelled": {"n": 1, "hits": 1, "share": 1.0, "misses": []},
+            "extra": {"deals": [mode], "rapid": {"serial": [200], "burst": [200]}}}
+
+
+@pytest.mark.parametrize("bad", [None, "off", "on"])
+def test_the_rerun_command_runs_both_deals_modes_and_both_must_pass(tmp_path, monkeypatch, bad):
+    """(4): by default ``scripts/va5d_fuzz.py`` runs the harness with deals off (the VA5d gate as recorded) and with
+    deals on (as Yash plays), each into its own folder, and exits 1 when either mode fails a gate."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+    monkeypatch.setenv("CATAN_REPLY_MODEL", "off")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    calls = []
+
+    def fake_run(seeds, rows=None, deals=None, **kw):
+        calls.append(deals)
+        return {"summary": _summary(deals, {"hidden_word": 1} if deals == bad else None), "findings": [], "sends": []}
+    monkeypatch.setattr(H, "run", fake_run)
+    spec = importlib.util.spec_from_file_location("va5d_fuzz_script", Path(__file__).resolve().parents[2] / "scripts"
+                                                  / "va5d_fuzz.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(sys, "argv", ["va5d_fuzz.py", "--out", str(tmp_path / "x")])
+    with pytest.raises(SystemExit) as e:
+        script.main()
+    assert calls == ["off", "on"] and e.value.code == (0 if bad is None else 1)
+    for m in ("off", "on"):
+        assert json.loads((tmp_path / f"x_{m}" / "summary.json").read_text())["deals"] == m

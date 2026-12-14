@@ -563,6 +563,7 @@ export class VoiceUI {
     const last = this.chat.length ? this.chat[this.chat.length - 1] : null;
     const hint: ChatLine = { id: (last?.id ?? 0) + 0.5, n: last?.n ?? 0, color: this.human, kind: "system", text };
     this.chat = this.trim([...this.chat, hint]);
+    if (last && this.held.has(last.id)) this.held.add(hint.id); // a bot's counter (VA6) shows with that bot's answer
     this.render();
   }
 
