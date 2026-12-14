@@ -1,0 +1,6 @@
+/* Spec VA8: the voice volume slider in the chat panel's header (voice.css styles the panel's text inputs; undo that) */
+#voice-chat header input[data-testid="voice-volume"] {
+  flex: none; width: 64px; padding: 0; margin: 0 2px; background: none; border: 0; accent-color: var(--cyan); cursor: pointer;
+}
+#voice-chat header input[data-testid="voice-volume"]:focus { outline: none; }
+#voice-chat header input[data-testid="voice-volume"]:focus-visible { outline: 1px solid var(--cyan); }

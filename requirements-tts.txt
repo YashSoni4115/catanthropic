@@ -1,0 +1,11 @@
+# Spec VA8: the bots' voices out loud (local Kokoro-82M, docs/voice.md). Optional: without these the app stays text-only.
+# Installed into .venv-rl on 2026-12-13 without changing any installed package (pip freeze before and after:
+# runs/VA8/freeze_before.txt, runs/VA8/freeze_after.txt). Not in the Docker image (text-only there).
+#   .venv-rl/bin/pip install -r requirements-tts.txt
+# The model weights (hexgrad/Kokoro-82M, Apache-2.0, about 330 MB) download into the Hugging Face cache on first start.
+kokoro==0.9.4
+misaki[en]==0.9.4
+# misaki's English G2P loads this spaCy model (it would otherwise pip-install it on first use)
+en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+# optional engine CATAN_TTS=kokoro-mlx (Apple silicon; only with CATAN_REPLY_MODEL=off, both use MLX)
+mlx-audio==0.6.10

@@ -5,20 +5,28 @@ Run: .venv-rl/bin/python -m catan_rl.web.app [--host 127.0.0.1] [--port 8765]
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 from catan_rl.voice.reply import get_replier, start_replier
+from catan_rl.voice.tts import get_tts, start_tts
 from catan_rl.web.session import CHAT_MAX_CHARS, OPPONENTS, ChatRateLimited, GameSession, Store, is_test_seed
 
 ROOT = Path(__file__).resolve().parents[2]
+log = logging.getLogger(__name__)
 
 
-def create_app(store_dir=None, dist_dir=None) -> Flask:
+def _no_tts(line) -> None:
+    """VA8: the hook of a game whose TTS hook-up failed (it stays text-only)."""
+
+
+def create_app(store_dir=None, dist_dir=None, tts="default") -> Flask:
     store = Store(Path(store_dir or os.environ.get("CATAN_WEB_STORE", ROOT / "runs" / "web_games")))
     dist = Path(dist_dir or os.environ.get("CATAN_WEB_DIST", ROOT / "web" / "dist")).resolve()  # Flask needs it absolute
+    tts = get_tts() if tts == "default" else tts  # Spec VA8: the process's TTS service (None: text-only chat)
     app = Flask(__name__, static_folder=None)
     app.config["store"] = store
 
@@ -27,10 +35,20 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
         r.status_code = code
         return r
 
+    def attach(s: GameSession, new: bool = False) -> None:
+        """VA8: the game's new bot lines get synthesized right away. Talk output only: a failure leaves it text-only."""
+        if tts is not None:
+            try:
+                tts.attach(s, new=new)
+            except Exception:  # noqa: BLE001 - never a broken game over its voices
+                log.exception("TTS attach failed for game %s; its chat stays text-only", s.gid)
+                s.voice.on_line = _no_tts  # not retried on every request
+
     def session_or_404(gid: str) -> GameSession:
         s = store.get(gid)
         if s is None:
             abort(404)
+        attach(s)
         return s
 
     @app.errorhandler(404)
@@ -42,7 +60,8 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
     @app.get("/api/meta")
     def meta():
         r = get_replier()
-        return jsonify({"opponents": list(OPPONENTS), "seats": [0, 1, 2, 3], "reply_model": r.stats() if r else None})
+        return jsonify({"opponents": list(OPPONENTS), "seats": [0, 1, 2, 3], "reply_model": r.stats() if r else None,
+                        "tts": tts.stats() if tts is not None else None})
 
     @app.post("/api/games")
     def new_game():
@@ -51,7 +70,7 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
         if seed is None:
             seed = int.from_bytes(os.urandom(4), "little")  # UI games are not evals; never recorded
         elif not is_test_seed(seed):
-            return err(400, "seed is test-only (300600-300699, 300800-301199)")
+            return err(400, "seed is test-only (300600-300699, 300800-301199, 301600-301699)")
         # quiet mode (Spec VA4): the body's flag, else the voice panel's cookie, so a new game starts the way you left it
         quiet = body.get("quiet", request.cookies.get("catan_voice_quiet") == "1")
         if not isinstance(quiet, bool):
@@ -62,6 +81,7 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
         except (ValueError, TypeError) as e:
             return err(400, str(e))
         store.put(s)
+        attach(s, new=True)  # VA8: the greetings too
         return jsonify(s.payload())
 
     @app.get("/api/games/<gid>")
@@ -193,6 +213,26 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
                 store.save(s)
             return jsonify(s.payload())
 
+    @app.get("/api/games/<gid>/tts/<int:line_id>")
+    def tts_line(gid, line_id):
+        """A bot line's audio (Spec VA8): a WAV for a bot line in this game's stored chat, 404 for anything else, and 204
+        when it has no audio within tts.WAIT_S (TTS off, still loading, failed or slow): the browser then uses text
+        timing. What is spoken is the stored line's text only."""
+        s = session_or_404(gid)
+        # a snapshot, without the session lock (a reply or an AI step may hold it for seconds); stored lines never change
+        line = next((x for x in list(s.voice.chat) if x["id"] == line_id and x["kind"] == "bot"), None)
+        if line is None:
+            abort(404)
+        data = None
+        if tts is not None and s.voice.on_line is not _no_tts:
+            try:
+                data = tts.audio(s.gid, line_id, line["text"], tts.voices_for(s).get(line["color"]))
+            except Exception:  # noqa: BLE001 - no audio for this line: the browser uses text timing
+                log.exception("TTS failed for line %s of game %s", line_id, s.gid)
+        if data is None:
+            return Response(status=204)
+        return Response(data, mimetype="audio/wav", headers={"Cache-Control": "no-store"})
+
     @app.get("/")
     def _index():
         if not (dist / "index.html").exists():
@@ -215,7 +255,8 @@ def main() -> None:
     ap.add_argument("--store", default=None)
     ap.add_argument("--dist", default=None, help="built frontend dir (default env CATAN_WEB_DIST or web/dist)")
     a = ap.parse_args()
-    start_replier()  # background load of the local reply model (env CATAN_REPLY_MODEL; off disables)
+    replier = start_replier()  # background load of the local reply model (env CATAN_REPLY_MODEL; off disables)
+    start_tts(after=replier)  # VA8: the local voices, after the reply model loads (env CATAN_TTS=kokoro; off by default)
     create_app(a.store, a.dist).run(host=a.host, port=a.port, threaded=True, debug=False)
 
 

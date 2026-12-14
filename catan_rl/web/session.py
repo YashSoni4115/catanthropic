@@ -61,6 +61,7 @@ OPPONENTS = {  # UI name -> agent factory key in catan_rl.eval.agents
 }
 TEST_SEEDS = (range(300600, 300700), range(300800, 300900), range(300900, 301000),
               range(301000, 301100), range(301100, 301200))  # test-only (baselines.md: U0, VA0, VA2, VA4, VA5)
+TEST_SEEDS += (range(301600, 301700),)  # VA8 (TTS) test-only, baselines.md
 PRE_SIGNALS = (ActionType.ROLL, ActionType.MOVE_ROBBER, ActionType.CONFIRM_TRADE)  # VA4 lines that read the old state
 CHAT_MAX_CHARS = 200
 CHAT_MIN_INTERVAL_S = 1.0

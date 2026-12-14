@@ -6,6 +6,7 @@
 // overlay outside #panel.
 import "./voice.css";
 import type { GameState } from "./api";
+import { AudioSpeechOutput } from "./voice_audio";
 
 export interface ChatLine { id: number; n: number; color: string; kind: "bot" | "human" | "system"; text: string }
 export interface VoiceSummary { accent: string; family: string; tone: string; rate: number }
@@ -14,11 +15,16 @@ export interface OfferDraft { give: Record<string, number>; get: Record<string, 
 export type VoiceState = GameState & { chat?: ChatLine[]; voices?: Record<string, VoiceSummary>; voice_quiet?: boolean;
   offer_draft?: OfferDraft | null };
 
-/** TTS groundwork: speak a line in a voice, resolving when done. Text-only now; a local TTS engine
- * (Kokoro-82M) implements the same interface later, and the glow follows it unchanged. */
+/** Spec VA8: the stored chat line being spoken (an audio implementation fetches that line's audio). */
+export interface SpeechLine { gid: string; id: number }
+
+/** TTS: speak a line in a voice, resolving when done. TextSpeechOutput types it at the voice's rate; AudioSpeechOutput
+ * (voice_audio.ts, Spec VA8) plays the line's local Kokoro audio and falls back to text timing. The glow follows it. */
 export interface SpeechOutput {
-  speak(text: string, voice: VoiceSummary | undefined, onText: (shown: string) => void): Promise<void>;
+  speak(text: string, voice: VoiceSummary | undefined, onText: (shown: string) => void, line?: SpeechLine): Promise<void>;
   cancel(): void;
+  /** Optional: get a line ready ahead of time (its audio), so its bubble and glow start with the sound. */
+  prepare?(line: SpeechLine): Promise<void>;
 }
 
 /** STT groundwork: transcripts go through the same path as typed text. */
@@ -99,7 +105,8 @@ export interface VoiceHost {
 }
 
 export class VoiceUI {
-  readonly out: SpeechOutput = new TextSpeechOutput();
+  readonly audio = new AudioSpeechOutput(new TextSpeechOutput()); // VA8: bot voices out loud, text timing as fallback
+  readonly out: SpeechOutput = this.audio;
   readonly mic: SpeechInput | null;
   private root: HTMLElement;
   private list: HTMLOListElement;
@@ -142,7 +149,7 @@ export class VoiceUI {
     const quiet = this.button("chat-quiet", "Quiet", () => this.setQuiet(!this.quiet));
     const mute = this.button("voice-mute", "", () => this.setMuted(!this.muted));
     const toggle = this.button("chat-toggle", "", () => this.setHidden(!this.hidden));
-    head.append(title, quiet, mute, toggle);
+    head.append(title, quiet, mute, this.audio.volumeInput(), toggle);
     this.list = document.createElement("ol");
     this.list.className = "voice-log";
     this.list.dataset.testid = "chat-log";
@@ -196,6 +203,9 @@ export class VoiceUI {
     return b;
   }
 
+  /** With voices on, mute silences them and bubbles still show (Spec VA8); text-only, it hides the bubbles as before. */
+  private get bubblesMuted() { return this.muted && !this.audio.voiced; }
+
   setMuted(m: boolean) {
     this.muted = m;
     localStorage.setItem(LS_MUTE, m ? "1" : "0");
@@ -203,7 +213,8 @@ export class VoiceUI {
     b.textContent = m ? "🔇" : "🔊";
     b.title = m ? "Unmute bot voices" : "Mute bot voices";
     b.setAttribute("aria-pressed", String(m));
-    if (m) this.stopAll();
+    this.audio.setMuted(m);
+    if (this.bubblesMuted) this.stopAll();
   }
 
   setHidden(h: boolean) {
@@ -279,7 +290,7 @@ export class VoiceUI {
     for (const l of added) {
       if (this.seen.has(l.id)) continue;
       this.seen.add(l.id);
-      if (speak && l.kind === "bot" && !this.muted) this.enqueue(l);
+      if (speak && l.kind === "bot" && !this.bubblesMuted) this.enqueue(l);
     }
   }
 
@@ -392,10 +403,11 @@ export class VoiceUI {
   private enqueue(l: ChatLine) {
     this.queue.push(l);
     while (this.queue.length > MAX_QUEUE) this.queue.shift();
+    if (this.gid) void this.out.prepare?.({ gid: this.gid, id: l.id }); // VA8: fetch its audio while earlier lines play
     if (!this.draining) void this.drain();
   }
 
-  /** One line at a time, in chat order: the bubble and the glow follow each speaker. */
+  /** One line at a time, in chat order: the bubble and the glow follow each speaker (and its audio, VA8). */
   private async drain() {
     this.draining = true;
     const gid = this.gid;
@@ -403,23 +415,31 @@ export class VoiceUI {
       const wait = this.holdUntil - performance.now();
       if (wait > 0) await sleep(wait);
       for (;;) {
-        if (this.muted || gid !== this.gid) break;
+        if (!gid || gid !== this.gid || this.bubblesMuted) break;
         const l = this.queue.shift();
         if (!l) break;
-        const bubble = this.bubble(l.color);
-        this.setSpeaking(l.color, true);
+        const line = { gid, id: l.id };
+        await this.out.prepare?.(line); // VA8: its audio first
+        if (gid !== this.gid) break;
+        // the bubble and the glow start with the line's first text: at once for text, when the sound starts for audio
+        let bubble: HTMLElement | null = null;
         try {
-          await this.out.speak(l.text, this.voices[l.color], (shown) => { bubble.textContent = shown; });
+          await this.out.speak(l.text, this.voices[l.color], (shown) => {
+            if (!bubble) { bubble = this.bubble(l.color); this.setSpeaking(l.color, true); }
+            bubble.textContent = shown;
+          }, line);
         } finally {
-          this.setSpeaking(l.color, false);
-          bubble.remove();
-          this.bubbleOf.delete(l.color);
+          if (bubble) {
+            this.setSpeaking(l.color, false);
+            (bubble as HTMLElement).remove();
+            this.bubbleOf.delete(l.color);
+          }
         }
         await sleep(GAP_MS);
       }
     } finally {
       this.draining = false;
-      if (!this.muted && this.queue.length > 0) void this.drain(); // lines of a new game
+      if (this.queue.length > 0 && this.gid && !this.bubblesMuted) void this.drain(); // lines of a new game
     }
   }
 

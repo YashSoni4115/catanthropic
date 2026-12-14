@@ -173,6 +173,7 @@ class VoiceDirector:
         self.marks: List[Dict[str, Any]] = []
         self.robbed_you: Set[str] = set()  # every bot that did you a "why did u rob me" can mean (a denial must be true)
         self.last_reply_s: Optional[float] = None  # wall time of the last reply (latency gate)
+        self.on_line: Optional[Callable[[Dict[str, Any]], None]] = None  # VA8: each new bot line (TTS prefetch, output only)
 
     # ------------------------------------------------------------------ persistence
     def to_dict(self) -> Dict[str, Any]:
@@ -204,6 +205,11 @@ class VoiceDirector:
         self._trim()
         if kind == "bot":
             self.memory.add(color, meta.get("tid"), text)
+            if self.on_line is not None:
+                try:
+                    self.on_line(line)
+                except Exception:  # noqa: BLE001 - talk output only: a failed hook never touches the game
+                    pass
         return line
 
     def _trim(self) -> None:
