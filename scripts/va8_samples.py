@@ -6,6 +6,7 @@ objective audio checks. The game's accent distribution does not change: Yash pic
   runs/VA8/venv-phase2/bin/python scripts/va8_samples.py piper        # Piper voices (needs the research venv)
   runs/VA8/venv-phase2/bin/python scripts/va8_samples.py melo         # MeloTTS English (needs the research venv)
   .venv-rl/bin/python scripts/va8_samples.py index                    # writes index.html from the three manifests
+  .venv-rl/bin/python scripts/va8_samples.py tour                     # accent_tour.mp3 and .txt (after the pack)
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import List
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -149,11 +151,92 @@ Kokoro sample run hit a busy spell, and its latency gate run measured p50 0.48 s
     print(f"{len(rows)} voices -> {OUT / 'index.html'}")
 
 
+TOUR_LINE = 3  # LINES[3], "ngl this board looks cursed": r in "board" and "cursed", the vowels of "lie" and "not"
+TOUR_ANNOUNCER = "af_bella"  # says "number N" before each clip (a Kokoro voice that is not one of the clips)
+TOUR_GAP_S, TOUR_PAUSE_S, TOUR_SR = 0.35, 1.0, 24_000  # after the number, after the line; one rate for the file
+# The PM's tour (2026-12-13 19:15): accent, gender, pack group, voice in the pack, short licence (VCTK: a man where
+# the corpus has one; it has no New York man, and one Welsh and one New Zealand speaker, both women)
+TOUR = [
+    ("American", "woman", "kokoro", "af_heart", "Kokoro, in the game, Apache-2.0"),
+    ("American", "man", "kokoro", "am_michael", "Kokoro, in the game, Apache-2.0"),
+    ("British", "woman", "kokoro", "bf_emma", "Kokoro, in the game, Apache-2.0"),
+    ("British", "man", "kokoro", "bm_george", "Kokoro, in the game, Apache-2.0"),
+    ("Scottish", "man", "piper", "en_GB-vctk-medium:p237", "Piper VCTK, CC-BY 4.0"),
+    ("Irish", "man", "piper", "en_GB-vctk-medium:p245", "Piper VCTK, CC-BY 4.0"),
+    ("Northern Irish", "man", "piper", "en_GB-vctk-medium:p292", "Piper VCTK, CC-BY 4.0"),
+    ("Canadian", "man", "piper", "en_GB-vctk-medium:p302", "Piper VCTK, CC-BY 4.0"),
+    ("New York", "woman", "piper", "en_GB-vctk-medium:p297", "Piper VCTK, CC-BY 4.0"),
+    ("South African", "man", "piper", "en_GB-vctk-medium:p347", "Piper VCTK, CC-BY 4.0"),
+    ("Indian", "man", "piper", "en_GB-vctk-medium:p251", "Piper VCTK, CC-BY 4.0"),
+    ("Australian", "man", "piper", "en_GB-vctk-medium:p326", "Piper VCTK, CC-BY 4.0"),
+    ("Welsh", "woman", "piper", "en_GB-vctk-medium:p253", "Piper VCTK, CC-BY 4.0"),
+    ("New Zealand", "woman", "piper", "en_GB-vctk-medium:p335", "Piper VCTK, CC-BY 4.0"),
+    ("Scottish", "woman", "piper", "en_GB-alba-medium", "Piper, CC-BY 4.0"),
+    ("Northern English", "man", "piper", "en_GB-northern_english_male-medium", "Piper, CC-BY-SA 4.0"),
+    ("Southern English", "woman", "piper", "en_GB-cori-high", "Piper, public domain"),
+    ("Indian", "woman", "melo", "EN_INDIA", "MeloTTS, MIT"),
+    ("Australian", "woman", "melo", "EN-AU", "MeloTTS, MIT"),
+    ("Indian? (a Hindi voice reading English)", "woman", "kokoro", "hf_alpha", "Kokoro, Apache-2.0"),
+]
+
+
+def _resample(x: np.ndarray, sr: int) -> np.ndarray:
+    from math import gcd
+
+    from scipy.signal import resample_poly
+    g = gcd(sr, TOUR_SR)
+    return x if sr == TOUR_SR else resample_poly(x, TOUR_SR // g, sr // g).astype(np.float32)
+
+
+def tour() -> None:
+    """runs/VA8/samples/accent_tour.mp3 and accent_tour.txt: each candidate's clip of line 4 from the pack (run the
+    pack first), introduced by a spoken number, all at one loudness (tts.finish) and one sample rate."""
+    import shutil
+    import subprocess
+    meta = {g: json.loads((OUT / f"{g}.json").read_text()) for g in ("kokoro", "piper", "melo")}
+    packs = {g: {v["voice"]: v for v in m["voices"]} for g, m in meta.items()}
+    eng = tts.KokoroEngine()
+    eng.load()
+    announcer = tts.Voice("US", "female", ((TOUR_ANNOUNCER, 1.0),), 1.0)
+    parts: List[np.ndarray] = [np.zeros(int(0.3 * TOUR_SR), np.float32)]
+    legend, clips = [], []
+    for k, (accent, gender, group, name, lic) in enumerate(TOUR, start=1):
+        v = packs[group][name]
+        y, sr = tts.read_wav((OUT / v["files"][TOUR_LINE]).read_bytes())
+        line = tts.finish(_resample(y, sr), TOUR_SR)
+        number = tts.finish(eng.synth(f"number {k}", announcer), TOUR_SR)
+        start = sum(len(q) for q in parts) / TOUR_SR
+        parts += [number, np.zeros(int(TOUR_GAP_S * TOUR_SR), np.float32), line,
+                  np.zeros(int(TOUR_PAUSE_S * TOUR_SR), np.float32)]
+        rep = tts.audio_report(line, TOUR_SR, meta[group]["spoken"][TOUR_LINE])
+        clips.append({"n": k, "accent": accent, "gender": gender, "engine": group, "voice": name, "license": lic,
+                      "starts_s": round(start, 2), "line_s": rep["duration_s"], "line_rms_dbfs": rep["rms_dbfs"],
+                      "native_sample_rate": sr})
+        short = name.split(":")[-1].replace("en_GB-", "").replace("-medium", "").replace("-high", "")
+        legend.append(f"{k} {accent}, {gender}: {short} ({lic})")
+    x = np.concatenate(parts)
+    wav = OUT / "accent_tour.wav"
+    wav.write_bytes(tts.wav_bytes(x, TOUR_SR))
+    mp3 = OUT / "accent_tour.mp3"
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise SystemExit("needs ffmpeg for the MP3 (Homebrew: brew install ffmpeg)")
+    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", str(wav), "-ar", "44100", "-ac", "1", "-codec:a",
+                    "libmp3lame", "-b:a", "96k", str(mp3)], check=True)
+    wav.unlink()
+    head = (f'Catanthropic accent tour (VA8): each number, then one bot line, "{LINES[TOUR_LINE]}". '
+            f"{len(TOUR)} voices, {len(x) / TOUR_SR:.0f} s.")
+    (OUT / "accent_tour.txt").write_text("\n".join([head] + legend) + "\n")
+    (OUT / "accent_tour.json").write_text(json.dumps({"line": LINES[TOUR_LINE], "announcer": TOUR_ANNOUNCER,
+                                                      "duration_s": round(len(x) / TOUR_SR, 2), "clips": clips}, indent=1))
+    print(f"{len(TOUR)} clips, {len(x) / TOUR_SR:.1f} s -> {mp3}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["kokoro", "piper", "melo", "index"])
+    ap.add_argument("cmd", choices=["kokoro", "piper", "melo", "index", "tour"])
     a = ap.parse_args()
-    index() if a.cmd == "index" else run_group(a.cmd)
+    index() if a.cmd == "index" else tour() if a.cmd == "tour" else run_group(a.cmd)
 
 
 if __name__ == "__main__":

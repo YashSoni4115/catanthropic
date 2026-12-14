@@ -537,3 +537,5 @@ GPU engines for the same Kokoro voices: the 200 latency lines through each engin
 | `kokoro` (CPU, reference) | 1.01 s | 2.50 s | 12.0 s | 155 of 200 |
 
 Not a gate: the integrator runs the VA8 latency and prefetch gates on the merged branch at load under 3, `kokoro-sidecar` first (PM decision, 19:15).
+
+Accent tour: `runs/VA8/samples/accent_tour.mp3` (20 voices, 89.9 s, lines within 0.27 dB of each other) and `accent_tour.txt`.

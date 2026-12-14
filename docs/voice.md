@@ -481,12 +481,39 @@ The PM asked (19:15, status below) for (a) faster synthesis with the same Kokoro
 
 The one failure (batch 1, round 2, voices off) was at the step before the new wait: the setup modal was still open 5 s after Start (`expect(setup-modal).toHaveCount(0)`), while a Kokoro model of mine was loading beside it. No run failed on the dice.
 
+**(c) Accent tour:** `runs/VA8/samples/accent_tour.mp3` (89.9 s, 20 voices, MP3 96 kbps mono, 1.1 MB) and `runs/VA8/samples/accent_tour.txt` (the legend below, 1.2 kB). Each clip is "number N" in Kokoro's af_bella, 0.35 s of silence, the sample pack's line 4 "ngl this board looks cursed" (spoken "not gonna lie this board looks cursed": the r in "board" and "cursed", the vowels of "lie" and "not"), then 1 s of silence. Every clip is resampled to 24 kHz and set to the same loudness (`tts.finish`). Checked on the decoded MP3: lines at -22.55 to -22.28 dBFS (0.27 dB spread), numbers at -22.49 to -22.25, peak 0.61, no clipping. The voices are the PM's list. VCTK has no New York man (p297, one of its two New York women, is used), and its one Welsh and one New Zealand speaker are women. Built by `scripts/va8_samples.py tour` from the pack's WAVs; the MP3 by the Homebrew ffmpeg that was already on the Mac (nothing installed). The legend:
+
+```
+1 American, woman: af_heart (Kokoro, in the game, Apache-2.0)
+2 American, man: am_michael (Kokoro, in the game, Apache-2.0)
+3 British, woman: bf_emma (Kokoro, in the game, Apache-2.0)
+4 British, man: bm_george (Kokoro, in the game, Apache-2.0)
+5 Scottish, man: p237 (Piper VCTK, CC-BY 4.0)
+6 Irish, man: p245 (Piper VCTK, CC-BY 4.0)
+7 Northern Irish, man: p292 (Piper VCTK, CC-BY 4.0)
+8 Canadian, man: p302 (Piper VCTK, CC-BY 4.0)
+9 New York, woman: p297 (Piper VCTK, CC-BY 4.0)
+10 South African, man: p347 (Piper VCTK, CC-BY 4.0)
+11 Indian, man: p251 (Piper VCTK, CC-BY 4.0)
+12 Australian, man: p326 (Piper VCTK, CC-BY 4.0)
+13 Welsh, woman: p253 (Piper VCTK, CC-BY 4.0)
+14 New Zealand, woman: p335 (Piper VCTK, CC-BY 4.0)
+15 Scottish, woman: alba (Piper, CC-BY 4.0)
+16 Northern English, man: northern_english_male (Piper, CC-BY-SA 4.0)
+17 Southern English, woman: cori (Piper, public domain)
+18 Indian, woman: EN_INDIA (MeloTTS, MIT)
+19 Australian, woman: EN-AU (MeloTTS, MIT)
+20 Indian? (a Hindi voice reading English), woman: hf_alpha (Kokoro, Apache-2.0)
+```
+
 ### VA8 status
 - 2026-12-13 19:15, PM review (recorded verbatim):
 
 > PM review 2026-12-13 19:15: VA8 phase 1 and phase 2 accepted. Voices, speech text, endpoint access, no-regress and va8.spec pass. Latency under the defined load (p95 1.98 s) and prefetch (queued ready 0.60; lone-line wait p95 2.01 s) fail, so by the pre-registered action TTS ships off by default for now. For the record: those runs shared the CPU with four other dev chats (load 4-12, about 7 cores of software WebGL) and ran without VA5c's speech queue. All listed deviations accepted: mute without voices keeps hiding bubbles; amendments 1 and 2; attached caffeinate jobs; glow starting with the first text; Playwright PW_TTS default off; the read-once meta; no disk-cache cap for now; voices from the seed.
 >
 > VA8 default decision (pre-registered by the PM now, before any of it runs): after all four branches are merged and no dev chat runs anything heavy (1-minute load average under 3 at the start), the integrator runs the VA8 latency and prefetch gates once on the merged branch (with VA5c's speech queue), with amendment 2's definitions and the same thresholds. Engines in this order: the phase 1b GPU engine (if its tests pass), then `kokoro` on the CPU. The first engine that passes all three (latency p95 <= 0.8 s under the defined load; queued lines ready >= 95%; lone-line wait p95 <= 0.8 s) becomes the default and play.sh turns voices on. If neither passes, voices stay opt-in and Yash gets the one-line command. Reason for this one rerun: the phase 1 runs shared the CPU with four other dev chats and had no speech queue.
+
+- 2026-12-13, phase 1b (dev): done as in "VA8 phase 1b" above. `kokoro-sidecar` is kept as the opt-in GPU engine (bench p95 1.85 s, against 2.41 s for MPS and 2.50 s on the CPU, load 10-18); U3 waits for the board's first render (voices off 11 of 12, on 12 of 12); the accent tour is built. Reviewer APPROVE (round 8). Full Python suite 775 passed (14.8 min); Playwright as shipped 26 passed, and with voices (`va8`, `voice`, `screens`) 14 passed, none flaky. The default stays off until the integrator's gate run.
 
 ## Status
 - 2026-12-09: VA0 and VA1 specs written (pm). Implementation handed to the worker chat "Voice agents worker (VA0 + VA1)" in this worktree. The PM chat ("LLM training for voice agents") checks in periodically and may send steering messages.
