@@ -4,7 +4,8 @@
 // Spec VA5: an offer typed in the chat opens the window pre-filled (``prefill``) with its target; it is sent only by
 // the normal Offer button, and one you can't afford stays as typed with a warning (never sent).
 // Spec VA6: in games with deals the window carries a promise (typed or picked with the promise button) and the
-// popups show the promise of the offer on the table.
+// popups show the promise of the offer on the table. Spec VA6b: a bot's threat at its 7 (before its robber moves)
+// opens the same popup with Accept and Decline (auto-decline after RESPOND_MS), and a threat names what it stands on.
 import "./trade.css";
 import type { GameState } from "./api";
 import { type DealPromise, cap, nextPromise, promiseText } from "./deal";
@@ -111,13 +112,14 @@ export class TradeUI {
 
   /** True while an incoming offer waits for the human (the action bar is empty then). */
   incomingOpen(s: GameState | null = this.s) {
+    if (s && s.threat && s.awaiting === "human") return true; // VA6b: a threat at a bot's 7 waits for your answer
     return !!s && !!s.trade && s.awaiting === "human" && s.trade.offerer !== s.human && s.trade.stage === "responding";
   }
 
   render(s: GameState | null) {
     this.s = s;
     let html = "", kind = "";
-    if (s && this.incomingOpen(s)) { html = this.incoming(s); kind = "incoming"; }
+    if (s && this.incomingOpen(s)) { html = s.threat ? this.threat(s) : this.incoming(s); kind = s.threat ? "threat" : "incoming"; }
     else if (s && s.trade && s.trade.offerer === s.human) { html = this.status(s); kind = "status"; }
     if (kind && kind === this.kind) html = html.replace('class="trade-box', 'class="trade-box steady'); // animate only on entry
     if (html !== this.html) this.root.innerHTML = this.html = html; // identical: keep the DOM (and the countdown)
@@ -221,9 +223,24 @@ export class TradeUI {
       <button data-t="accept" class="primary" data-testid="offer-accept" ${t.can_accept ? "" : "disabled"}>Accept</button></div></div>`;
   }
 
-  /** VA6: the promise of the offer on the table, in the server's words ("red won't rob you for 2 turns"). */
+  /** VA6b: a bot's threat at its 7: its terms, its promise, and what happens if you decline. */
+  private threat(s: GameState) {
+    const t = s.threat!;
+    return `<div class="trade-box incoming" data-testid="threat-offer"><h3>${esc(this.host.pname(t.offerer))} rolled a 7</h3>
+      <div class="deal"><div>You get <b>${cardsText(t.give)}</b></div><div>You give <b>${cardsText(t.get)}</b></div></div>
+      <div class="deal-promise" data-testid="threat-promise">🤝 ${esc(cap(t.text))}</div>
+      <div class="deal-or" data-testid="threat-or">${esc(cap(t.or))}</div>
+      <div class="countdown"><i style="animation-duration:${RESPOND_MS}ms"></i></div>
+      <div class="trade-actions"><button data-t="decline" class="ghost" data-testid="threat-decline">Decline</button>
+      <button data-t="accept" class="primary" data-testid="threat-accept" ${t.can_accept ? "" : "disabled"}>Accept</button></div></div>`;
+  }
+
+  /** VA6: the promise of the offer on the table, in the server's words ("red won't rob you for 2 turns"); VA6b: and
+   * what the threat stands on ("or red plays a knight on you right away"). */
   private promiseLine(t: NonNullable<GameState["trade"]>): string {
-    return t.promise ? `<div class="deal-promise" data-testid="offer-promise">🤝 ${esc(cap(t.promise.text))}</div>` : "";
+    if (!t.promise) return "";
+    const or = t.promise.or ? `<div class="deal-or" data-testid="offer-or">${esc(cap(t.promise.or))}</div>` : "";
+    return `<div class="deal-promise" data-testid="offer-promise">🤝 ${esc(cap(t.promise.text))}</div>${or}`;
   }
 
   /** Auto-decline an incoming offer after RESPOND_MS (one timer per game version). */

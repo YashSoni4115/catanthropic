@@ -878,6 +878,12 @@ def test_va6_deal_lines_pass_the_validator():
                                 "you_get": {"ore": 1}, "you_give": {"brick": 2}}))
     facts.append(("deal_gift", {"line": "gift", "subject": "me", "counter": False, "threat": None,
                                 "you_get": {"wheat": 1}}))
+    for tg in ("you", other.title()):  # VA6b: pitches that name their leverage, and the unpaid call-out
+        for threat, extra in (("seven", {"sum": 7, "roller": "me"}), ("knight", {"leverage": "knight"})):
+            facts.append(("deal_pitch", {"line": "pitch", "subject": "me", "target": tg, "type": core.NO_ROB,
+                                         "threat": threat, **extra, "get": {"wheat": 2}, "give": {"sheep": 1}}))
+        facts.append(("deal_unpaid", {"line": "unpaid", "subject": "me", "target": tg, "get": {"ore": 2},
+                                      "give": {"brick": 1}}))
     for typ, f in list(facts):  # the neutral fallbacks of the lines to you
         if "you" in (f.get("offerer"), f.get("target"), f.get("victim"), f.get("breaker")) or typ == "deal_gift":
             facts.append((typ, {**f, "again": True}))
@@ -946,7 +952,7 @@ def test_va6_server_main_starts_games_with_deals_on(monkeypatch):
     got: List[Any] = []
     monkeypatch.setattr(W, "start_replier", lambda: None)
     monkeypatch.setattr(W, "start_tts", lambda after=None: None)  # VA8 (merged): never a real TTS engine in pytest
-    monkeypatch.setattr(W, "create_app", lambda store, dist, deals=None: (
+    monkeypatch.setattr(W, "create_app", lambda store, dist, deals=None, **kw: (
         got.append(deals), SimpleNamespace(run=lambda **k: None))[1])
 
     def main(argv, env=None):

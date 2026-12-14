@@ -16,6 +16,18 @@ Units: L2's value head (about a win probability) for L2 seats; cards for the scr
 * Follow-through (``follow_through``): within a refused threat's window, the bot takes the best threat action (a move
   the matching promise would forbid) when its afterstate value is within ``FOLLOW_SLACK`` of the best afterstate:
   every robber move at a robber decision, every build and ending the turn at a main-phase decision.
+
+Spec VA6b (``book.rules == "va6b"``; the VA6 rules above are unchanged): threats that mean something.
+* Leverage now, not odds: a robber threat needs a knight the bot may play now (``PLAY_KNIGHT_CARD`` is legal) or its
+  own 7 (``seven_threat``, at its robber move after the 7 and any discards); a block threat needs a blocking road or
+  settlement it can build now with its own cards. In each case the punishing move must be legal now and break none of
+  the bot's binding promises (``rob_action``, ``blocking_builds``). Credibility is 1. Targets, the lopsided trades,
+  ``DELTA``, ``TAU``, the caps and the tie order are VA6's.
+* Answers: VA6's rules with the deal's credibility (1). A 7-time threat's target answers before the robber moves; it
+  can accept only if it holds the cards (``can_pay``).
+* Certain follow-through (``punishment``): a refused threat is carried out at once: the robber on the target's best
+  tile it may use, stealing from the target (a knight is played first for a knight threat), or the best blocking build
+  by the bot's own afterstate value.
 """
 from __future__ import annotations
 
@@ -38,6 +50,7 @@ FOLLOW_SLACK = 0.02  # spec: follow through when V(threat afterstate) >= V(best 
 DELTA = FOLLOW_SLACK
 TAU = FOLLOW_SLACK
 MIN_C = 0.5  # PM 2026-12-13 16:55: only credible threats (robbing: in practice at least one unplayed dev card)
+SEVEN, KNIGHT, BLOCK = "seven", "knight", "block"  # VA6b: what a threat stands on
 PREMIUM_V = 0.01  # per promise the human broke, in value units (L2 bots)
 PREMIUM_CARDS = 0.5  # per promise the human broke, in card units (+resp bots)
 
@@ -85,7 +98,7 @@ def fair_dv(env, me: Color, trader) -> float:
 
 
 def extortion(book, env, me: Color, trader, dval: DealValuer) -> Optional[Dict[str, Any]]:
-    """The extortion offer the L2 bot ``me`` makes now, or None: {to, give, get, promise, dv, base, c, L}."""
+    """The extortion offer the L2 bot ``me`` makes now, or None: {to, give, get, promise, dv, base, c, L, kind}."""
     c = me.value
     if not book.can_extort(c):
         return None
@@ -95,25 +108,41 @@ def extortion(book, env, me: Color, trader, dval: DealValuer) -> Optional[Dict[s
     if not trades:
         return None
     shield = {p["promisee"] for p in book.active(c)}
+    vb = book.rules == "va6b"
     cand = []
     for x in st.colors:
         if x == me or x.value in shield:
             continue
         for typ in core.TYPES:
-            cr = core.credibility(st, typ, me, x)
-            if cr < MIN_C:
-                continue
+            if vb:  # VA6b: only what it can do at once
+                kind = leverage(book, game, me, x, typ)
+                if kind is None:
+                    continue
+                cr = 1.0
+            else:
+                kind = None
+                cr = core.credibility(st, typ, me, x)
+                if cr < MIN_C:
+                    continue
             loss = dval.loss(game, typ, me, x, viewer=me, public=True)
             if loss >= TAU:
-                cand.append((x, typ, cr, loss))
+                cand.append((x, typ, cr, loss, kind))
+    return _pick(env, me, trader, trades, cand)
+
+
+def _pick(env, me: Color, trader, trades, cand) -> Optional[Dict[str, Any]]:
+    """The best lopsided trade among the candidate (target, type, c, L, kind) threats: its dV_self must beat the fair
+    offer by ``DELTA``; ties by c x L, then seat order, then no_rob first, then trade order."""
     if not cand:
         return None
+    game = env.game
+    st = game.state
     base = max(0.0, fair_dv(env, me, trader))
     xs = [x for x in st.colors if any(x == y for y, *_ in cand)]
     d_self, _ = trader.valuer.parts(game, me, trades, xs, partner_view=False)
     colors = list(st.colors)
     best = None
-    for x, typ, cr, loss in cand:
+    for x, typ, cr, loss, kind in cand:
         j = xs.index(x)
         for t, (give, get) in enumerate(trades):
             dv = float(d_self[t, j])
@@ -121,9 +150,113 @@ def extortion(book, env, me: Color, trader, dval: DealValuer) -> Optional[Dict[s
                 continue
             key = (dv, cr * loss, -colors.index(x), -core.TYPES.index(typ), -t)
             if best is None or key > best[0]:
-                best = (key, {"to": x, "give": give, "get": get, "promise": {"type": typ, "by": "offerer"}, "dv": dv,
-                              "base": base, "c": cr, "L": loss})
+                promise = {"type": typ, "by": "offerer"}
+                if kind in (KNIGHT, BLOCK):
+                    promise["kind"] = kind
+                best = (key, {"to": x, "give": give, "get": get, "promise": promise, "dv": dv,
+                              "base": base, "c": cr, "L": loss, "kind": kind})
     return best[1] if best else None
+
+
+# ---------------------------------------------------------------------------- VA6b: leverage and punishment
+def rob_action(book, state, me: Color, target: Color) -> Optional[Action]:
+    """The punishing robber move: the target's best-producing tile (``core.rob_tile``'s order) the robber may go to
+    without breaking one of ``me``'s binding promises, stealing from the target; None if there is none or the target
+    holds no card (no steal is legal then)."""
+    if target == me or R.card_count(state, target) < 1:
+        return None
+    b = state.board
+    tiles = sorted(((core.tile_production(state, target, coord), -tile.id, coord)
+                    for coord, tile in b.map.land_tiles.items()
+                    if coord != b.robber_coordinate and target in core.tile_owners(state, coord)), reverse=True)
+    keeps = book._keeps(me.value) if book is not None else []
+    for _, _, coord in tiles:
+        a = Action(me, ActionType.MOVE_ROBBER, (coord, target))
+        if not any(core.breaks(state, typ, me, Color(who), a) for typ, who in keeps):
+            return a
+    return None
+
+
+def knight_now(game, me: Color) -> bool:
+    """``me`` may play a knight now (one it held at the start of its turn, no dev card played this turn)."""
+    return any(a.action_type == ActionType.PLAY_KNIGHT_CARD and a.color == me for a in game.playable_actions)
+
+
+def blocking_builds(book, game, me: Color, target: Color) -> List[Action]:
+    """Roads and settlements ``me`` can build now (legal, its own cards) that shrink R1(target), breaking none of its
+    binding promises."""
+    st = game.state
+    acts = [a for a in game.playable_actions if a.color == me
+            and a.action_type in (ActionType.BUILD_ROAD, ActionType.BUILD_SETTLEMENT)
+            and core.breaks_no_block(st, me, target, a)]
+    return book._allowed(game, me, acts) if book is not None else acts
+
+
+def leverage(book, game, me: Color, target: Color, typ: str) -> Optional[str]:
+    """What a VA6b threat of type ``typ`` against ``target`` would stand on now at ``me``'s trade window: "knight" (a
+    playable knight and a legal punishing robber move) or "block" (a blocking piece it can build now), else None."""
+    if typ == core.NO_ROB:
+        return KNIGHT if knight_now(game, me) and rob_action(book, game.state, me, target) is not None else None
+    return BLOCK if blocking_builds(book, game, me, target) else None
+
+
+def seven_threat(book, env, me: Color, trader, dval: DealValuer) -> Optional[Dict[str, Any]]:
+    """VA6b: the threat L2 bot ``me`` makes at its own 7 (its robber move, after any discards), or None: a lopsided
+    trade with one player, or the robber goes on that player. Same targets, trades, rules and caps as ``extortion``,
+    credibility 1, and only against a player the punishing robber move can reach."""
+    c = me.value
+    game = env.game
+    st = game.state
+    if (book.rules != "va6b" or not book.seven_open(c) or not book.can_extort(c)
+            or st.current_prompt != ActionPrompt.MOVE_ROBBER or st.current_color() != me):
+        return None
+    trades = lopsided(R.own_hand(st, me))
+    if not trades:
+        return None
+    shield = {p["promisee"] for p in book.active(c)}
+    legal = set(a for a in game.playable_actions if a.action_type == ActionType.MOVE_ROBBER)
+    cand = []
+    for x in st.colors:
+        if x == me or x.value in shield:
+            continue
+        a = rob_action(book, st, me, x)
+        if a is None or a not in legal:
+            continue
+        loss = dval.loss(game, core.NO_ROB, me, x, viewer=me, public=True)
+        if loss >= TAU:
+            cand.append((x, core.NO_ROB, 1.0, loss, SEVEN))
+    return _pick(env, me, trader, trades, cand)
+
+
+def can_pay(state, target: Color, deal: Dict[str, Any]) -> bool:
+    """``target`` holds what a deal asks of it (it gives the offerer's ``get``)."""
+    return all(h >= n for h, n in zip(R.own_hand(state, target), deal["get"]))
+
+
+def punishment(book, game, me: Color, dval: DealValuer) -> Optional[Action]:
+    """VA6b: the next action of ``me``'s refused threat, carried out at once (None if it has none pending now)."""
+    if book is None or book.rules != "va6b" or book.mode != "on":
+        return None
+    st = game.state
+    if st.current_color() != me:
+        return None
+    for th in book.pending(me.value):
+        if not th.get("now"):
+            continue
+        x = Color(th["target"])
+        if st.current_prompt == ActionPrompt.MOVE_ROBBER and th["kind"] in (SEVEN, KNIGHT):
+            legal = [a for a in game.playable_actions if a.action_type == ActionType.MOVE_ROBBER]
+            a = rob_action(book, st, me, x)
+            return a if a is not None and a in legal else None  # checked before the threat; else it shows as missed
+        if (st.current_prompt == ActionPrompt.PLAY_TURN and not st.is_resolving_trade
+                and not st.is_initial_build_phase):
+            if th["kind"] == KNIGHT:
+                return next((a for a in game.playable_actions if a.action_type == ActionType.PLAY_KNIGHT_CARD), None)
+            if th["kind"] == BLOCK:
+                opts = blocking_builds(book, game, me, x)
+                if opts:
+                    return opts[best_index(dval.action_values(game, me, opts))]
+    return None
 
 
 def respond(book, env, me: Color, deal: Dict[str, Any], trader, dval: Optional[DealValuer]) -> bool:
@@ -143,7 +276,7 @@ def respond(book, env, me: Color, deal: Dict[str, Any], trader, dval: Optional[D
         if not np.isfinite(dv):
             return False
         if threatened:
-            cr = core.credibility(st, typ, off, me)
+            cr = deal["c"] if deal.get("c") is not None else core.credibility(st, typ, off, me)
             loss = dval.loss(game, typ, off, me, viewer=me, public=False) if cr > 0 else 0.0
             return dv + cr * loss > MARGIN + PREMIUM_V * prem
         return dv - dval.promise_cost(game, typ, me, off) > MARGIN
@@ -152,7 +285,7 @@ def respond(book, env, me: Color, deal: Dict[str, Any], trader, dval: Optional[D
         return tv > 0
     if tv > PREMIUM_CARDS * prem:
         return True
-    cr = core.credibility(st, typ, off, me)
+    cr = deal["c"] if deal.get("c") is not None else core.credibility(st, typ, off, me)
     net = sum(gives) - sum(gets)
     return cr > 0 and net + PREMIUM_CARDS * prem <= cr * core.threat_cards(st, typ, off, me)
 

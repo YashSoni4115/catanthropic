@@ -529,6 +529,7 @@ class App {
     if (s.done) return s.winner ? `Game over: ${this.pname(s.winner)} won` : "Game over";
     if (s.awaiting !== "human") return s.current === s.human ? "Auto-move..." : `${this.pname(s.current)} is moving...`;
     if (this.busy) return "Sending...";
+    if (s.threat) return `${this.pname(s.threat.offerer)} rolled a 7: pay, or the robber goes on you`; // VA6b
     if (s.trade) return s.trade.offerer !== s.human ? `${this.pname(s.trade.offerer)} offers you a trade`
       : "Pick who to trade with, or cancel";
     switch (s.prompt) {

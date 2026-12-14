@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Optional
 
-from catanatron.models.enums import ActionType
+from catanatron.models.enums import ActionPrompt, ActionType
 from catanatron.models.player import Color, Player
 
 from catan_rl.deals import agents as DA
@@ -33,6 +33,8 @@ from catan_rl.voice.profile import REPLY_STREAM, voice_rng
 
 MODES = ("on", "talk", "off")
 DEFAULT_MODE = "off"  # the library default; the web server's is app.SERVER_DEALS ("on" after the VA6 PASS)
+RULES = ("va6", "va6b")
+DEFAULT_RULES = "va6"  # the library default (Spec VA6b): VA6's rules; the web server's is app.SERVER_DEAL_RULES
 RES5 = ("wood", "brick", "sheep", "wheat", "ore")
 
 
@@ -43,11 +45,19 @@ def mode(requested: Optional[str] = None) -> str:
     return m
 
 
+def rules(requested: Optional[str] = None) -> str:
+    """Spec VA6b: the deal rules of a new game (``CATAN_DEAL_RULES`` = va6 | va6b), saved with it."""
+    r = requested if requested is not None else os.environ.get("CATAN_DEAL_RULES", DEFAULT_RULES)
+    if r not in RULES:
+        raise ValueError(f"deal rules must be one of {RULES}")
+    return r
+
+
 def book_for(s) -> Optional[DealBook]:
     if s.deals_mode == "off":
         return None
     kinds = {c: "human" if k == "human" else "L2" if k == "L2" else "rule" for c, k in s.seat_kind.items()}
-    return DealBook(s.seed, s._order, kinds, s.deals_mode).attach(s.env)
+    return DealBook(s.seed, s._order, kinds, s.deals_mode, rules=s.deal_rules).attach(s.env)
 
 
 def _vec(d: Dict[str, int]) -> List[int]:
@@ -84,7 +94,14 @@ def public_promise(s, tr: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     verb = "rob" if p["type"] == core.NO_ROB else "block"
     text = (f"{name(promiser)} won't {verb} {name(promisee)} for 2 turns" if promiser
             else f"whoever takes it won't {verb} {name(promisee)} for 2 turns")
-    return {"type": p["type"], "by": p["by"], "promiser": promiser, "promisee": promisee, "text": text}
+    out = {"type": p["type"], "by": p["by"], "promiser": promiser, "promisee": promisee, "text": text}
+    kind = p.get("kind")
+    if kind in ("knight", "block") and off and to:  # VA6b: what the threat stands on, carried out at once if refused
+        whose = "your" if to == s.human else f"{name(to)}'s"
+        out["kind"] = kind
+        out["or"] = (f"or {name(off)} plays a knight on {name(to)} right away" if kind == "knight"
+                     else f"or {name(off)} builds on {whose} spot right away")
+    return out
 
 
 # ---------------------------------------------------------------------------- bots
@@ -103,6 +120,80 @@ def answer(s, c: str, tr: Dict[str, Any]) -> bool:
     """Bot ``c``'s answer to the open deal (the plain trade part in talk mode)."""
     b = s._book
     return policy.respond(b, s.env, Color(c), b.open, s._trader(c), _dv_for(s, c))
+
+
+# ---------------------------------------------------------------------------- VA6b: threats that mean something
+def _vb(s) -> bool:
+    b = s._book
+    return b is not None and b.rules == "va6b" and b.mode == "on"
+
+
+def seven_step(s, c: str) -> Optional[list]:
+    """At bot ``c``'s robber move after its own 7: its threat (``["seven", target, give, get]``, the bot's side), a bot
+    target's answer (``["seven_answer", yes]``: its VA6 rule with credibility 1; it refuses if it can't pay), or None
+    (no threat, or the threat waits for your answer)."""
+    if not _vb(s):
+        return None
+    b, st = s._book, s.env.game.state
+    d = b.asked_seven()
+    if d is not None:
+        if d["to"] == s.human:
+            return None
+        x = Color(d["to"])
+        yes = policy.can_pay(st, x, d) and policy.respond(b, s.env, x, d, s._trader(d["to"]), _dv_for(s, d["to"]))
+        return ["seven_answer", bool(yes)]
+    if st.current_prompt != ActionPrompt.MOVE_ROBBER or s.seat_kind.get(c) != "L2" or not b.seven_due(c):
+        return None
+    thr = policy.seven_threat(b, s.env, Color(c), s._trader(c), _dval(s))
+    b.seven_checked(c)
+    return None if thr is None else ["seven", thr["to"].value, list(thr["give"]), list(thr["get"])]
+
+
+def punish(s, c: str) -> Optional[int]:
+    """The next action of bot ``c``'s refused threat, carried out at once (None if none is pending)."""
+    if not _vb(s) or s.seat_kind.get(c) != "L2":
+        return None
+    a = policy.punishment(s._book, s.env.game, Color(c), _dval(s))
+    return None if a is None else to_index(a)
+
+
+def agreed_entry(s, c: str) -> Optional[list]:
+    """The offer of the trade bot ``c`` agreed at its 7 (it goes out as soon as trading is legal), or None."""
+    if not _vb(s):
+        return None
+    d = s._book.agreed_trade(c)
+    if d is None:
+        return None
+    return ["offer", list(d["give"]), list(d["get"]), d["to"], {"type": core.NO_ROB, "by": "offerer", "deal": d["id"]}]
+
+
+def threat_for_you(s) -> Optional[Dict[str, Any]]:
+    """The 7-time threat waiting for your answer, if any."""
+    if not _vb(s):
+        return None
+    d = s._book.asked_seven()
+    return d if d is not None and d["to"] == s.human else None
+
+
+def check_answer(s, accept: bool) -> None:
+    """Your answer to a 7-time threat is possible: there is one, and you hold the cards if you accept."""
+    d = threat_for_you(s)
+    if d is None:
+        raise PermissionError("no threat to answer")
+    if accept and not policy.can_pay(s.env.game.state, Color(s.human), d):
+        raise ValueError("you don't have the cards asked for")
+
+
+def public_threat(s) -> Optional[Dict[str, Any]]:
+    """The 7-time threat aimed at you, as the browser sees it (the offerer's side: it gives ``give`` and asks ``get``)."""
+    d = threat_for_you(s)
+    if d is None:
+        return None
+    who = d["offerer"].lower()
+    res = lambda v: {r: int(n) for r, n in zip(RES5, v) if n}
+    return {"offerer": d["offerer"], "kind": "seven", "give": res(d["give"]), "get": res(d["get"]),
+            "can_accept": policy.can_pay(s.env.game.state, Color(s.human), d),
+            "text": f"{who} won't rob you for 2 turns", "or": f"or the robber goes on you and {who} steals a card"}
 
 
 def move(s, c: str, cur, agent) -> int:

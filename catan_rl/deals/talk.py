@@ -40,6 +40,17 @@ POOLS: Dict[str, List[E]] = {
         E("{target}, {get} for {give} or i take ur spot", "block_bot"),
         E("{target} gimme {get} for {give} and i wont block u", "block_bot"),
         E("{get} for {give} {target}, or that spot is mine", "block_bot"),
+        # VA6b: the leverage is real and public (its 7) or revealed by the threat itself (its knight)
+        E("rolled a 7, {get} for {give} or the robber's on u", "seven_you"),
+        E("7 means the robber's mine, {get} for {give} or it goes on u", "seven_you"),
+        E("rolled a 7, gimme {get} for {give} and i keep the robber off u", "seven_you"),
+        E("{target}, rolled a 7, {get} for {give} or the robber's on u", "seven_bot"),
+        E("{target} the robber's mine this turn, {get} for {give} or it goes on u", "seven_bot"),
+        E("got a knight right here, {get} for {give} or it's on u", "knight_you"),
+        E("{get} for {give} or my knight is coming for u", "knight_you"),
+        E("gimme {get} for {give} and this knight stays off u", "knight_you"),
+        E("{target}, got a knight, {get} for {give} or it's on u", "knight_bot"),
+        E("{target} {get} for {give} or my knight is coming for u", "knight_bot"),
     ],
     "deal_answer": [
         E("fine, take it. now stay off me", "yes_threat_you"),
@@ -144,6 +155,17 @@ POOLS: Dict[str, List[E]] = {
         E("thats on {breaker}", "again_you_bot"),
         E("{breaker} didnt keep their word", "again_you_bot"),
     ],
+    "deal_unpaid": [  # VA6b: the target of a deal agreed at a 7 didn't pay when the trade came
+        E("we had a deal, where's my {get}", "you"),
+        E("u said yes to {get} for {give}", "you"),
+        E("u agreed to {get}, pay up", "you"),
+        E("{target}, we had a deal, where's my {get}", "bot"),
+        E("{target} u agreed to {get} for {give}", "bot"),
+        E("we had a deal", "again"),
+        E("u agreed to this", "again"),
+        E("pay up", "again"),
+        E("thats not what we agreed", "again"),
+    ],
     "deal_gift": [
         E("cant just give cards away, gotta be a trade", "plain"),
         E("game wont let me gift cards", "plain"),
@@ -189,7 +211,13 @@ def cond_ok(cond: Optional[str], f: Dict[str, Any]) -> bool:
             return cond == "again" and f.get("target") == "you"
         if f.get("line") == "broken":
             return cond == f"again_{side('victim')}_{side('breaker')}"
+        if f.get("line") == "unpaid":
+            return cond == "again" and f.get("target") == "you"
         return cond == "again" and f.get("line") == "gift"
+    if f.get("line") == "pitch" and f.get("threat") in ("seven", "knight"):  # VA6b: it names its leverage
+        return cond == f"{f['threat']}_{side('target')}"
+    if f.get("line") == "unpaid":
+        return cond == side("target")
     if f.get("line") == "pitch" or f.get("line") == "follow":
         return cond == f"{typ}_{side('target')}"
     if f.get("line") == "answer":
@@ -266,6 +294,9 @@ def react(session, events: List[Dict[str, Any]], n: int) -> List[Dict[str, Any]]
             sp, to = ev["offerer"], ev["to"]
             f = {"line": "pitch", "subject": "me", "target": nm(to, sp), "type": ev["type"], "get": res_dict(ev["get"]),
                  "give": res_dict(ev["give"])}
+            if ev.get("threat"):  # VA6b: what the threat stands on (its 7 is public; its knight, it reveals)
+                f["threat"] = ev["threat"]
+                f.update({"seven": {"sum": 7, "roller": "me"}, "knight": {"leverage": "knight"}}.get(ev["threat"], {}))
             line = say(session, n, sp, "deal_pitch", f, nm(to, sp) if to != L else "you", k, must=to == L,
                        deal=ev["deal"])
         elif kind == "answer" and ev["who"] != L:
@@ -283,6 +314,13 @@ def react(session, events: List[Dict[str, Any]], n: int) -> List[Dict[str, Any]]
             f = {"line": "follow", "subject": "me", "target": nm(tg, sp), "type": ev["type"],
                  "get": res_dict(session._book.deals[ev["deal"]]["get"])}
             line = say(session, n, sp, "deal_follow", f, "you" if tg == L else nm(tg, sp), k, must=tg == L,
+                       deal=ev["deal"])
+        elif kind == "unpaid":  # VA6b: the threatener calls out a target that agreed at the 7 and then didn't pay
+            sp, tg = ev["offerer"], ev["target"]
+            deal = session._book.deals[ev["deal"]]
+            f = {"line": "unpaid", "subject": "me", "target": nm(tg, sp), "get": res_dict(deal["get"]),
+                 "give": res_dict(deal["give"])}
+            line = say(session, n, sp, "deal_unpaid", f, "you" if tg == L else nm(tg, sp), k, must=tg == L,
                        deal=ev["deal"])
         elif kind == "break":
             br, vic = ev["promiser"], ev["promisee"]

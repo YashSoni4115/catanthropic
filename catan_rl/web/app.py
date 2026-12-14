@@ -19,6 +19,7 @@ from catan_rl.web.session import (CHAT_MAX_CHARS, OPPONENTS, TEST_SEEDS, ChatRat
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_DEALS = "on"  # Spec VA6 win-rate gate PASS (docs/voice.md): the server's default for new games
+SERVER_DEAL_RULES = "va6"  # Spec VA6b: VA6's rules until the VA6b verdict (PASS: "va6b"; docs/voice.md)
 log = logging.getLogger(__name__)
 
 
@@ -26,15 +27,18 @@ def _no_tts(line) -> None:
     """VA8: the hook of a game whose TTS hook-up failed (it stays text-only)."""
 
 
-def create_app(store_dir=None, dist_dir=None, deals=None, tts="default") -> Flask:
+def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", deal_rules=None) -> Flask:
     """``deals``: the deals mode of new games that don't ask for one (None: ``CATAN_DEALS``, else off). ``tts``: the
-    TTS service (Spec VA8; "default": the process's own, None while it was never started: text-only chat)."""
+    TTS service (Spec VA8; "default": the process's own, None while it was never started: text-only chat).
+    ``deal_rules``: Spec VA6b, the deal rules of new games that don't ask for them (None: ``CATAN_DEAL_RULES``, else
+    va6)."""
     store = Store(Path(store_dir or os.environ.get("CATAN_WEB_STORE", ROOT / "runs" / "web_games")))
     dist = Path(dist_dir or os.environ.get("CATAN_WEB_DIST", ROOT / "web" / "dist")).resolve()  # Flask needs it absolute
     tts = get_tts() if tts == "default" else tts  # Spec VA8: the process's TTS service (None: text-only chat)
     app = Flask(__name__, static_folder=None)
     app.config["store"] = store
     app.config["deals"] = deals
+    app.config["deal_rules"] = deal_rules
 
     def err(code: int, msg: str):
         r = jsonify({"error": msg})
@@ -86,9 +90,15 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default") -> Flas
             deals = app.config["deals"]
         if deals is not None and deals not in ("on", "talk", "off"):
             return err(400, "deals must be on, talk or off")
+        deal_rules = body.get("deal_rules")  # Spec VA6b: va6 or va6b for this game (none: the server's default)
+        if deal_rules is None:
+            deal_rules = app.config["deal_rules"]
+        if deal_rules is not None and deal_rules not in ("va6", "va6b"):
+            return err(400, "deal_rules must be va6 or va6b")
         try:
             s = GameSession(os.urandom(8).hex(), seed, int(body.get("human_seat", 0)),
-                            list(body.get("opponents", ["L2", "L2", "L2"])), quiet=quiet, deals=deals)
+                            list(body.get("opponents", ["L2", "L2", "L2"])), quiet=quiet, deals=deals,
+                            deal_rules=deal_rules)
         except (ValueError, TypeError) as e:
             return err(400, str(e))
         store.put(s)
@@ -150,7 +160,10 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default") -> Flas
                 if kind == "offer":
                     s.offer_human(body.get("give"), body.get("get"), body.get("to"), body.get("promise"))
                 elif kind in ("accept", "reject"):
-                    s.respond_human(kind == "accept")
+                    if s.threat_pending():  # VA6b: the answer to a bot's threat at its 7
+                        s.answer_threat_human(kind == "accept")
+                    else:
+                        s.respond_human(kind == "accept")
                 elif kind in ("confirm", "cancel"):
                     s.confirm_human(body.get("partner") if kind == "confirm" else None)
                 else:
@@ -272,12 +285,18 @@ def main() -> None:
     ap.add_argument("--dist", default=None, help="built frontend dir (default env CATAN_WEB_DIST or web/dist)")
     ap.add_argument("--deals", default=os.environ.get("CATAN_DEALS", SERVER_DEALS),
                     help=f"deals in new games (Spec VA6): on, talk or off (default env CATAN_DEALS or {SERVER_DEALS})")
+    ap.add_argument("--deal-rules", default=os.environ.get("CATAN_DEAL_RULES", SERVER_DEAL_RULES),
+                    help=f"deal rules in new games (Spec VA6b): va6 or va6b (default env CATAN_DEAL_RULES or "
+                         f"{SERVER_DEAL_RULES})")
     a = ap.parse_args()
     if a.deals not in ("on", "talk", "off"):
         ap.error("--deals (or CATAN_DEALS) must be on, talk or off")
+    if a.deal_rules not in ("va6", "va6b"):
+        ap.error("--deal-rules (or CATAN_DEAL_RULES) must be va6 or va6b")
     replier = start_replier()  # background load of the local reply model (env CATAN_REPLY_MODEL; off disables)
     start_tts(after=replier)  # VA8: the local voices, after the reply model loads (env CATAN_TTS=kokoro; off by default)
-    create_app(a.store, a.dist, deals=a.deals).run(host=a.host, port=a.port, threaded=True, debug=False)
+    create_app(a.store, a.dist, deals=a.deals, deal_rules=a.deal_rules).run(host=a.host, port=a.port, threaded=True,
+                                                                           debug=False)
 
 
 if __name__ == "__main__":

@@ -15,13 +15,17 @@ export interface LogLine { n: number; color: string; text: string }
 export interface TradeOffer {
   offerer: string; to: string | null; give: Record<string, number>; get: Record<string, number>;
   responses: Record<string, "pending" | "accept" | "reject">; stage: "responding" | "confirming"; can_accept?: boolean;
-  promise?: { type: string; by: string; promiser: string | null; promisee: string; text: string } | null; // VA6: a deal
+  promise?: { type: string; by: string; promiser: string | null; promisee: string; text: string;
+    kind?: string; or?: string } | null; // VA6: a deal (VA6b: a bot's threat names what it stands on, kind and or)
 }
 export interface TradeDone { offerer: string; partner: string; give: Record<string, number>; get: Record<string, number> }
 export interface GameState {
   id: string; version: number; human: string; awaiting: "human" | "ai" | "over";
   current: string; prompt: string; turn: number; initial_phase: boolean; done: boolean; winner: string | null;
   trade: TradeOffer | null; can_offer: boolean;
+  // VA6b: a bot's threat at its 7, before its robber moves (its side: it gives `give`, asks `get`); you answer it
+  threat?: { offerer: string; kind: string; give: Record<string, number>; get: Record<string, number>;
+    can_accept: boolean; text: string; or: string } | null;
   board: Board; robber: number; buildings: { node: number; color: string; kind: string }[];
   roads: { edge: string; color: string }[]; bank: Record<string, number>; dev_deck: number;
   players: PlayerRow[]; legal: Legal[]; last: { color: string; type: string; dice?: number[]; target?: number | string;
