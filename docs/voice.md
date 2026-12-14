@@ -422,7 +422,7 @@ Engine: Kokoro-82M through the `kokoro` package (PyTorch, CPU) on the M4, shared
 - **Parity check** (review round 6; the rule is written at the top of `runs/VA8/pw_u3_parity.log` before any run; script `runs/VA8/u3_parity.sh`): U3 only, `--retries 0`, 6 rounds 18:53-19:02, each round base then final, one at a time on port 8904. The final code as shipped is at parity if it passes at least base's count minus one; inconclusive if base fails twice or more. Result: 5 of 6 against 5 of 6, **met**. Each side failed once on the same timeout (the sum never showed): base at load 25.9, final at 13.6. No final run asked for audio.
 - **Honest reading:** the check was pre-registered and met. Pooled over every run as shipped, though, the final code passed 10 of 14 and base 10 of 11, and the earlier runs were not pre-registered, so a small difference can't be ruled out. The mechanism (deviations, "Playwright runs the app as it ships") is a race with the board's first software-WebGL render, which this machine's load makes long.
 
-### VA8 deviations (pending PM review)
+### VA8 deviations (accepted by the PM, 2026-12-13 19:15)
 - **Mute without voices keeps hiding bubbles.** The spec's mute ("silences audio, bubbles still show") would do nothing when the voices are off, which is the default now, and a mute Yash saved before would stop hiding bubbles after the merge. So mute hides bubbles when the server has no voices (as before VA8) and follows the spec when it has them; the volume slider shows only with voices.
 - **Amendments 1 and 2 to the gate definitions** (above), both recorded before the runs they govern were read; amendment 2 replaced the prefetch rule after review round 2 showed the strict rule could not be met by lines that reach an idle queue.
 - **Long jobs without `scripts/notify_run.sh`:** it always sends Telegram messages, which the PM ruled out for this chat. The gate runs are attached background jobs under `caffeinate`, logging into `runs/VA8/`.
@@ -445,6 +445,25 @@ Kokoro speaks only American and British English. Candidates for more accents, al
 | Left out on licence | F5-TTS weights (CC-BY-NC), XTTS-v2 (Coqui Public Model License, non-commercial), Piper semaine (NC), Piper alan (all rights reserved), Piper jenny_dioco (unclear) | | | |
 
 Not decided here: which accents (if any) join the game's accent distribution, and with which engine. That's Yash's pick from the samples (the PM asks him). A second engine would plug in behind the same `Engine` interface and `TTSService`; Piper is the light option (CPU, 50 ms a line, no MLX conflict), MeloTTS would need a sidecar.
+
+### VA8 phase 1b: a GPU engine, the U3 fix and an accent tour (dev, 2026-12-13, after the PM review)
+The PM asked (19:15, status below) for (a) faster synthesis with the same Kokoro voices without the server process touching MLX: the PyTorch `kokoro` package on MPS in the server, and kokoro-mlx in a sidecar process, both measured on the 200 latency lines, the faster at p95 kept as an opt-in engine and tested (the decision gates are the integrator's, on the merged branch); (b) U3 fixed in the test only; (c) an accent tour for Yash's phone.
+
+**(b) U3** (test-only, `web/tests/screens.spec.ts`): after the setup modal closes, U3 waits until this game's board is built with the 3D models (which rebuild it when they arrive) and two animation frames have run, then starts the effects. A timeline probe (`runs/VA8/probe_u3_wait.log`, 2 runs per mode, load about 14) shows `showDice` now lands after the render's long task in both modes (1.7 s after Start with voices; 5.3-5.7 s without, after a 0.9 s render at 4.3-4.7 s), and the sum shows 0.6 s later. Runs, U3 only, `--retries 0`, voices off and on alternating (`runs/VA8/u3_fixed.sh`, logs `runs/VA8/pw_u3_fixed_*.log`):
+
+| Batch | Voices off | Voices on (`PW_TTS=fake`) | 1-min load |
+|---|---|---|---|
+| 1 (19:15-19:21) | 5 of 6 | 6 of 6 | 11.1-16.4 |
+| 2 (19:38-19:43) | 6 of 6 | 6 of 6 | 9.2-14.1 |
+
+The one failure (batch 1, round 2, voices off) was at the step before the new wait: the setup modal was still open 5 s after Start (`expect(setup-modal).toHaveCount(0)`), while a Kokoro model of mine was loading beside it. No run failed on the dice.
+
+### VA8 status
+- 2026-12-13 19:15, PM review (recorded verbatim):
+
+> PM review 2026-12-13 19:15: VA8 phase 1 and phase 2 accepted. Voices, speech text, endpoint access, no-regress and va8.spec pass. Latency under the defined load (p95 1.98 s) and prefetch (queued ready 0.60; lone-line wait p95 2.01 s) fail, so by the pre-registered action TTS ships off by default for now. For the record: those runs shared the CPU with four other dev chats (load 4-12, about 7 cores of software WebGL) and ran without VA5c's speech queue. All listed deviations accepted: mute without voices keeps hiding bubbles; amendments 1 and 2; attached caffeinate jobs; glow starting with the first text; Playwright PW_TTS default off; the read-once meta; no disk-cache cap for now; voices from the seed.
+>
+> VA8 default decision (pre-registered by the PM now, before any of it runs): after all four branches are merged and no dev chat runs anything heavy (1-minute load average under 3 at the start), the integrator runs the VA8 latency and prefetch gates once on the merged branch (with VA5c's speech queue), with amendment 2's definitions and the same thresholds. Engines in this order: the phase 1b GPU engine (if its tests pass), then `kokoro` on the CPU. The first engine that passes all three (latency p95 <= 0.8 s under the defined load; queued lines ready >= 95%; lone-line wait p95 <= 0.8 s) becomes the default and play.sh turns voices on. If neither passes, voices stay opt-in and Yash gets the one-line command. Reason for this one rerun: the phase 1 runs shared the CPU with four other dev chats and had no speech queue.
 
 ## Status
 - 2026-12-09: VA0 and VA1 specs written (pm). Implementation handed to the worker chat "Voice agents worker (VA0 + VA1)" in this worktree. The PM chat ("LLM training for voice agents") checks in periodically and may send steering messages.
