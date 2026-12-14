@@ -49,6 +49,7 @@ from catan_rl.env.env import CatanEnv
 from catan_rl.trade import rules as TR
 from catan_rl.voice.backends import get_backend
 from catan_rl.voice.director import VoiceDirector
+from catan_rl.voice.profile import DEFAULT_ACCENTS
 from catan_rl.voice.reply import get_replier
 from catan_rl.voice.shared import StaticBoard, public_action, public_state, shared_events
 from catan_rl.voice import chat_text, trade_parse
@@ -71,6 +72,7 @@ TEST_SEEDS = (range(300600, 300700), range(300800, 300900), range(300900, 301000
 TEST_SEEDS += (range(301400, 301500),)  # VA5c chat flow: Playwright games and the timing traces (baselines.md)
 TEST_SEEDS += (range(301500, 301600),)  # VA6 deals: API and Playwright games (baselines.md)
 TEST_SEEDS += (range(301600, 301700),)  # VA8 (TTS) test-only, baselines.md
+TEST_SEEDS += (range(301700, 301800),)  # VA8c (accents) test-only, baselines.md
 PRE_SIGNALS = (ActionType.ROLL, ActionType.MOVE_ROBBER, ActionType.CONFIRM_TRADE)  # VA4 lines that read the old state
 CHAT_MAX_CHARS = 200
 CHAT_MIN_INTERVAL_S = 1.0
@@ -132,7 +134,8 @@ def is_test_seed(seed) -> bool:
 class GameSession:
     def __init__(self, gid: str, seed: int, human_seat: int, opponents: List[str], actions=None,
                  voice_state: Optional[Dict[str, Any]] = None, voice_backend=None, replier="default", quiet: bool = False,
-                 typed_offers: Optional[List[int]] = None, parse_offers: bool = True, deals: Optional[str] = None):
+                 typed_offers: Optional[List[int]] = None, parse_offers: bool = True, deals: Optional[str] = None,
+                 accents: Optional[str] = None):
         if not 0 <= human_seat <= 3:
             raise ValueError("human_seat must be 0..3")
         if len(opponents) != 3 or any(o not in OPPONENTS for o in opponents):
@@ -173,7 +176,10 @@ class GameSession:
                                    get_backend() if voice_backend is None else voice_backend,
                                    profiles=vs.get("profiles"), chat=vs.get("chat"),
                                    replier=get_replier() if replier == "default" else replier,
-                                   quiet=bool(vs.get("quiet", quiet)))
+                                   quiet=bool(vs.get("quiet", quiet)),
+                                   # VA8c: a resumed game keeps the set it was made with (saves before VA8c are v1)
+                                   accents=vs.get("accents", DEFAULT_ACCENTS) if voice_state is not None
+                                   else accents or DEFAULT_ACCENTS)
         self._kinds = {c: k for c, k in self.seat_kind.items() if k != "human"}
         self._values = None  # L2's value head for the signals, loaded on first use
         self._sig: Optional[SignalSource] = None  # the current state's signals (live only)

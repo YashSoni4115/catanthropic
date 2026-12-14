@@ -1,6 +1,6 @@
 """Flask app: JSON API for browser games plus the built frontend (web/dist).
 
-Run: .venv-rl/bin/python -m catan_rl.web.app [--host 127.0.0.1] [--port 8765] [--deals on|talk|off]
+Run: .venv-rl/bin/python -m catan_rl.web.app [--host 127.0.0.1] [--port 8765] [--deals on|talk|off] [--accents v1|v2]
 """
 from __future__ import annotations
 
@@ -13,12 +13,14 @@ from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 from catan_rl.voice import chat_text
 from catan_rl.voice.reply import get_replier, start_replier
+from catan_rl.voice.profile import ACCENT_SETS
 from catan_rl.voice.tts import get_tts, start_tts
 from catan_rl.web.session import (CHAT_MAX_CHARS, OPPONENTS, TEST_SEEDS, ChatRateLimited, GameSession, Store,
                                   is_test_seed)
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_DEALS = "on"  # Spec VA6 win-rate gate PASS (docs/voice.md): the server's default for new games
+SERVER_ACCENTS = "v2"  # Spec VA8c: the voices Yash picked, for new games on the server (the library's default is v1)
 log = logging.getLogger(__name__)
 
 
@@ -26,15 +28,17 @@ def _no_tts(line) -> None:
     """VA8: the hook of a game whose TTS hook-up failed (it stays text-only)."""
 
 
-def create_app(store_dir=None, dist_dir=None, deals=None, tts="default") -> Flask:
+def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents=None) -> Flask:
     """``deals``: the deals mode of new games that don't ask for one (None: ``CATAN_DEALS``, else off). ``tts``: the
-    TTS service (Spec VA8; "default": the process's own, None while it was never started: text-only chat)."""
+    TTS service (Spec VA8; "default": the process's own, None while it was never started: text-only chat).
+    ``accents``: the accent set of new games that don't ask for one (Spec VA8c; None: v1, the library's default)."""
     store = Store(Path(store_dir or os.environ.get("CATAN_WEB_STORE", ROOT / "runs" / "web_games")))
     dist = Path(dist_dir or os.environ.get("CATAN_WEB_DIST", ROOT / "web" / "dist")).resolve()  # Flask needs it absolute
     tts = get_tts() if tts == "default" else tts  # Spec VA8: the process's TTS service (None: text-only chat)
     app = Flask(__name__, static_folder=None)
     app.config["store"] = store
     app.config["deals"] = deals
+    app.config["accents"] = accents
 
     def err(code: int, msg: str):
         r = jsonify({"error": msg})
@@ -86,9 +90,14 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default") -> Flas
             deals = app.config["deals"]
         if deals is not None and deals not in ("on", "talk", "off"):
             return err(400, "deals must be on, talk or off")
+        accents = body.get("accents")  # Spec VA8c: v1 or v2 (none: the server's)
+        if accents is None:
+            accents = app.config["accents"]
+        if accents is not None and accents not in ACCENT_SETS:
+            return err(400, "accents must be v1 or v2")
         try:
             s = GameSession(os.urandom(8).hex(), seed, int(body.get("human_seat", 0)),
-                            list(body.get("opponents", ["L2", "L2", "L2"])), quiet=quiet, deals=deals)
+                            list(body.get("opponents", ["L2", "L2", "L2"])), quiet=quiet, deals=deals, accents=accents)
         except (ValueError, TypeError) as e:
             return err(400, str(e))
         store.put(s)
@@ -272,12 +281,19 @@ def main() -> None:
     ap.add_argument("--dist", default=None, help="built frontend dir (default env CATAN_WEB_DIST or web/dist)")
     ap.add_argument("--deals", default=os.environ.get("CATAN_DEALS", SERVER_DEALS),
                     help=f"deals in new games (Spec VA6): on, talk or off (default env CATAN_DEALS or {SERVER_DEALS})")
+    ap.add_argument("--accents", default=os.environ.get("CATAN_ACCENTS", SERVER_ACCENTS),
+                    help=f"accent set of new games (Spec VA8c): v1 or v2 (default env CATAN_ACCENTS or {SERVER_ACCENTS})")
     a = ap.parse_args()
     if a.deals not in ("on", "talk", "off"):
         ap.error("--deals (or CATAN_DEALS) must be on, talk or off")
+    if a.accents not in ACCENT_SETS:
+        ap.error("--accents (or CATAN_ACCENTS) must be v1 or v2")
     replier = start_replier()  # background load of the local reply model (env CATAN_REPLY_MODEL; off disables)
-    start_tts(after=replier)  # VA8: the local voices, after the reply model loads (env CATAN_TTS=kokoro; off by default)
-    create_app(a.store, a.dist, deals=a.deals).run(host=a.host, port=a.port, threaded=True, debug=False)
+    # VA8: the local voices, after the reply model loads (env CATAN_TTS=kokoro; off by default); VA8c: with set v2,
+    # also the engines of its accent voices
+    start_tts(after=replier, accents=a.accents)
+    create_app(a.store, a.dist, deals=a.deals, accents=a.accents).run(host=a.host, port=a.port, threaded=True,
+                                                                      debug=False)
 
 
 if __name__ == "__main__":

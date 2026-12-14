@@ -52,13 +52,13 @@ def human_step(s: GameSession, rng: random.Random, accept_p: float = 0.3) -> Non
 
 
 def play(seed: int, opp, backend=None, chat_every: int = 0, max_steps: int = 5000, nudge_every: int = 0,
-         quiet: bool = False, hook=None) -> GameSession:
+         quiet: bool = False, hook=None, accents: str = "v1") -> GameSession:
     """Full game: AI seats by their agents, the human seat by a seeded script. ``chat_every`` > 0 sends
     a human chat message every k decisions (fake clock, so the 1 s rate limit never bites); ``nudge_every`` > 0
     asks for idle nudges (level 1, then 2) before every k-th human decision; ``quiet`` plays in quiet mode (VA4);
-    ``hook(session)`` runs once before the first move (VA4 traces)."""
+    ``hook(session)`` runs once before the first move (VA4 traces); ``accents``: the accent set (VA8c)."""
     rng = random.Random(seed)
-    s = GameSession("t", seed, seed % 4, list(opp), voice_backend=backend, replier=None, quiet=quiet)
+    s = GameSession("t", seed, seed % 4, list(opp), voice_backend=backend, replier=None, quiet=quiet, accents=accents)
     if hook is not None:
         hook(s)
     k, clock = 0, 0.0

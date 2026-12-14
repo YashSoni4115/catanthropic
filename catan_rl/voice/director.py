@@ -34,6 +34,7 @@ from catan_rl.voice.backends import line_seed
 from catan_rl.voice.intents import EXCHANGE_TRIGGERS, NEAR_WIN, Intent, IntentExtractor, colour_of, name_for
 from catan_rl.voice.profile import (NUDGE_STREAM, RATE_STREAM, REPLY_STREAM, VoiceProfile, bluff_index, game_profiles,
                                     voice_rng)
+from catan_rl.voice.profile import ACCENT_SETS, DEFAULT_ACCENTS  # Spec VA8c
 from catan_rl.voice.shared import StaticBoard
 from catan_rl.voice.template_pools import MARKER_WORDS
 from catan_rl.voice.templates import ENTRY_BY_TID
@@ -147,8 +148,12 @@ class Memory:
 class VoiceDirector:
     def __init__(self, seed: int, order: List[str], listener: str, board: StaticBoard, backend,
                  profiles: Optional[Dict[str, Dict[str, Any]]] = None, chat: Optional[List[Dict[str, Any]]] = None,
-                 replier: Optional[Callable[..., Optional[Any]]] = None, quiet: bool = False):
+                 replier: Optional[Callable[..., Optional[Any]]] = None, quiet: bool = False,
+                 accents: str = DEFAULT_ACCENTS):
+        if accents not in ACCENT_SETS:
+            raise ValueError(f"accents must be one of {ACCENT_SETS}")
         self.seed, self.order, self.listener, self.backend = int(seed), list(order), listener, backend
+        self.accents = accents  # VA8c: the game's accent set (saved with it, so a resumed game keeps it)
         self.seats = {c: i for i, c in enumerate(self.order)}
         self.bots = [c for c in self.order if c != listener]
         self.quiet = bool(quiet)
@@ -158,7 +163,7 @@ class VoiceDirector:
                 else replace(VoiceProfile.from_dict(profiles[c]), bluff=bluff_index(self.seed, self.seats[c]))
                 for c in self.bots}  # a game saved before VA4 gets the bluff index a new game would draw
         else:
-            drawn = game_profiles(self.seed, [self.seats[c] for c in self.bots])
+            drawn = game_profiles(self.seed, [self.seats[c] for c in self.bots], self.accents)
             self.profiles = {c: drawn[self.seats[c]] for c in self.bots}
         self.chat: List[Dict[str, Any]] = list(chat or [])
         self._next_id = max((int(x["id"]) for x in self.chat), default=0) + 1
@@ -177,7 +182,10 @@ class VoiceDirector:
 
     # ------------------------------------------------------------------ persistence
     def to_dict(self) -> Dict[str, Any]:
-        return {"profiles": {c: p.to_dict() for c, p in self.profiles.items()}, "chat": self.chat, "quiet": self.quiet}
+        d = {"profiles": {c: p.to_dict() for c, p in self.profiles.items()}, "chat": self.chat, "quiet": self.quiet}
+        if self.accents != DEFAULT_ACCENTS:  # v1 games save exactly as before VA8c
+            d["accents"] = self.accents
+        return d
 
     def set_quiet(self, quiet: bool) -> None:
         self.quiet = bool(quiet)

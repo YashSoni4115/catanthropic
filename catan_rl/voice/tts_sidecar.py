@@ -1,8 +1,8 @@
 """The TTS sidecar (Spec VA8 phase 1b): Kokoro-82M on MLX in its own process, so TTS brings no MLX into the web
 server process (with the local reply model on, MLX there is the reply model's alone: its global RNG and its threads).
 The server talks to it through ``tts.SidecarEngine``; this module is the child, run as
-``python -m catan_rl.voice.tts_sidecar <backend> [<server pid>]`` with backend ``kokoro-mlx`` (the voices) or ``fake``
-(tests: a tone, no model).
+``python -m catan_rl.voice.tts_sidecar <backend> [<server pid>]`` with backend ``kokoro-mlx`` (the voices), ``melo``
+(MeloTTS English, accent set v2's Australian women, Spec VA8c) or ``fake`` (tests: a tone, no model).
 
 Protocol on the child's stdin and stdout, frames of a 4-byte big-endian length and a payload (``tts.write_frame``):
 - child -> server, once, after loading: JSON ``{"ready": true, "sample_rate": 24000, "load_s": ..., "mlx": ...}`` or
@@ -12,12 +12,15 @@ Protocol on the child's stdin and stdout, frames of a 4-byte big-endian length a
   little-endian samples, or JSON ``{"ok": false, "error": "..."}`` (only that line failed).
 Anything a library prints goes to stderr, never into the protocol. The child exits when its stdin closes (the server
 stopped) or when its parent changes (the server died, even by SIGKILL in the middle of a line: a watchdog thread looks
-every 0.5 s), so it never outlives the server.
+every 0.5 s), so it never outlives the server. It ignores SIGINT: a Ctrl-C in the server's terminal reaches this process
+too (one process group), and the server ends it (closing its stdin, or SIGKILL from its exit hooks) after the line in
+progress, so an MLX line is never cut by this interpreter's exit (Spec VA8c).
 """
 from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -37,6 +40,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     server = int(argv[1]) if len(argv) > 1 else os.getppid()
     if os.getppid() != server:  # the server died before this process got going
         return 0
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # the server decides when this process ends (see above)
     threading.Thread(target=_exit_with_parent, args=(server,), name="parent-watch", daemon=True).start()
     out = os.fdopen(os.dup(1), "wb")  # the protocol's own copy of stdout
     os.dup2(2, 1)
@@ -50,6 +54,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     t0 = time.monotonic()
     try:
         engines = {"kokoro-mlx": tts.KokoroMLXEngine, "fake": tts.FakeEngine}
+        if backend == "melo":  # VA8c: MeloTTS English (MLX), set v2's Australian women
+            from catan_rl.voice.tts_engines import MeloEngine
+            engines["melo"] = MeloEngine
         if backend not in engines:
             raise ValueError(f"unknown sidecar backend {backend!r}")
         eng = engines[backend]()
