@@ -1,6 +1,6 @@
 """Flask app: JSON API for browser games plus the built frontend (web/dist).
 
-Run: .venv-rl/bin/python -m catan_rl.web.app [--host 127.0.0.1] [--port 8765]
+Run: .venv-rl/bin/python -m catan_rl.web.app [--host 127.0.0.1] [--port 8765] [--deals on|talk|off]
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from catan_rl.web.session import (CHAT_MAX_CHARS, OPPONENTS, TEST_SEEDS, ChatRat
                                   is_test_seed)
 
 ROOT = Path(__file__).resolve().parents[2]
+SERVER_DEALS = "on"  # Spec VA6 win-rate gate PASS (docs/voice.md): the server's default for new games
 
 
 def seed_ranges_text() -> str:
@@ -28,11 +29,13 @@ def seed_ranges_text() -> str:
     return ", ".join(f"{a}-{b}" for a, b in spans)
 
 
-def create_app(store_dir=None, dist_dir=None) -> Flask:
+def create_app(store_dir=None, dist_dir=None, deals=None) -> Flask:
+    """``deals``: the deals mode of new games that don't ask for one (None: ``CATAN_DEALS``, else off)."""
     store = Store(Path(store_dir or os.environ.get("CATAN_WEB_STORE", ROOT / "runs" / "web_games")))
     dist = Path(dist_dir or os.environ.get("CATAN_WEB_DIST", ROOT / "web" / "dist")).resolve()  # Flask needs it absolute
     app = Flask(__name__, static_folder=None)
     app.config["store"] = store
+    app.config["deals"] = deals
 
     def err(code: int, msg: str):
         r = jsonify({"error": msg})
@@ -68,7 +71,9 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
         quiet = body.get("quiet", request.cookies.get("catan_voice_quiet") == "1")
         if not isinstance(quiet, bool):
             return err(400, "quiet must be true or false")
-        deals = body.get("deals")  # Spec VA6: on, talk or off for this game (default: CATAN_DEALS)
+        deals = body.get("deals")  # Spec VA6: on, talk or off for this game (none: the server's default)
+        if deals is None:
+            deals = app.config["deals"]
         if deals is not None and deals not in ("on", "talk", "off"):
             return err(400, "deals must be on, talk or off")
         try:
@@ -229,9 +234,13 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=int(os.environ.get("CATAN_WEB_PORT", "8765")))
     ap.add_argument("--store", default=None)
     ap.add_argument("--dist", default=None, help="built frontend dir (default env CATAN_WEB_DIST or web/dist)")
+    ap.add_argument("--deals", default=os.environ.get("CATAN_DEALS", SERVER_DEALS),
+                    help=f"deals in new games (Spec VA6): on, talk or off (default env CATAN_DEALS or {SERVER_DEALS})")
     a = ap.parse_args()
+    if a.deals not in ("on", "talk", "off"):
+        ap.error("--deals (or CATAN_DEALS) must be on, talk or off")
     start_replier()  # background load of the local reply model (env CATAN_REPLY_MODEL; off disables)
-    create_app(a.store, a.dist).run(host=a.host, port=a.port, threaded=True, debug=False)
+    create_app(a.store, a.dist, deals=a.deals).run(host=a.host, port=a.port, threaded=True, debug=False)
 
 
 if __name__ == "__main__":

@@ -94,7 +94,9 @@ def advance(port, p, versions):
 
 def bench(model, msgs, port, seed):
     store = tempfile.mkdtemp(prefix="va2_bench_")
-    env = dict(os.environ, CATAN_REPLY_MODEL=model, CATAN_REPLY_BUDGET="10", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    # CATAN_DEALS=off: the game this benchmark recorded (the server's own default is deals on since VA6)
+    env = dict(os.environ, CATAN_REPLY_MODEL=model, CATAN_REPLY_BUDGET="10", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
+               CATAN_DEALS="off")
     srv = subprocess.Popen([os.path.join(ROOT, ".venv-rl/bin/python"), "-m", "catan_rl.web.app", "--port", str(port),
                             "--store", store, "--dist", os.path.join(store, "nodist")], cwd=ROOT, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

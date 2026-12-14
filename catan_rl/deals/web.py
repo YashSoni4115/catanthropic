@@ -2,8 +2,11 @@
 
 Switch: ``CATAN_DEALS`` = ``on`` (deals: bot extortion, answers, promise keeping, follow-through), ``talk`` (typed deals
 are trades with the promise kept as talk; bots judge the trade part only and never extort, follow through or keep
-promises), or ``off`` (none of the deal code runs: the game is exactly the VA5b game). A game keeps the mode it was
-created with (saved with it); games saved before VA6 load with deals off.
+promises), or ``off`` (none of the deal code runs: the game is exactly the VA5b game). The web server
+(``python -m catan_rl.web.app``) defaults to ``on`` since the VA6 win-rate gate passed (``app.SERVER_DEALS``; its
+``--deals`` flag or ``CATAN_DEALS`` override it); a ``GameSession`` made directly (tests, tools) defaults to
+``CATAN_DEALS``, else off. A game keeps the mode it was created with (saved with it); games saved before VA6 load with
+deals off.
 
 Offer entries with a promise are ``["offer", give5, get5, to, {type, by: offerer | partner}]`` (four elements without
 one, as before), so a saved game replays its deals exactly. Nothing here sends a breaker flag or a bluff index to the
@@ -27,7 +30,7 @@ from catan_rl.trade import rules as TR
 from catan_rl.voice.profile import REPLY_STREAM, voice_rng
 
 MODES = ("on", "talk", "off")
-DEFAULT_MODE = "off"  # until the VA6 win-rate verdict (docs/voice.md): PASS -> "on", FAIL -> "talk"
+DEFAULT_MODE = "off"  # the library default; the web server's is app.SERVER_DEALS ("on" after the VA6 PASS)
 RES5 = ("wood", "brick", "sheep", "wheat", "ore")
 
 

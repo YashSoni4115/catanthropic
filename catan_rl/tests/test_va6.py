@@ -289,7 +289,8 @@ def deal_games():
         st = game.state
         live = any(core.breaks(st, t["type"], me, Color(t["target"]), a)  # a threat action is on the table
                    for t in book.threats_for(me.value) for a in allowed)
-        if (out is not None and count("follow", picked=True) < 8) or (live and count("follow", picked=False) < 12):
+        if (out is not None and count("follow", picked=True) < 8) or (
+                out is None and live and count("follow", picked=False) < 12):
             g2, b2, ch = _hidden_variant(game, book, me.value, rng)
             probes.append({"kind": "follow", "changed": ch, "picked": out is not None,
                            "same": orig_ft(b2, g2, me, allowed, dval) == out})
@@ -468,6 +469,33 @@ def test_va6_leak_decisions_ignore_what_the_decider_cant_see(deal_games):
     assert any(p["made"] for p in pr if p["kind"] == "extortion")
     assert {p["yes"] for p in pr if p["kind"] == "respond"} == {True, False}
     assert any(p["picked"] for p in pr if p["kind"] == "follow")  # a follow-through the bot took
+
+
+def test_va6_leak_declined_follow_through():
+    """Leak gate, the branch the eval games never reached (their follow-through decisions with a threat action on the
+    table were all taken): a pending no_rob threat whose best robber move the bot declines (more than 0.02 below its
+    best move, the real value head) stays declined with the hidden state changed (other hands, dev cards, deck, the
+    other bots' bluff indices and breaker flags). Robber decisions from mid-game test positions, each other player as
+    the target."""
+    rng = random.Random(301519)
+    declined = 0
+    for seed in (301504, 301505, 301506):
+        env, book, me, _, _ = _robber_state(seed)
+        st, acts = env.game.state, list(env.game.playable_actions)
+        dval = DA.DealSeat(me, CK).dval
+        for x in [c for c in st.colors if c != me]:
+            book.threats[:] = [{"deal": 0, "threatener": me.value, "target": x.value, "type": core.NO_ROB,
+                                "status": "pending", "left": 3, "n": 0}]
+            if not any(core.breaks_no_rob(st, me, x, a) for a in acts) or policy.follow_through(
+                    book, env.game, me, acts, dval) is not None:
+                continue
+            declined += 1
+            v = np.asarray(dval.robber_values(env.game, me, acts))
+            for _ in range(3):
+                g2, b2, ch = _hidden_variant(env.game, book, me.value, rng)
+                assert ch and policy.follow_through(b2, g2, me, acts, dval) is None
+                assert np.array_equal(np.asarray(dval.robber_values(g2, me, acts)), v)  # not just the same decision
+    assert declined >= 2
 
 
 def test_va6_deals_on_without_an_extortion_is_plain_l2():
@@ -894,6 +922,49 @@ def test_va6_lines_to_you_survive_repeats():
         got = [talk.say(s, 100 * k + i, sp, typ, dict(f), "you", 0, must=True) for i in range(8)]
         assert all(got) and len({x["text"] for x in got}) == 8, (typ, got)
         assert sum(1 for e in talk.POOLS[typ] if talk.cond_ok(e.cond, f)) < 8  # the fallbacks were needed
+
+
+def test_va6_server_default_applies_to_new_games(tmp_path, monkeypatch):
+    """The web server's deals default (``create_app(deals=...)``) applies to new games that don't ask for a mode (or send
+    null); a game that asks keeps its own; an app made without one (the tests' apps) still starts games with deals off."""
+    monkeypatch.delenv("CATAN_DEALS", raising=False)
+    c = create_app(store_dir=tmp_path / "store", dist_dir=tmp_path, deals="on").test_client()
+    body = {"seed": 301510, "human_seat": 0, "opponents": L2}
+    on = c.post("/api/games", json=body).get_json()
+    null = c.post("/api/games", json={**body, "deals": None}).get_json()
+    off = c.post("/api/games", json={**body, "deals": "off"}).get_json()
+    assert on["deals"] == null["deals"] == {"promises": [], "threats": [], "broken": {x["color"]: 0 for x in on["players"]}}
+    assert "deals" not in off
+    lib = create_app(store_dir=tmp_path / "store2", dist_dir=tmp_path).test_client()
+    assert "deals" not in lib.post("/api/games", json=body).get_json()
+
+
+def test_va6_server_main_starts_games_with_deals_on(monkeypatch):
+    """The PASS action: ``python -m catan_rl.web.app`` (what ``scripts/play.sh`` runs) starts new games with deals on;
+    ``CATAN_DEALS`` overrides that and ``--deals`` overrides both; any other value stops it before it serves."""
+    from catan_rl.web import app as W
+    got: List[Any] = []
+    monkeypatch.setattr(W, "start_replier", lambda: None)
+    monkeypatch.setattr(W, "create_app", lambda store, dist, deals=None: (
+        got.append(deals), SimpleNamespace(run=lambda **k: None))[1])
+
+    def main(argv, env=None):
+        monkeypatch.delenv("CATAN_DEALS", raising=False)
+        if env is not None:
+            monkeypatch.setenv("CATAN_DEALS", env)
+        monkeypatch.setattr(sys, "argv", ["app.py", *argv])
+        W.main()
+        return got[-1]
+
+    assert main([]) == "on"
+    assert main([], env="off") == "off"
+    assert main(["--deals", "talk"], env="off") == "talk"
+    n = len(got)
+    for argv, env in (([], "bogus"), ([], ""), (["--deals", "maybe"], "on")):
+        with pytest.raises(SystemExit) as e:
+            main(argv, env)
+        assert e.value.code == 2
+    assert len(got) == n  # it never got as far as making the app
 
 
 def test_va6_api_deals_and_promises(tmp_path):
