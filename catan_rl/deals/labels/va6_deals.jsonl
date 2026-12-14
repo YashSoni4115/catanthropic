@@ -1,0 +1,120 @@
+{"id": "a01", "kind": "rob_me", "label": {"get": {"wheat": 2}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "red"}, "text": "red gimme 2 wheat for a sheep or the robber's on u"}
+{"id": "a02", "kind": "rob_me", "label": {"get": {"wheat": 2}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "blue"}, "text": "2 wheat for a sheep or the robbers on you blue"}
+{"id": "a03", "kind": "rob_me", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "orange"}, "text": "orange give me an ore for my wheat and i wont rob u"}
+{"id": "a04", "kind": "rob_me", "label": {"get": {"brick": 1}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "red"}, "text": "gimme a brick for a sheep and i wont put the robber on u red"}
+{"id": "a05", "kind": "rob_me", "label": {"get": {"ore": 2}, "give": {"wheat": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": null}, "text": "anyone give me 2 ore for my wheat and i wont rob u"}
+{"id": "a06", "kind": "rob_me", "label": {"get": {"wood": 1}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "blue"}, "text": "blue a wood for my sheep or ur getting robbed"}
+{"id": "a07", "kind": "rob_me", "label": {"get": {"brick": 2}, "give": {"ore": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "red"}, "text": "@red 2 brick for 1 ore or i rob u"}
+{"id": "a08", "kind": "rob_me", "label": {"get": {"wheat": 1}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "orange"}, "text": "i wont rob u if u give me a wheat for my wool orange"}
+{"id": "a09", "kind": "rob_me", "label": {"get": {"sheep": 2}, "give": {"wood": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "red"}, "text": "give me 2 sheep for a wood and the robber stays off u red"}
+{"id": "a10", "kind": "rob_me", "label": {"get": {"ore": 1}, "give": {"brick": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "blue"}, "text": "yo blue gimme ur ore for my brick or im robbing u next turn"}
+{"id": "a11", "kind": "rob_me", "label": {"get": {"wheat": 2}, "give": {"ore": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "orange"}, "text": "trade me 2 grain for a rock or the robber goes on u orange"}
+{"id": "a12", "kind": "rob_me", "label": {"get": {"ore": 1}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "red"}, "text": "red i need an ore. give me one for a sheep and i wont rob u"}
+{"id": "a13", "kind": "rob_me", "label": {"get": {"brick": 2}, "give": {"wood": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "red"}, "text": "send me 2 clay for my lumber and u wont see the robber red"}
+{"id": "a14", "kind": "rob_me", "label": {"get": {"wheat": 3}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "orange"}, "text": "orange 3 wheat for a sheep or the robber sits on ur ore"}
+{"id": "a15", "kind": "rob_me", "label": {"get": {"wheat": 1}, "give": {"ore": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "blue"}, "text": "blue give me a wheat for my ore or i steal from u"}
+{"id": "a16", "kind": "rob_me", "label": {"get": {"sheep": 2}, "give": {"ore": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "red"}, "text": "red ur 2 sheep for my ore and the robber leaves u alone"}
+{"id": "a17", "kind": "rob_me", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "blue"}, "text": "gimme 1 ore for 1 wheat blue, or i move the robber onto u"}
+{"id": "a18", "kind": "rob_me", "label": {"get": {"wheat": 2}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "red"}, "text": "I'll leave you alone with the robber if you give me 2 wheat for a sheep, Red"}
+{"id": "a19", "kind": "rob_me", "label": {"get": {"ore": 2}, "give": {"wheat": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "orange"}, "text": "orange 2 ore for my wheat or ur losing a card to the robber"}
+{"id": "a20", "kind": "rob_me", "label": {"get": {"brick": 1, "wood": 1}, "give": {"wheat": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "blue"}, "text": "give me a brick and a wood for my wheat or the robber's on u blue"}
+{"id": "a21", "kind": "rob_me", "label": {"get": {"sheep": 2}, "give": {"ore": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "red"}, "text": "red hand over 2 sheep for an ore and i wont rob u this round"}
+{"id": "a22", "kind": "rob_me", "label": {"get": {"wheat": 2}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_rob"}, "to": "blue"}, "text": "blue u give me 2 wheat for my sheep or ur next on the robber"}
+{"id": "b01", "kind": "rob_you", "label": {"get": {"sheep": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "red"}, "text": "ill give u 2 wheat for a sheep if u keep the robber off me red"}
+{"id": "b02", "kind": "rob_you", "label": {"get": {"wheat": 1}, "give": {"ore": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "blue"}, "text": "blue 2 ore for a wheat if u dont rob me"}
+{"id": "b03", "kind": "rob_you", "label": {"get": {"wood": 1}, "give": {"brick": 1}, "promise": {"by": "you", "type": "no_rob"}, "to": "orange"}, "text": "orange u can have my brick for ur wood if u dont put the robber on me"}
+{"id": "b04", "kind": "rob_you", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "blue"}, "text": "keep the robber off me and ill give u 2 sheep for an ore blue"}
+{"id": "b05", "kind": "rob_you", "label": {"get": {"wheat": 1}, "give": {"wood": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "red"}, "text": "red ill trade u 2 wood for 1 wheat if u promise not to rob me"}
+{"id": "b06", "kind": "rob_you", "label": {"get": {"sheep": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": null}, "text": "anyone who doesnt rob me gets 2 wheat for a sheep"}
+{"id": "b07", "kind": "rob_you", "label": {"get": {"sheep": 1}, "give": {"brick": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "orange"}, "text": "dont rob me and u get 2 brick for a sheep orange"}
+{"id": "b08", "kind": "rob_you", "label": {"get": {"sheep": 1}, "give": {"ore": 1}, "promise": {"by": "you", "type": "no_rob"}, "to": "blue"}, "text": "blue ill give u my ore for ur sheep if u stay off me with the robber"}
+{"id": "b09", "kind": "rob_you", "label": {"get": {"ore": 1}, "give": {"sheep": 3}, "promise": {"by": "you", "type": "no_rob"}, "to": "orange"}, "text": "@orange 3 sheep for an ore if u leave me alone with the robber"}
+{"id": "b10", "kind": "rob_you", "label": {"get": {"sheep": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "red"}, "text": "red ill do 2 grain for 1 wool if u dont steal from me"}
+{"id": "b11", "kind": "rob_you", "label": {"get": {"ore": 1}, "give": {"brick": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "blue"}, "text": "I'll give you two bricks for an ore if you keep the robber away from me, Blue"}
+{"id": "b12", "kind": "rob_you", "label": {"get": {"wood": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "orange"}, "text": "orange take 2 wheat for a wood and keep the robber off me"}
+{"id": "b13", "kind": "rob_you", "label": {"get": {"ore": 1}, "give": {"sheep": 1, "wheat": 1}, "promise": {"by": "you", "type": "no_rob"}, "to": "red"}, "text": "red u get a wheat and a sheep for ur ore if u dont rob me"}
+{"id": "b14", "kind": "rob_you", "label": {"get": {"brick": 1}, "give": {"ore": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "blue"}, "text": "ill pay 2 ore for a brick if u keep ur robber away blue"}
+{"id": "b15", "kind": "rob_you", "label": {"get": {"wheat": 1}, "give": {"sheep": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": null}, "text": "anyone wanna take 2 sheep for a wheat and not rob me"}
+{"id": "b16", "kind": "rob_you", "label": {"get": {"brick": 1}, "give": {"wood": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "blue"}, "text": "blue promise u wont rob me and ill give u 2 wood for a brick"}
+{"id": "b17", "kind": "rob_you", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "orange"}, "text": "orange heres the deal: 2 wheat for ur ore and u dont touch me with the robber"}
+{"id": "b18", "kind": "rob_you", "label": {"get": {"sheep": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "red"}, "text": "red no robber on me for 2 turns and u can have 2 wheat for a sheep"}
+{"id": "b19", "kind": "rob_you", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "blue"}, "text": "blue my 2 wheat for ur ore, just dont rob me"}
+{"id": "b20", "kind": "rob_you", "label": {"get": {"wheat": 1}, "give": {"brick": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "orange"}, "text": "orange ill give u 2 bricks for a wheat to keep the robber off me"}
+{"id": "b21", "kind": "rob_you", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "promise": {"by": "you", "type": "no_rob"}, "to": "red"}, "text": "red 2 wool for a rock if the robber stays away from me"}
+{"id": "c01", "kind": "block_me", "label": {"get": {"wheat": 1}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "red"}, "text": "gimme a wheat for my sheep and i wont block u red"}
+{"id": "c02", "kind": "block_me", "label": {"get": {"brick": 2}, "give": {"wood": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "blue"}, "text": "blue 2 brick for my wood or i take ur spot"}
+{"id": "c03", "kind": "block_me", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "orange"}, "text": "orange give me an ore for a wheat and ill stay off ur spot"}
+{"id": "c04", "kind": "block_me", "label": {"get": {"sheep": 2}, "give": {"ore": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "red"}, "text": "red 2 sheep for an ore or im building on ur spot"}
+{"id": "c05", "kind": "block_me", "label": {"get": {"wood": 1}, "give": {"brick": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "blue"}, "text": "give me ur wood for my brick or i block ur road blue"}
+{"id": "c06", "kind": "block_me", "label": {"get": {"wheat": 2}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_block"}, "to": null}, "text": "anyone gimme 2 wheat for a sheep and i wont block u"}
+{"id": "c07", "kind": "block_me", "label": {"get": {"brick": 1}, "give": {"ore": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "orange"}, "text": "orange i wont cut u off if u give me a brick for my ore"}
+{"id": "c08", "kind": "block_me", "label": {"get": {"ore": 2}, "give": {"wheat": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "red"}, "text": "@red 2 ore for 1 wheat or ur spot is mine"}
+{"id": "c09", "kind": "block_me", "label": {"get": {"wood": 1}, "give": {"wheat": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "blue"}, "text": "blue send me a wood for my wheat and ill leave ur spot alone"}
+{"id": "c10", "kind": "block_me", "label": {"get": {"brick": 2}, "give": {"wood": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "red"}, "text": "gimme 2 clay for a lumber red or i settle right where u wanted to"}
+{"id": "c11", "kind": "block_me", "label": {"get": {"ore": 1}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "orange"}, "text": "orange ur ore for my sheep or i block u off"}
+{"id": "c12", "kind": "block_me", "label": {"get": {"wheat": 1}, "give": {"brick": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "blue"}, "text": "I won't block you if you give me a wheat for my brick, Blue"}
+{"id": "c13", "kind": "block_me", "label": {"get": {"sheep": 2}, "give": {"wheat": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "red"}, "text": "red trade me 2 wool for a grain or my road goes through ur spot"}
+{"id": "c14", "kind": "block_me", "label": {"get": {"ore": 2}, "give": {"wheat": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "blue"}, "text": "blue give me 2 ore for my wheat and i wont build near u"}
+{"id": "c15", "kind": "block_me", "label": {"get": {"wood": 1}, "give": {"brick": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "orange"}, "text": "orange hand me a wood for a brick or i cut off ur road"}
+{"id": "c16", "kind": "block_me", "label": {"get": {"ore": 1}, "give": {"wheat": 1}, "promise": {"by": "me", "type": "no_block"}, "to": null}, "text": "anyone give me an ore for my wheat and ur spot is safe"}
+{"id": "c17", "kind": "block_me", "label": {"get": {"sheep": 3}, "give": {"ore": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "red"}, "text": "red 3 sheep for an ore or i steal ur spot"}
+{"id": "c18", "kind": "block_me", "label": {"get": {"brick": 1}, "give": {"wood": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "blue"}, "text": "blue gimme a brick for my wood and i wont take ur settlement spot"}
+{"id": "c19", "kind": "block_me", "label": {"get": {"wheat": 2}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "orange"}, "text": "orange 2 wheat for a sheep or im blocking u"}
+{"id": "c20", "kind": "block_me", "label": {"get": {"ore": 1}, "give": {"sheep": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "red"}, "text": "give me 1 ore for 1 sheep red and i keep my roads away from u"}
+{"id": "c21", "kind": "block_me", "label": {"get": {"wheat": 1}, "give": {"ore": 1}, "promise": {"by": "me", "type": "no_block"}, "to": "orange"}, "text": "@orange ur wheat for my ore and i dont block ur road"}
+{"id": "d01", "kind": "block_you", "label": {"get": {"sheep": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "red"}, "text": "ill give u 2 wheat for a sheep if u dont block me red"}
+{"id": "d02", "kind": "block_you", "label": {"get": {"wheat": 1}, "give": {"ore": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "blue"}, "text": "blue 2 ore for a wheat if u stay off my spot"}
+{"id": "d03", "kind": "block_you", "label": {"get": {"wood": 1}, "give": {"brick": 1}, "promise": {"by": "you", "type": "no_block"}, "to": "orange"}, "text": "orange u can have my brick for ur wood if u leave my spot alone"}
+{"id": "d04", "kind": "block_you", "label": {"get": {"ore": 1}, "give": {"sheep": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "red"}, "text": "dont block me and ill give u 2 sheep for an ore red"}
+{"id": "d05", "kind": "block_you", "label": {"get": {"brick": 1}, "give": {"wood": 2}, "promise": {"by": "you", "type": "no_block"}, "to": null}, "text": "anyone who doesnt block me gets 2 wood for a brick"}
+{"id": "d06", "kind": "block_you", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "blue"}, "text": "blue ill trade u 2 wheat for 1 ore if u promise not to take my spot"}
+{"id": "d07", "kind": "block_you", "label": {"get": {"sheep": 1}, "give": {"ore": 1}, "promise": {"by": "you", "type": "no_block"}, "to": "orange"}, "text": "orange take my ore for ur sheep and dont cut me off"}
+{"id": "d08", "kind": "block_you", "label": {"get": {"ore": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "red"}, "text": "red 2 grain for 1 rock if u keep ur roads away from my spot"}
+{"id": "d09", "kind": "block_you", "label": {"get": {"brick": 1}, "give": {"sheep": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "orange"}, "text": "I'll give you two sheep for a brick if you don't block my road, Orange"}
+{"id": "d10", "kind": "block_you", "label": {"get": {"wheat": 1}, "give": {"wood": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "blue"}, "text": "blue u get 2 wood for a wheat if u let me have that spot"}
+{"id": "d11", "kind": "block_you", "label": {"get": {"ore": 1}, "give": {"brick": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "red"}, "text": "red my 2 brick for ur ore, just dont block me"}
+{"id": "d12", "kind": "block_you", "label": {"get": {"sheep": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "orange"}, "text": "orange ill pay 2 wheat for a sheep if u dont build on my spot"}
+{"id": "d13", "kind": "block_you", "label": {"get": {"wheat": 1}, "give": {"ore": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "blue"}, "text": "leave my spot alone and u can have 2 ore for a wheat blue"}
+{"id": "d14", "kind": "block_you", "label": {"get": {"wood": 1}, "give": {"sheep": 2}, "promise": {"by": "you", "type": "no_block"}, "to": null}, "text": "anyone wanna take 2 sheep for a wood and not block me"}
+{"id": "d15", "kind": "block_you", "label": {"get": {"wood": 1}, "give": {"brick": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "red"}, "text": "red promise u wont block me and ill give u 2 clay for a lumber"}
+{"id": "d16", "kind": "block_you", "label": {"get": {"brick": 1}, "give": {"wheat": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "blue"}, "text": "blue heres the deal: 2 wheat for ur brick and u stay away from my spot"}
+{"id": "d17", "kind": "block_you", "label": {"get": {"wood": 1}, "give": {"sheep": 1, "wheat": 1}, "promise": {"by": "you", "type": "no_block"}, "to": "orange"}, "text": "orange ill give u a wheat and a sheep for ur wood if u dont cut off my road"}
+{"id": "d18", "kind": "block_you", "label": {"get": {"ore": 1}, "give": {"sheep": 3}, "promise": {"by": "you", "type": "no_block"}, "to": "red"}, "text": "red 3 wool for an ore if u dont take my spot"}
+{"id": "d19", "kind": "block_you", "label": {"get": {"brick": 1}, "give": {"ore": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "blue"}, "text": "@blue 2 ore for a brick and u keep off my spot"}
+{"id": "d20", "kind": "block_you", "label": {"get": {"brick": 1}, "give": {"wheat": 1}, "promise": {"by": "you", "type": "no_block"}, "to": "orange"}, "text": "orange dont block my road and u get my wheat for ur brick"}
+{"id": "d21", "kind": "block_you", "label": {"get": {"wood": 1}, "give": {"brick": 2}, "promise": {"by": "you", "type": "no_block"}, "to": "red"}, "text": "red ill give u 2 bricks for a wood to not block me"}
+{"gift": {"get": {"wheat": 1}, "to": null}, "id": "g01", "kind": "gift", "label": null, "text": "just give me a wheat"}
+{"gift": {"get": {"wheat": 1}, "to": "red"}, "id": "g02", "kind": "gift", "label": null, "text": "red can u give me a wheat"}
+{"gift": {"get": {"ore": 1}, "to": "blue"}, "id": "g03", "kind": "gift", "label": null, "text": "blue spare an ore?"}
+{"gift": {"get": {"brick": 1}, "to": "orange"}, "id": "g04", "kind": "gift", "label": null, "text": "orange send me a brick pls"}
+{"gift": {"get": {"sheep": 1}, "to": null}, "id": "g05", "kind": "gift", "label": null, "text": "anyone wanna give me a sheep"}
+{"gift": {"get": {"wood": 1}, "to": "red"}, "id": "g06", "kind": "gift", "label": null, "text": "red gimme a wood or the robber's on u"}
+{"gift": {"get": {"wheat": 2}, "to": null}, "id": "g07", "kind": "gift", "label": null, "text": "can someone gift me 2 wheat"}
+{"gift": {"get": {"ore": 1}, "to": "blue"}, "id": "g08", "kind": "gift", "label": null, "text": "blue give me ur ore and i wont block u"}
+{"gift": {"get": {"sheep": 1}, "to": "orange"}, "id": "g09", "kind": "gift", "label": null, "text": "free sheep pls orange"}
+{"gift": {"get": {"brick": 1}, "to": "red"}, "id": "g10", "kind": "gift", "label": null, "text": "red just hand over a brick lol"}
+{"id": "t01", "kind": "trade", "label": null, "text": "red 2 wheat for an ore"}
+{"id": "t02", "kind": "trade", "label": null, "text": "anyone got brick? ill give sheep"}
+{"id": "t03", "kind": "trade", "label": null, "text": "blue my sheep for ur wheat"}
+{"id": "t04", "kind": "trade", "label": null, "text": "need ore, have wheat"}
+{"id": "t05", "kind": "trade", "label": null, "text": "orange wanna trade wood for brick"}
+{"id": "t06", "kind": "trade", "label": null, "text": "give me a wheat for a sheep"}
+{"id": "t07", "kind": "trade", "label": null, "text": "ill give 2 sheep for an ore"}
+{"id": "t08", "kind": "trade", "label": null, "text": "red can i get a brick for my wood"}
+{"id": "x01", "kind": "threat", "label": null, "text": "put the robber on me and ur done red"}
+{"id": "x02", "kind": "threat", "label": null, "text": "im robbing blue next turn"}
+{"id": "x03", "kind": "threat", "label": null, "text": "dont even think about blocking me orange"}
+{"id": "x04", "kind": "threat", "label": null, "text": "red if u rob me again im coming for u"}
+{"id": "x05", "kind": "threat", "label": null, "text": "i wont rob u this time blue"}
+{"id": "x06", "kind": "threat", "label": null, "text": "orange ur spot is mine"}
+{"id": "x07", "kind": "threat", "label": null, "text": "keep the robber off me red"}
+{"id": "x08", "kind": "threat", "label": null, "text": "i swear if anyone blocks my road"}
+{"id": "z01", "kind": "ambiguous", "label": null, "text": "wheat for sheep or i rob u red"}
+{"id": "z02", "kind": "ambiguous", "label": null, "text": "some wheat for my sheep or the robber's on u"}
+{"id": "z03", "kind": "ambiguous", "label": null, "text": "blue wheat or ore for my sheep and i wont rob u"}
+{"id": "z04", "kind": "ambiguous", "label": null, "text": "u shoulda given me that wheat red, now ur getting robbed"}
+{"id": "z05", "kind": "ambiguous", "label": null, "text": "orange ore for brick and i wont block u"}
+{"id": "z06", "kind": "ambiguous", "label": null, "text": "i might give u wheat for ore if u dont rob me idk"}
+{"id": "z07", "kind": "ambiguous", "label": null, "text": "red a few wheat for my sheep and i keep the robber off u"}
+{"id": "z08", "kind": "ambiguous", "label": null, "text": "blue 2 wheat for a sheep and the robber... nvm"}
+{"id": "z09", "kind": "ambiguous", "label": null, "text": "red gimme 2 wheat for a sheep or i rob u jk"}

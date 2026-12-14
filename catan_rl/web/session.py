@@ -18,6 +18,9 @@ the payload adds ``chat`` and ``voices`` (profile summaries). Lines are stored i
 never regenerated on resume (replay runs the voice trackers with ``live=False``). Voice is output
 only: no agent, trader or env reads it, and it never touches a game RNG stream.
 
+VA6 (catan_rl/deals/web.py): deals and extortion behind ``CATAN_DEALS`` (on, talk, off; saved per game). An offer entry
+may carry a promise as its 5th element; the game's ``DealBook`` (attached to the env) is rebuilt by replay.
+
 VA4: on live actions each bot's own model signals (voice/signals.py: L2's value head on its own view and on the
 others' public views, and its needs) go to the voice director, read-only and computed on first use; just before a
 roll, a robber move or a trade they are frozen for the old state. Replays compute none. Quiet mode is per game.
@@ -39,6 +42,8 @@ from catanatron.models.player import Color, Player, RandomPlayer
 from catanatron.state_functions import player_has_rolled
 
 from catan_rl.belief import events as ev
+from catan_rl.deals import talk as deal_talk
+from catan_rl.deals import web as deal_web
 from catan_rl.env.actions import COLORS, DOMESTIC, to_index
 from catan_rl.env.env import CatanEnv
 from catan_rl.trade import rules as TR
@@ -64,6 +69,7 @@ TEST_SEEDS = (range(300600, 300700), range(300800, 300900), range(300900, 301000
               range(301000, 301100), range(301100, 301200),
               range(301300, 301400))  # test-only (baselines.md: U0, VA0, VA2, VA4, VA5, VA5d)
 TEST_SEEDS += (range(301400, 301500),)  # VA5c chat flow: Playwright games and the timing traces (baselines.md)
+TEST_SEEDS += (range(301500, 301600),)  # VA6 deals: API and Playwright games (baselines.md)
 PRE_SIGNALS = (ActionType.ROLL, ActionType.MOVE_ROBBER, ActionType.CONFIRM_TRADE)  # VA4 lines that read the old state
 CHAT_MAX_CHARS = 200
 CHAT_MIN_INTERVAL_S = 1.0
@@ -125,7 +131,7 @@ def is_test_seed(seed) -> bool:
 class GameSession:
     def __init__(self, gid: str, seed: int, human_seat: int, opponents: List[str], actions=None,
                  voice_state: Optional[Dict[str, Any]] = None, voice_backend=None, replier="default", quiet: bool = False,
-                 typed_offers: Optional[List[int]] = None, parse_offers: bool = True):
+                 typed_offers: Optional[List[int]] = None, parse_offers: bool = True, deals: Optional[str] = None):
         if not 0 <= human_seat <= 3:
             raise ValueError("human_seat must be 0..3")
         if len(opponents) != 3 or any(o not in OPPONENTS for o in opponents):
@@ -156,6 +162,8 @@ class GameSession:
         assert [c.value for c in self.env.game.state.colors] == order, "seat order must depend on the seed only"
         self.board = static_board(self.env.game.state.board.map)
         self._tile_ids = {c: t.id for c, t in self.env.game.state.board.map.land_tiles.items()}
+        self.deals_mode = deal_web.mode(deals)  # VA6: before any action, so a replay rebuilds the deal book
+        self._book = deal_web.book_for(self)
         self.actions: List[int] = []
         self.log: List[Dict[str, Any]] = []
         self.last: Optional[Dict[str, Any]] = None
@@ -181,12 +189,13 @@ class GameSession:
     def to_dict(self) -> Dict[str, Any]:
         return {"id": self.gid, "seed": self.seed, "human_seat": self.human_seat,
                 "opponents": self.opponents, "actions": self.actions, "voice": self.voice.to_dict(),
-                "typed_offers": sorted(self.typed_offers)}
+                "typed_offers": sorted(self.typed_offers), "deals": self.deals_mode}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any], voice_backend=None) -> "GameSession":
         return cls(d["id"], int(d["seed"]), int(d["human_seat"]), list(d["opponents"]), list(d["actions"]),
-                   voice_state=d.get("voice", {}), voice_backend=voice_backend, typed_offers=d.get("typed_offers"))
+                   voice_state=d.get("voice", {}), voice_backend=voice_backend, typed_offers=d.get("typed_offers"),
+                   deals=d.get("deals", "off"))
 
     # ------------------------------------------------------------ engine
     @property
@@ -212,6 +221,8 @@ class GameSession:
         if st.current_prompt == ActionPrompt.DECIDE_TRADE and (
                 self.trade is None or self.trade["offerer"] == cur or self.trade["to"] not in (None, cur)):
             return "ai"  # the engine asks the offerer about its own offer; offers to someone else: auto-reject
+        if st.current_prompt == ActionPrompt.DECIDE_TRADE and self.trade.get("promise") and self.trade["to"] == cur:
+            return "human"  # VA6: a deal aimed at you shows even when you can't pay (Accept disabled; you decline)
         if len(self.env.game.playable_actions) > 1:
             return "human"
         if self._main_phase(cur) and TR.card_count(st, Color(cur)) > 0:
@@ -262,6 +273,9 @@ class GameSession:
             pre = self._sig if self._sig is not None else self._signal_source()
             pre = pre.freeze() if action.action_type in PRE_SIGNALS else None
         self._pending = []
+        promise = entry[4] if isinstance(entry, list) and entry[0] == "offer" and len(entry) > 4 else None
+        if promise and self._book is not None:  # VA6: a deal (the book binds it when the trade executes)
+            self._book.register_offer(Color(actor), entry[1], entry[2], Color(entry[3]) if entry[3] else None, promise)
         self.env._apply(action)  # same path as CatanEnv.step, without auto-advance
         self._sig = self._signal_source() if talk else None
         self.actions.append(int(entry) if isinstance(entry, int) else list(entry))
@@ -270,11 +284,13 @@ class GameSession:
         if t == ActionType.OFFER_TRADE:
             give, get = tuple(entry[1]), tuple(entry[2])
             w = self._window.setdefault(key, {"offers": 0, "tried": [], "closed": False})
-            w["offers"] += 1
+            w["offers"] += 0 if promise else 1  # VA6: a bot's extortion comes before its usual offers
             w["tried"].append((give, get))
             self.trade = {"offerer": actor, "give": give, "get": get, "to": entry[3] if len(entry) > 3 else None,
                           "typed": len(self.actions) - 1 in self.typed_offers,
                           "responses": {c: "pending" for c in self._order if c != actor}}
+            if promise and self._book is not None:
+                self.trade["promise"] = dict(promise)
         elif t in (ActionType.ACCEPT_TRADE, ActionType.REJECT_TRADE):
             if self.trade and actor != self.trade["offerer"]:
                 self.trade["responses"][actor] = "accept" if t == ActionType.ACCEPT_TRADE else "reject"
@@ -292,11 +308,20 @@ class GameSession:
         w = self.env.winner
         live = not self._replaying
         why, self._why = self._why, {}
-        self.voice.observe(len(self.actions), self._vpub, post, public_action(rec, self.trade),
+        deal_step = bool(self.trade and self.trade.get("promise")) and rec.action.action_type in (
+            ActionType.OFFER_TRADE, ActionType.ACCEPT_TRADE, ActionType.REJECT_TRADE)
+        self.voice.observe(len(self.actions), self._vpub, post, public_action(rec, None if deal_step else self.trade),
                            shared_events(self._pending, self.human), None if w is None else w.value, live=live,
                            sig=self._sig.get if live and self._sig is not None else None,
                            pre_sig=pre.get if live and pre is not None else None, why=why.get if live else None)
         self._vpub = post
+        if self._book is not None:  # VA6: deal lines (pitches, answers, follow-throughs, broken promises)
+            events = self._book.take_events()
+            if live:
+                try:
+                    deal_talk.react(self, events, len(self.actions))
+                except Exception:  # noqa: BLE001 - talk only: a failed deal line never stops the game
+                    log.exception("deal lines failed")
 
     # ------------------------------------------------------------ chat (output only: never read by a bot)
     def chat_human(self, text, now: Optional[float] = None) -> List[Dict[str, Any]]:
@@ -313,6 +338,11 @@ class GameSession:
         self._last_chat_t = now
         self.offer_draft = None
         self.chat_note = None
+        dealt = deal_web.chat(self, text) if self._book is not None and self.parse_offers else None
+        if dealt is not None:  # VA6: a deal draft (with its promise) or a gift request's answer
+            if len(dealt) == 1 and self.offer_draft is None:  # VA5d: a gift request nobody answered: say so
+                self.chat_note = NO_REPLY_OFF if getattr(self.voice.backend, "name", None) == "off" else NO_REPLY
+            return dealt
         offer = self.parse_offer(text) if self.parse_offers else None
         if offer is None:  # VA5b: the bots that answer take their stances from their own signals
             out = self.voice.human(self.version, text, self._vpub, sig=self._chat_signals())
@@ -379,7 +409,7 @@ class GameSession:
         self._apply(index)
 
     # ------------------------------------------------------------ player trades (human side)
-    def offer_human(self, give, get, to: Optional[str] = None) -> None:
+    def offer_human(self, give, get, to: Optional[str] = None, promise: Optional[Dict[str, str]] = None) -> None:
         if self.awaiting() != "human" or not self._main_phase(self.human):
             raise PermissionError("you can offer a trade on your turn, after rolling")
         g, r = _vec(give), _vec(get)
@@ -391,10 +421,12 @@ class GameSession:
             raise ValueError("you don't have those cards")
         if to is not None and (to not in self._order or to == self.human):
             raise ValueError("unknown player")
+        bp = deal_web.book_promise(promise) if self._book is not None else None  # VA6: a deal's promise
         d, self._draft = self._draft, None
-        if d is not None and (d["give"], d["get"], d["to"], d["turn"]) == (g, r, to, int(self.env.game.state.num_turns)):
+        if d is not None and (d["give"], d["get"], d["to"], d["turn"]) == (g, r, to, int(self.env.game.state.num_turns)) \
+                and d.get("promise") == bp:
             self.typed_offers.add(len(self.actions))  # VA5: sent from a typed draft (the answers are must-say)
-        self._apply(["offer", list(g), list(r), to])
+        self._apply(["offer", list(g), list(r), to] + ([bp] if bp else []))
 
     def respond_human(self, accept: bool) -> None:
         if self.awaiting() != "human" or self.env.game.state.current_prompt != ActionPrompt.DECIDE_TRADE:
@@ -434,6 +466,10 @@ class GameSession:
             tr = self.trade
             asked = c not in (tr["offerer"], self.human) and tr["to"] in (None, c)
             can = any(a.action_type == ActionType.ACCEPT_TRADE for a in g.playable_actions)
+            if tr.get("promise") and self._book is not None:  # VA6: a deal
+                yes = asked and can and deal_web.answer(self, c, tr)
+                self._apply(["accept" if yes else "reject"])
+                return True
             yes = asked and can and self._trader(c).respond(self.env, Color(tr["offerer"]), tr["give"], tr["get"])
             if asked and tr["offerer"] == self.human and self._talks():
                 try:
@@ -445,11 +481,22 @@ class GameSession:
             return True
         if st.current_prompt == ActionPrompt.DECIDE_ACCEPTEES:
             options = [a.value[10] for a in g.playable_actions if a.action_type == ActionType.CONFIRM_TRADE]
+            if self.trade.get("promise") and self.trade["to"]:  # VA6: a bot's deal goes to its target only
+                p = next((o for o in options if o.value == self.trade["to"]), None)
+                self._apply(["confirm", p.value] if p is not None else ["cancel"])
+                return True
             p = self._trader(c).choose(self.env, options, self.trade["give"], self.trade["get"])
             self._apply(["confirm", p.value] if p is not None else ["cancel"])
             return True
         if c != self.human and self._main_phase(c):
             w = self._window.get((st.num_turns, c), {"offers": 0, "tried": [], "closed": False})
+            if self._book is not None and not w["closed"] and not w.get("ext_checked"):
+                w = self._window.setdefault((st.num_turns, c), w)
+                w["ext_checked"] = True  # VA6: one extortion check per window, before its usual offers
+                ext = deal_web.extortion(self, c)
+                if ext is not None:
+                    self._apply(ext)
+                    return True
             t = self._trader(c)
             if not w["closed"] and w["offers"] < t.max_offers:
                 props = [p for p in t.proposals(self.env) if p not in w["tried"]]
@@ -518,6 +565,9 @@ class GameSession:
         if c not in self._agents:
             self._agents[c] = _make_agent(self.seat_kind[c], cur)
         agent = self._agents[c]
+        if self._book is not None:  # VA6: promises kept, threats followed through (the plain move otherwise)
+            self._apply(deal_web.move(self, c, cur, agent))
+            return
         if isinstance(agent, Player):
             self._apply(to_index(agent.decide(self.env.game, acts)))
         else:
@@ -637,6 +687,8 @@ class GameSession:
                      "stage": "confirming" if st.current_prompt == ActionPrompt.DECIDE_ACCEPTEES else "responding"}
             if aw == "human" and st.current_prompt == ActionPrompt.DECIDE_TRADE:
                 trade["can_accept"] = any(a.action_type == ActionType.ACCEPT_TRADE for a in self.env.game.playable_actions)
+            if tr.get("promise") and self._book is not None:
+                trade["promise"] = deal_web.public_promise(self, tr)
         return {
             "id": self.gid, "version": self.version, "human": self.human,
             "awaiting": aw, "current": obs["current_player"], "prompt": obs["prompt"],
@@ -658,6 +710,7 @@ class GameSession:
             "chat": self.voice.recent(60),
             "voices": self.voice.voices(),
             "voice_quiet": self.voice.quiet,
+            **({"deals": self._book.public()} if self._book is not None else {}),
         }
 
 

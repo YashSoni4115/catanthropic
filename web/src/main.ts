@@ -3,6 +3,7 @@ import { api, ApiError, type GameState, type Legal } from "./api";
 import { HoloScene, PLAYER_COLORS, type MarkerSpec } from "./scene";
 import { TradeUI, cardsText, resCard } from "./trade";
 import { VoiceUI } from "./voice";
+import type { DealPromise } from "./deal";
 
 const params = new URLSearchParams(location.search);
 const FAST = params.has("fast");
@@ -46,7 +47,8 @@ class App {
   modalOpen: "setup" | "over" | null = null;
   setupDismissable = false;
   trade: TradeUI;
-  voice = new VoiceUI({ gameId: () => this.state?.id ?? null, prefillOffer: (d) => this.trade.prefill(d.give, d.get, d.to) });
+  voice = new VoiceUI({ gameId: () => this.state?.id ?? null, prefillOffer: (d) => this.trade.prefill(d.give, d.get, d.to,
+    (d as { promise?: DealPromise | null }).promise ?? null) }); // VA6: a typed deal brings its promise
 
   constructor() {
     this.trade = new TradeUI({

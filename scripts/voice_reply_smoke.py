@@ -44,7 +44,8 @@ def main():
     ap.add_argument("--out", default="runs/VA2/reply_smoke.json")
     a = ap.parse_args()
     store = tempfile.mkdtemp(prefix="va2_smoke_")
-    env = dict(os.environ, CATAN_REPLY_MODEL=a.model, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    # CATAN_DEALS=off: the game this smoke recorded (the server's own default is deals on since VA6)
+    env = dict(os.environ, CATAN_REPLY_MODEL=a.model, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", CATAN_DEALS="off")
     srv = subprocess.Popen([os.path.join(ROOT, ".venv-rl/bin/python"), "-m", "catan_rl.web.app", "--port", str(a.port),
                             "--store", store, "--dist", os.path.join(store, "nodist")], cwd=ROOT, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

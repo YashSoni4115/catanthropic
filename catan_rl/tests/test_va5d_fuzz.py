@@ -3,7 +3,8 @@ written failing first, then fixed; bug log in docs/voice.md), the known misses l
 whole harness with its gates.
 
 Seeds (docs/baselines.md, VA5d test-only 301300-301399): the harness's dev seed 301300 (the suite runs it alone; the
-full run is scripts/va5d_fuzz.py on 301300-301303), unit and API tests 301340-301342. No test loads a model.
+full run is scripts/va5d_fuzz.py on 301300-301303), unit and API tests 301340-301342. No test loads a model. Since the
+merge of voice/deals (VA6) the deal path has its own B4-B7 and look-alike tests (deals are on in the web app).
 """
 from __future__ import annotations
 
@@ -13,13 +14,14 @@ import random
 
 import pytest
 
+from catan_rl.deals import parse as deal_parse
 from catan_rl.voice import chat_fuzz as H
 from catan_rl.voice import chat_text
 from catan_rl.voice import fuzz_labels as F
 from catan_rl.voice import reply_plan, trade_parse
 from catan_rl.voice import understand_labels as U
 from catan_rl.web.app import create_app
-from catan_rl.web.session import GameSession
+from catan_rl.web.session import NO_REPLY_OFF, GameSession
 
 CORPUS_SHA256 = "85cf3ec410575dbb94f0905746272d7ade140444183ab76b0fa6034f96f956a3"  # recorded before any run, never edited
 WR = ["weighted_random"] * 3
@@ -42,13 +44,10 @@ def test_corpus_is_frozen_and_well_formed():
 
 
 # ---------------------------------------------------------------- helpers
-@pytest.fixture()
-def api(tmp_path):
-    """The real app on a temporary store, a fresh game (you are white, three weighted_random bots) and a sender whose
-    session clock never hits the 1 s limit."""
+def _sender(tmp_path, **game):
     app = create_app(tmp_path / "store", tmp_path / "nodist")
     c = app.test_client()
-    p = c.post("/api/games", json={"seed": 301340, "human_seat": H.white_seat(301340), "opponents": WR}).get_json()
+    p = c.post("/api/games", json={"seed": 301340, "human_seat": H.white_seat(301340), "opponents": WR, **game}).get_json()
     s = app.config["store"].get(p["id"])
 
     def say(text, endpoint="chat"):
@@ -56,6 +55,19 @@ def api(tmp_path):
         return c.post(f"/api/games/{p['id']}/{endpoint}", json={"text": text})
     say.client, say.session, say.gid = c, s, p["id"]
     return say
+
+
+@pytest.fixture()
+def api(tmp_path):
+    """The real app on a temporary store, a fresh game (you are white, three weighted_random bots) and a sender whose
+    session clock never hits the 1 s limit."""
+    return _sender(tmp_path)
+
+
+@pytest.fixture()
+def api_deals(tmp_path):
+    """``api`` with deals on (VA6; the web server's default)."""
+    return _sender(tmp_path, deals="on")
 
 
 def reading(say, text):
@@ -179,9 +191,9 @@ def test_voice_off_says_so_instead_of_nothing(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- B7: a draft after game over
-def _finished(seed):
+def _finished(seed, **kw):
     from catan_rl.tests.test_voice import human_step
-    s = GameSession("over", seed, H.white_seat(seed), WR, replier=None)
+    s = GameSession("over", seed, H.white_seat(seed), WR, replier=None, **kw)
     rng = random.Random(seed)
     for _ in range(6000):
         if s.awaiting() == "over":
@@ -200,6 +212,78 @@ def test_no_draft_after_game_over(tmp_path):
     assert j.get("offer_draft") is None and j["chat"][-1]["kind"] == "bot"
     s._last_chat_t = float("-inf")
     assert c.post("/api/games/over/parse", json={"text": "1 wheat for 1 ore"}).get_json()["offer"] is None
+
+
+# ---------------------------------------------------------------- B4-B7 and the fold with deals on (the VA6 merge)
+DEAL_FORMS = ("{} or i rob u", "{} and i wont rob u", "{} if u dont rob me")
+GIFT_ODD = ["red just give me 1.5 wheat", "give me 1/2 wheat or i rob u", "gimme -1 ore or the robber stays on u",
+            "free 0.5 brick pls", "give me \u00bd sheep and ill leave u alone", "give me 2,5 wood or i rob u",
+            "green give me a wheat or i rob u", "yellow gimme ur ore or the robbers on u", "free ore pls purple"]
+DEAL_ODD = ["red gimme 1.5 wheat for a sheep or i rob u", "green gimme a wheat for a sheep or the robbers on u"]
+
+
+def _deal_lines(chat, top):
+    """The deal lines (gift answers among them) stored after line ``top``: read from the session's own chat, since the
+    API payload's lines carry no intent."""
+    return [x["text"] for x in chat if int(x["id"]) > top and str(x.get("intent", "")).startswith("deal_")]
+
+
+def _no_deal(say, texts):
+    for t in texts:
+        top = max((int(x["id"]) for x in say.session.voice.chat), default=-1)
+        j = say(t).get_json()
+        said = _deal_lines(say.session.voice.chat, top)
+        assert j.get("offer_draft") is None and not said, (t, j.get("offer_draft"), said)
+
+
+def test_with_deals_on_unreadable_counts_and_colours_not_in_the_game_are_never_deals(api_deals):
+    """B4, B5 on the deal path: the deal parser alone reads many of these ("1 ore for 5 brick to everyone"), but no
+    draft or deal line comes of them; the usual chat path answers."""
+    texts = [f.format(t) for t in UNREADABLE + NOT_PLAYING for f in DEAL_FORMS] + DEAL_ODD
+    assert sum(deal_parse.parse(chat_text.fold(t)) is not None for t in texts) >= 25
+    _no_deal(api_deals, texts)
+
+
+def test_with_deals_on_unreadable_gift_requests_get_no_gift_answer(api_deals):
+    """The same for requests for a gift ("cant just give u 5 wheat" for "1.5 wheat"). At the start you hold no cards,
+    so no counter draft: only the deal-line check can catch these."""
+    assert all(deal_parse.parse(chat_text.fold(t))["gift"] for t in GIFT_ODD)
+    _no_deal(api_deals, GIFT_ODD)
+
+
+def test_with_deals_on_a_look_alike_deal_reads_as_the_deal_it_shows(api_deals):
+    """The deal parser reads the folded text. Unfolded it reads nothing here, and VA5's parser would draft a plain
+    trade without the promise."""
+    t = "r\u0435d gimme a wh\u0435at for a sh\u0435\u0435p or the r\u043ebber's on u"
+    assert deal_parse.parse(t) is None
+    d = api_deals(t).get_json()["offer_draft"]
+    assert (d["give"], d["get"], d["to"], d["promise"]) == ({"sheep": 1}, {"wheat": 1}, "RED",
+                                                            {"type": "no_rob", "by": "me"})
+
+
+@pytest.mark.parametrize("text", ["red 2 wheat for 1 ore if u dont rob me", "red gimme a wheat for a sheep or i rob u",
+                                  "give me a wheat or i rob u"])
+def test_with_deals_on_no_deal_or_gift_after_game_over(tmp_path, text):
+    s = _finished(301342, deals="on")
+    app = create_app(tmp_path / "store", tmp_path / "nodist")
+    app.config["store"].put(s)
+    c = app.test_client()
+    assert deal_parse.parse(text) is not None and app.config["store"].get("over") is s
+    s._last_chat_t = float("-inf")
+    top = max((int(x["id"]) for x in s.voice.chat), default=-1)
+    j = c.post("/api/games/over/chat", json={"text": text}).get_json()
+    said = _deal_lines(s.voice.chat, top)
+    assert j.get("offer_draft") is None and not said, (j.get("offer_draft"), said)
+
+
+def test_with_deals_on_an_unanswered_gift_request_gets_the_notice(tmp_path, monkeypatch):
+    """B6 on the deal path: at the start you hold no cards (no counter) and the voices are off: the notice says so."""
+    monkeypatch.setenv("CATAN_VOICE", "off")
+    c = create_app(tmp_path / "store", tmp_path / "nodist").test_client()
+    p = c.post("/api/games", json={"seed": 301341, "human_seat": H.white_seat(301341), "opponents": WR,
+                                   "deals": "on"}).get_json()
+    j = c.post(f"/api/games/{p['id']}/chat", json={"text": "free ore pls"}).get_json()
+    assert j["chat"][-1]["kind"] == "human" and j.get("offer_draft") is None and j["chat_note"] == NO_REPLY_OFF
 
 
 # ---------------------------------------------------------------- B8-B13: what a message means

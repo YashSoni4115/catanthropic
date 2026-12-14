@@ -47,7 +47,10 @@ def play_one(job) -> dict:
     driver = None
     if traders:
         from catan_rl.trade.driver import TradeDriver
-        driver = env.pre_decision = TradeDriver(traders)
+        driver_cls = TradeDriver
+        if any(getattr(t, "deals", False) for t in traders.values()):  # Spec VA6: a seat makes deals
+            from catan_rl.deals.driver import DealDriver as driver_cls
+        driver = env.pre_decision = driver_cls(traders)
     env.reset(seed, seat_agents)
     env.play()
     st = env.game.state

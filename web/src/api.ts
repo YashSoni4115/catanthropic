@@ -15,6 +15,7 @@ export interface LogLine { n: number; color: string; text: string }
 export interface TradeOffer {
   offerer: string; to: string | null; give: Record<string, number>; get: Record<string, number>;
   responses: Record<string, "pending" | "accept" | "reject">; stage: "responding" | "confirming"; can_accept?: boolean;
+  promise?: { type: string; by: string; promiser: string | null; promisee: string; text: string } | null; // VA6: a deal
 }
 export interface TradeDone { offerer: string; partner: string; give: Record<string, number>; get: Record<string, number> }
 export interface GameState {

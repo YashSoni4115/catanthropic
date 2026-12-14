@@ -3,8 +3,11 @@
 // Your offer's answers + confirm, and incoming offers with Accept / Decline (auto-decline after RESPOND_MS).
 // Spec VA5: an offer typed in the chat opens the window pre-filled (``prefill``) with its target; it is sent only by
 // the normal Offer button, and one you can't afford stays as typed with a warning (never sent).
+// Spec VA6: in games with deals the window carries a promise (typed or picked with the promise button) and the
+// popups show the promise of the offer on the table.
 import "./trade.css";
 import type { GameState } from "./api";
+import { type DealPromise, cap, nextPromise, promiseText } from "./deal";
 import { PLAYER_COLORS } from "./scene";
 
 const RES = ["wood", "brick", "sheep", "wheat", "ore"];
@@ -33,6 +36,7 @@ export class TradeUI {
   give: Record<string, number> = {};
   get: Record<string, number> = {};
   to: string | null = null; // VA5: the player a typed offer names (null: everyone)
+  promise: DealPromise | null = null; // VA6: the deal's promise (null: a plain trade)
   private draft = false; // VA5: the window holds a typed offer as typed (not clamped to your hand until you edit it)
   private entered = false;
   private s: GameState | null = null;
@@ -56,16 +60,18 @@ export class TradeUI {
     this.give = Object.fromEntries(RES.map((r) => [r, 0]));
     this.get = Object.fromEntries(RES.map((r) => [r, 0]));
     this.to = null;
+    this.promise = null;
     this.draft = false;
     this.entered = false;
   }
 
   /** VA5: open the window with an offer typed in the chat (nothing is sent). False if the window can't open now. */
-  prefill(give: Record<string, number>, get: Record<string, number>, to: string | null): boolean {
+  prefill(give: Record<string, number>, get: Record<string, number>, to: string | null, promise: DealPromise | null = null): boolean {
     if (!this.canOpen(this.s)) return false;
     this.reset();
     for (const r of RES) { this.give[r] = Math.min(9, give[r] ?? 0); this.get[r] = this.give[r] ? 0 : Math.min(9, get[r] ?? 0); }
     this.to = to;
+    this.promise = promise && (this.s as { deals?: unknown } | null)?.deals ? promise : null;
     this.draft = true;
     this.building = true;
     this.host.refresh();
@@ -153,7 +159,8 @@ export class TradeUI {
     this.entered = true;
     const short = this.short(s);
     const note = (this.to ? `<div class="tw-note" data-testid="trade-to">Offer to ${esc(this.host.pname(this.to))}</div>` : "")
-      + (short.length ? `<div class="tw-note warn" data-testid="trade-warning">You don't have ${short.join(" + ")} for this offer</div>` : "");
+      + (short.length ? `<div class="tw-note warn" data-testid="trade-warning">You don't have ${short.join(" + ")} for this offer</div>` : "")
+      + this.dealRow(s);
     return `<div class="tw${enter}" data-testid="trade-window">
       <div class="dpanel tw-bankrow">${RES.map((r) => resCard(r, 0, `data-t="want" data-r="${r}" data-testid="want-${r}" ${this.get[r] >= 9 ? "disabled" : ""}`,
         `Ask for 1 ${r} (bank has ${s.bank[r] ?? 0})`)).join("")}
@@ -165,12 +172,21 @@ export class TradeUI {
       </div>${note}</div>`;
   }
 
+  /** VA6: the deal's promise (games with deals only), with a button to pick another one or none. */
+  private dealRow(s: GameState): string {
+    if (!(s as { deals?: unknown }).deals) return "";
+    const name = (c: string) => c.charAt(0) + c.slice(1).toLowerCase();
+    const text = this.promise ? `🤝 ${esc(promiseText(this.promise, this.to, name))}` : "No promise: a plain trade";
+    return `<div class="tw-deal${this.promise ? "" : " none"}" data-testid="trade-promise"><span>${text}</span>
+      <button data-t="promise" data-testid="promise-cycle" title="Attach a promise to this trade">${this.promise ? "Change" : "Add promise"}</button></div>`;
+  }
+
   /** Right-hand column while trading: bank, players (each ticked when that trade is possible), close. */
   column(s: GameState): string {
     const sum = (o: Record<string, number>) => RES.reduce((a, r) => a + o[r], 0);
     const bankOk = !!this.bankPlan(s);
     const playersOk = s.can_offer && sum(this.give) > 0 && sum(this.get) > 0 && !this.short(s).length;
-    const who = this.to ? `Offer to ${esc(this.host.pname(this.to))}` : "Offer to all players";
+    const who = (this.promise ? "Offer deal" : "Offer") + (this.to ? ` to ${esc(this.host.pname(this.to))}` : " to all players");
     const rates = RES.filter((r) => isFinite(this.rate(s, r))).map((r) => `${this.rate(s, r)} ${ICON[r]}`).join(", ");
     const bankTip = rates ? `Trade with the bank: ${rates} for 1 card` : "Trade with the bank: needs 4 of a kind (3 or 2 at your ports)";
     const ok = `<i class="ok" aria-hidden="true">✓</i>`;
@@ -192,17 +208,22 @@ export class TradeUI {
         + `<button data-t="cancel" data-testid="offer-cancel" class="ghost">Cancel</button>`
       : `<span class="muted">Waiting for answers…</span>`;
     return `<div class="trade-box" data-testid="offer-status"><h3>Your offer: ${cardsText(t.give)} for ${cardsText(t.get)}${
-      t.to ? ` <span class="muted">to ${esc(this.host.pname(t.to))}</span>` : ""}</h3>
+      t.to ? ` <span class="muted">to ${esc(this.host.pname(t.to))}</span>` : ""}</h3>${this.promiseLine(t)}
       <ul class="resps">${rows}</ul><div class="trade-actions">${actions}</div></div>`;
   }
 
   private incoming(s: GameState) {
     const t = s.trade!;
     return `<div class="trade-box incoming" data-testid="trade-offer"><h3>${esc(this.host.pname(t.offerer))} offers you a trade</h3>
-      <div class="deal"><div>You get <b>${cardsText(t.give)}</b></div><div>You give <b>${cardsText(t.get)}</b></div></div>
+      <div class="deal"><div>You get <b>${cardsText(t.give)}</b></div><div>You give <b>${cardsText(t.get)}</b></div></div>${this.promiseLine(t)}
       <div class="countdown"><i style="animation-duration:${RESPOND_MS}ms"></i></div>
       <div class="trade-actions"><button data-t="decline" class="ghost" data-testid="offer-decline">Decline</button>
       <button data-t="accept" class="primary" data-testid="offer-accept" ${t.can_accept ? "" : "disabled"}>Accept</button></div></div>`;
+  }
+
+  /** VA6: the promise of the offer on the table, in the server's words ("red won't rob you for 2 turns"). */
+  private promiseLine(t: NonNullable<GameState["trade"]>): string {
+    return t.promise ? `<div class="deal-promise" data-testid="offer-promise">🤝 ${esc(cap(t.promise.text))}</div>` : "";
   }
 
   /** Auto-decline an incoming offer after RESPOND_MS (one timer per game version). */
@@ -234,8 +255,9 @@ export class TradeUI {
         if (plan) { this.building = false; void this.host.bank(plan); }
         break;
       }
+      case "promise": this.promise = nextPromise(this.promise); this.host.refresh(); break;
       case "players": {
-        const body = { kind: "offer", give: { ...this.give }, get: { ...this.get }, to: this.to };
+        const body = { kind: "offer", give: { ...this.give }, get: { ...this.get }, to: this.to, ...(this.promise ? { promise: { ...this.promise } } : {}) };
         this.building = false;
         void this.host.send(body);
         break;
