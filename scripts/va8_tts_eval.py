@@ -7,6 +7,7 @@
   .venv-rl/bin/python scripts/va8_tts_eval.py audio --latency runs/VA8/latency_.../latency.json  # audio checks
   .venv-rl/bin/python scripts/va8_tts_eval.py noregress          # moves and chat with the real engine on and off
   .venv-rl/bin/python scripts/va8_tts_eval.py score --prefetch runs/VA8/prefetch_.../prefetch.json  # amendment 2
+  .venv-rl/bin/python scripts/va8_tts_eval.py bench [--engines kokoro-mps,kokoro-sidecar,kokoro]  # phase 1b engines
 
 "The app running" is the web app in this process as Yash runs it: ``create_app`` with the TTS service and the local
 reply model loaded (``--no-reply-model`` leaves it out), while a scripted human plays an L2 game at the browser's own
@@ -384,16 +385,68 @@ def cmd_audio(a) -> None:
     print(json.dumps(res, indent=1))
 
 
+def bench_engine(name: str) -> tts.Engine:
+    return tts.KokoroEngine(device="mps") if name == "kokoro-mps" else tts.ENGINES[name]()
+
+
+def cmd_bench(a) -> None:
+    """Phase 1b: the 200 latency lines through each engine's TTS service, one line at a time, no app and no reply
+    model. Engines take turns in blocks of ``--block`` lines (the order rotating each block), so all see the same
+    machine load. Synthesis time as in the latency gate: from the worker taking the line to its WAV being ready."""
+    rows = json.loads((OUT / "lines200.json").read_text())
+    names = a.engines.split(",")
+    run = OUT / f"bench_{time.strftime('%H%M%S')}"
+    svcs = {}
+    for n in names:
+        svcs[n] = tts.TTSService(bench_engine(n), run / n).start()
+        t0 = time.monotonic()
+        while not svcs[n].ready.is_set() and svcs[n].error is None and time.monotonic() - t0 < 300:
+            time.sleep(0.2)
+        if not svcs[n].ready.is_set():
+            raise SystemExit(f"{n} failed to load: {svcs[n].error}")
+    out: Dict[str, List[Dict[str, Any]]] = {n: [] for n in names}
+    loads = [load()]
+    for b, start in enumerate(range(0, len(rows), a.block)):
+        for n in names[b % len(names):] + names[:b % len(names)]:
+            svc = svcs[n]
+            for k in range(start, min(start + a.block, len(rows))):
+                r = rows[k]
+                v = tts.Voice(r["family"], r["gender"], tuple((m, float(w)) for m, w in r["parts"]), float(r["speed"]))
+                data = svc.audio(f"bench-{n}", k + 1, r["text"], v, wait_s=60.0)
+                with svc._cv:
+                    row = next((x for x in reversed(svc.timeline) if x["gid"] == f"bench-{n}" and x["id"] == k + 1), {})
+                out[n].append({"k": k + 1, "ok": data is not None, "block": b,
+                               **{f: row.get(f) for f in ("synth_s", "engine_s", "audio_s", "chars")}})
+        loads.append(load())
+        print(f"block {b}: load {loads[-1]}", flush=True)
+    res: Dict[str, Any] = {"lines": len(rows), "block": a.block, "load_start": loads[0], "load_end": loads[-1],
+                           "load_1min_by_block": [x[0] for x in loads], "engines": {}}
+    for n in names:
+        synth = [x["synth_s"] for x in out[n] if x["synth_s"] is not None]
+        res["engines"][n] = {"ok": sum(x["ok"] for x in out[n]), "synth_p50": p(synth, 50), "synth_p95": p(synth, 95),
+                             "synth_max": max(synth) if synth else None, "over_0.8s": sum(s > 0.8 for s in synth),
+                             "engine_p95": p([x["engine_s"] for x in out[n] if x["engine_s"]], 95),
+                             "load_s": svcs[n].load_s, "rows": out[n]}
+        close = getattr(svcs[n].engine, "close", None)
+        if close is not None:
+            close()
+    (run / "bench.json").write_text(json.dumps(res, indent=1))
+    print(json.dumps({**res, "engines": {n: {k: v for k, v in e.items() if k != "rows"} for n, e in res["engines"].items()}},
+                     indent=1))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["lines", "latency", "prefetch", "voices", "audio", "noregress", "score"])
+    ap.add_argument("cmd", choices=["lines", "latency", "prefetch", "voices", "audio", "noregress", "score", "bench"])
     ap.add_argument("--engine", default="kokoro", choices=sorted(tts.ENGINES))
+    ap.add_argument("--engines", default="kokoro-mps,kokoro-sidecar,kokoro", help="bench: engines, comma-separated")
+    ap.add_argument("--block", type=int, default=20, help="bench: lines per engine turn")
     ap.add_argument("--no-reply-model", action="store_true")
     ap.add_argument("--latency", default=None, help="the latency.json whose audio the audio checks read")
     ap.add_argument("--prefetch", default=None, help="the prefetch.json that score reads (amendment 2)")
     a = ap.parse_args()
     {"lines": cmd_lines, "latency": cmd_latency, "prefetch": cmd_prefetch, "voices": cmd_voices, "audio": cmd_audio,
-     "noregress": cmd_noregress, "score": cmd_score}[a.cmd](a)
+     "noregress": cmd_noregress, "score": cmd_score, "bench": cmd_bench}[a.cmd](a)
 
 
 if __name__ == "__main__":

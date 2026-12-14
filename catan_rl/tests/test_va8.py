@@ -1,14 +1,17 @@
 """Spec VA8 tests: real voices with a local TTS model (catan_rl/voice/tts.py and the tts endpoint in catan_rl/web/app.py).
 
-No test loads a model: the service runs on a fake engine (a tone as long as Kokoro would take), and the web app gets
-it through ``create_app(tts=...)`` (the server's ``main`` is the only place that starts the real one). Seeds
-(docs/baselines.md): VA8 test-only 301600-301699: API games 301600-301607, no-regress 301610-301617, the spoken-text
-game 301620, hash seeds 301630-301633. The 10,000-game voice draw uses test-only voice streams 95 (profiles) and 96 (voices),
+No test loads a model in the test process: the service runs on a fake engine (a tone as long as Kokoro would take),
+and the web app gets it through ``create_app(tts=...)`` (the server's ``main`` is the only place that starts the real
+one). The phase 1b sidecar tests run the fake engine in a sidecar process; one starts the real Kokoro MLX sidecar from
+a clean subprocess when its weights are cached here. Seeds (docs/baselines.md): VA8 test-only 301600-301699: API games
+301600-301607, sidecar games 301608-301609 and 301621, no-regress 301610-301617, the spoken-text game 301620, hash
+seeds 301630-301633. The 10,000-game voice draw uses test-only voice streams 95 (profiles) and 96 (voices),
 no game seeds.
 """
 from __future__ import annotations
 
 import collections
+import importlib.util
 import inspect
 import json
 import os
@@ -56,9 +59,9 @@ class Broken(tts.Engine):
         raise RuntimeError("no model here")
 
 
-def service(tmp_path: Path, engine=None) -> tts.TTSService:
+def service(tmp_path: Path, engine=None, wait_s: float = 5.0) -> tts.TTSService:
     svc = tts.TTSService(engine if engine is not None else Recording(), tmp_path / "tts_cache").start()
-    end = time.monotonic() + 5
+    end = time.monotonic() + wait_s
     while not svc.ready.is_set() and svc.error is None and time.monotonic() < end:
         time.sleep(0.005)
     return svc
@@ -435,3 +438,232 @@ def test_start_tts_reads_the_env(monkeypatch, tmp_path):
     monkeypatch.setenv("CATAN_TTS", "fake")
     svc = tts.start_tts()
     assert svc is not None and svc.engine.name == "fake" and tts.get_tts() is svc and svc.cache_dir == tmp_path
+
+
+# ---------------------------------------------------------------- phase 1b: the GPU engine in its own process
+V1B = tts.Voice("US", "female", (("af_heart", 0.6), ("af_bella", 0.4)), 1.05)
+
+
+def sidecar(**kw) -> tts.SidecarEngine:
+    kw.setdefault("backend", "fake")
+    kw.setdefault("restart_gap_s", 0.0)
+    return tts.SidecarEngine(**kw)
+
+
+def test_sidecar_audio_is_the_same_as_in_process(tmp_path):
+    """The same engine in a sidecar and in the server process gives byte-identical WAVs: the same format (24 kHz,
+    16-bit mono) and the same trimming and loudness normalization (tts.finish runs in the server either way)."""
+    eng = sidecar()
+    try:
+        far, near = service(tmp_path / "far", eng, 30.0), service(tmp_path / "near", tts.FakeEngine())
+        assert far.ready.is_set() and eng.info["engine"] == "fake" and eng.info["mlx"] is False
+        for k, text in enumerate(["hey whats up", "not gonna lie this board looks cursed"], start=1):
+            a, b = far.audio("g", k, text, V1B), near.audio("g", k, text, V1B)
+            assert a is not None and a == b
+            x, sr = tts.read_wav(a)
+            assert sr == tts.SAMPLE_RATE and abs(tts.audio_report(x, sr)["rms_dbfs"] - 20 * np.log10(tts.TARGET_RMS)) < 0.5
+    finally:
+        eng.close()
+
+
+def test_sidecar_missing_or_failing_to_load_leaves_the_chat_text_only(tmp_path):
+    for eng, why in ((sidecar(python=str(tmp_path / "no_python")), "did not start"),
+                     (sidecar(backend="nope"), "unknown sidecar backend")):
+        svc = service(tmp_path / why.split()[0], eng, 30.0)
+        assert svc.error and why in svc.error and eng.proc is None
+        c = client(tmp_path / why.split()[0], svc)
+        assert c.get("/api/meta").get_json()["tts"]["error"]
+        g = c.post("/api/games", json={"seed": 301608, "human_seat": 0, "opponents": WR}).get_json()
+        assert c.get(f"/api/games/{g['id']}/tts/{bot_lines(g)[0]['id']}").status_code == 204
+        for _ in range(3):
+            g = advance(c, g)
+        assert g["version"] == 3  # the game goes on
+
+
+def test_sidecar_that_dies_or_hangs_costs_one_line_then_restarts(tmp_path):
+    eng = sidecar()
+    engines = [eng]
+    svc = service(tmp_path, eng, 30.0)
+    try:
+        assert svc.audio("g", 1, "first line", V1B) is not None
+        eng.proc.kill()  # dies between lines: the next line starts a new sidecar
+        eng.proc.wait()
+        assert svc.audio("g", 2, "second line", V1B, wait_s=30.0) is not None and eng.spawns == 2
+        slow = sidecar(env={**os.environ, "CATAN_TTS_FAKE_DELAY": "3"}, synth_timeout_s=0.5)
+        engines.append(slow)
+        slow.load()
+        t0 = time.monotonic()
+        with pytest.raises(RuntimeError):  # hangs: killed after the timeout, that line has no audio
+            slow.synth("a slow line", V1B)
+        assert time.monotonic() - t0 < 2.5 and slow.proc is None
+        dying = sidecar(env={**os.environ, "CATAN_TTS_FAKE_DELAY": "2"}, max_restarts=1)
+        engines.append(dying)
+        dying.load()
+        threading.Timer(0.3, dying.proc.kill).start()
+        with pytest.raises(RuntimeError):  # dies in the middle of a line
+            dying.synth("a line it never finishes", V1B)
+        assert dying.proc is None
+        assert dying.synth("the next line", V1B).size > 0 and dying.spawns == 2  # one restart allowed
+        dying.proc.kill()
+        dying.proc.wait()
+        with pytest.raises(tts.EngineDown):  # out of restarts: text from now on
+            dying.synth("no more", V1B)
+        assert dying.spawns == 2
+        bad = sidecar(restart_gap_s=60.0)
+        engines.append(bad)
+        bad.load()
+        bad.proc.kill()
+        bad.proc.wait()
+        with pytest.raises(RuntimeError, match="no audio for now"):  # one that just died is not restarted at once
+            bad.synth("too soon", V1B)
+    finally:
+        for e in engines:
+            e.close()
+
+
+def test_a_sidecar_out_of_restarts_turns_the_chat_text_only_and_says_so_once(tmp_path, caplog):
+    eng = sidecar(max_restarts=0)
+    svc = service(tmp_path, eng, 30.0)
+    try:
+        c = client(tmp_path, svc)
+        g = c.post("/api/games", json={"seed": 301609, "human_seat": 0, "opponents": WR}).get_json()
+        drained(svc)
+        lines = bot_lines(g)
+        assert c.get(f"/api/games/{g['id']}/tts/{lines[0]['id']}").status_code == 200
+        eng.proc.kill()  # gone for good (no restarts left)
+        eng.proc.wait()
+        caplog.set_level("WARNING", logger="catan_rl.voice.tts")
+        for text in ("hey red whats up", "anyone got wood?"):
+            c.post(f"/api/games/{g['id']}/chat", json={"text": text})
+        end = time.monotonic() + 10
+        while svc.error is None and time.monotonic() < end:
+            time.sleep(0.02)
+        assert svc.error and "no restarts left" in svc.error
+        assert c.get("/api/meta").get_json()["tts"]["error"]
+        g = c.get(f"/api/games/{g['id']}").get_json()
+        new = [x for x in bot_lines(g) if x["id"] not in {y["id"] for y in lines}]
+        assert new  # a bot answered
+        for x in new:
+            t0 = time.monotonic()
+            assert c.get(f"/api/games/{g['id']}/tts/{x['id']}").status_code == 204 and time.monotonic() - t0 < 0.5
+        downs = [r for r in caplog.records if "is down" in r.getMessage()]
+        assert len(downs) == 1 and not any(r.exc_info for r in caplog.records if r.name == "catan_rl.voice.tts")
+        v0 = g["version"]
+        for _ in range(3):
+            g = advance(c, g)
+        assert g["version"] == v0 + 3  # the game goes on
+    finally:
+        eng.close()
+
+
+ORPHAN = """
+import sys
+from catan_rl.voice import tts
+eng = tts.SidecarEngine(backend="fake")
+eng.load()
+print(eng.proc.pid, flush=True)
+eng.synth("a line that takes twenty seconds", tts.Voice("US", "female", (("af_heart", 1.0),), 1.0))
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_busy_sidecar_exits_when_its_server_dies(tmp_path):
+    """SIGKILL the server in the middle of a line: no atexit, no stdin EOF seen by the busy child; it still goes."""
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "CATAN_TTS_FAKE_DELAY": "20"}
+    server = subprocess.Popen([sys.executable, "-c", ORPHAN], cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
+    child = None
+    try:
+        child = int(server.stdout.readline())
+        time.sleep(0.5)  # the line is under way
+        server.kill()
+        server.wait()
+        end = time.monotonic() + 3.0
+        while _alive(child) and time.monotonic() < end:
+            time.sleep(0.05)
+        assert not _alive(child)
+    finally:
+        if server.poll() is None:
+            server.kill()
+        if child is not None and _alive(child):
+            os.kill(child, 9)
+
+
+def test_the_sidecar_engine_runs_beside_the_reply_model(monkeypatch, tmp_path):
+    """Unlike ``kokoro-mlx`` (refused above), the sidecar keeps MLX out of the server, so the reply model can stay on."""
+    class FakeSidecar(tts.SidecarEngine):
+        module = "json"  # "installed"
+
+        def __init__(self):
+            super().__init__(backend="fake")
+
+    class Loaded:  # the reply model, loaded
+        def __init__(self):
+            self.ready, self.error = threading.Event(), None
+            self.ready.set()
+
+    monkeypatch.setattr(tts, "_TTS", None)
+    monkeypatch.setenv("CATAN_TTS_CACHE", str(tmp_path))
+    monkeypatch.setitem(tts.ENGINES, "kokoro-sidecar", FakeSidecar)
+    svc = tts.start_tts("kokoro-sidecar", after=Loaded())
+    assert svc is not None
+    try:
+        assert svc.ready.wait(30) and svc.error is None and svc.audio("g", 1, "hello there", V1B) is not None
+    finally:
+        svc.engine.close()
+
+
+def _kokoro_mlx_cached() -> bool:
+    if importlib.util.find_spec("mlx_audio") is None:
+        return False
+    from huggingface_hub import try_to_load_from_cache
+    return isinstance(try_to_load_from_cache(tts.KokoroMLXEngine.REPO, "kokoro-v1_0.safetensors"), str)
+
+
+SIDECAR_REAL = """
+import json, sys, time
+from pathlib import Path
+from catan_rl.voice import tts
+from catan_rl.web.app import create_app
+tmp = Path(sys.argv[1])
+svc = tts.start_tts("kokoro-sidecar", cache_dir=tmp / "tts_cache")
+t0 = time.monotonic()
+while not svc.ready.is_set() and svc.error is None and time.monotonic() - t0 < 240:
+    time.sleep(0.1)
+c = create_app(tmp / "store", tmp / "nodist", tts=svc).test_client()
+g = c.post("/api/games", json={"seed": 301621, "human_seat": 0, "opponents": ["weighted_random"] * 3}).get_json()
+out = {"error": svc.error, "child": svc.engine.info, "reports": []}
+for line in [x for x in g["chat"] if x["kind"] == "bot"][:2]:
+    for _ in range(30):  # the endpoint waits 2 s at a time; the greetings queue one after another
+        r = c.get(f"/api/games/{g['id']}/tts/{line['id']}")
+        if r.status_code == 200:
+            break
+    x, sr = tts.read_wav(r.data)
+    out["reports"].append(tts.audio_report(x, sr, tts.speakable(line["text"])))
+out["mlx_in_server"] = sorted(m for m in sys.modules if m == "mlx" or m.startswith(("mlx.", "mlx_")))
+svc.engine.close()
+print(json.dumps(out))
+"""
+
+
+@pytest.mark.skipif(not _kokoro_mlx_cached(), reason="mlx-audio or the Kokoro MLX weights are not here")
+def test_sidecar_real_kokoro_same_format_and_loudness_and_no_mlx_in_the_server(tmp_path):
+    """The web app with the real sidecar engine (start_tts, create_app, the tts endpoint) in a fresh process with the
+    reply model off: MLX loads in the sidecar only, and the WAVs have the game's format and loudness (24 kHz, -22 dBFS
+    voiced, peak under -1 dBFS) at a speaking pace."""
+    r = subprocess.run([sys.executable, "-c", SIDECAR_REAL, str(tmp_path)], cwd=ROOT, capture_output=True, text=True,
+                       timeout=300, env={**os.environ, "PYTHONPATH": str(ROOT), "CATAN_REPLY_MODEL": "off"})
+    assert r.returncode == 0, r.stderr[-2000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["error"] is None and out["child"]["engine"] == "kokoro-mlx" and out["child"]["mlx"] is True
+    assert out["mlx_in_server"] == []
+    for rep in out["reports"]:
+        assert rep["sample_rate"] == tts.SAMPLE_RATE and rep["clipped"] == 0 and rep["peak"] <= tts.PEAK + 1e-3
+        assert abs(rep["rms_dbfs"] - 20 * np.log10(tts.TARGET_RMS)) < 0.5
+        assert 1.0 < rep["duration_s"] < 4.0 and 100 < rep["words_per_min"] < 320

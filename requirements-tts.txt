@@ -7,5 +7,6 @@ kokoro==0.9.4
 misaki[en]==0.9.4
 # misaki's English G2P loads this spaCy model (it would otherwise pip-install it on first use)
 en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
-# optional engine CATAN_TTS=kokoro-mlx (Apple silicon; only with CATAN_REPLY_MODEL=off, both use MLX)
+# optional engines on the Apple GPU: CATAN_TTS=kokoro-sidecar (Kokoro on MLX in its own process, fine beside the reply
+# model) and CATAN_TTS=kokoro-mlx (in the server process; only with CATAN_REPLY_MODEL=off, both use MLX)
 mlx-audio==0.6.10

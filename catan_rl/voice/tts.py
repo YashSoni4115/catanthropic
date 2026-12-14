@@ -14,7 +14,9 @@ game never has the same voice twice and no two bots share a component. Speed com
 Serving: ``start_tts()`` (the web server's main only, like the reply model, so tests never load a model) loads the
 engine named by env ``CATAN_TTS`` in a background thread: ``off`` (the default since the VA8 gates failed under the
 shared machine's load; docs/voice.md), ``kokoro`` (the ``kokoro`` package, PyTorch on the CPU: the voices),
-``kokoro-mlx`` (mlx-audio; only with the reply model and LLM voice off) or ``fake`` (a test tone, no model). ``TTSService.attach(session)`` makes
+``kokoro-sidecar`` (the same voices on the Apple GPU: Kokoro on MLX in its own process, catan_rl/voice/tts_sidecar.py,
+so TTS brings no MLX into the server process and the reply model can stay on; phase 1b), ``kokoro-mlx`` (mlx-audio in
+the server process; only with the reply model and LLM voice off) or ``fake`` (a test tone, no model). ``TTSService.attach(session)`` makes
 every new bot line go to the synthesis queue right after it is created (one model per process, one worker thread, a
 lock around the model). Audio is cached by game, line id and voice, in memory and as WAV files under env
 ``CATAN_TTS_CACHE`` (default ``runs/VA8/tts_cache``). The endpoint ``GET /api/games/<id>/tts/<line_id>``
@@ -24,12 +26,18 @@ finished chat lines and never touches the game.
 """
 from __future__ import annotations
 
+import atexit
 import hashlib
 import importlib.util
 import io
+import json
 import logging
 import os
 import re
+import selectors
+import struct
+import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -407,7 +415,147 @@ class FakeEngine(Engine):
         return (0.3 * np.sin(2.0 * np.pi * f0 * t) * syllables).astype(np.float32)
 
 
-ENGINES = {"kokoro": KokoroEngine, "kokoro-mlx": KokoroMLXEngine, "fake": FakeEngine}
+def write_frame(f, payload: bytes) -> None:
+    """One frame of the sidecar protocol (catan_rl/voice/tts_sidecar.py): a 4-byte big-endian length, the payload."""
+    f.write(struct.pack(">I", len(payload)) + payload)
+    f.flush()
+
+
+def read_frame(f) -> bytes:
+    """One frame from a blocking binary file; EOFError when the stream ends."""
+    head = f.read(4)
+    if len(head) < 4:
+        raise EOFError("stream closed")
+    (n,) = struct.unpack(">I", head)
+    data = f.read(n)
+    if len(data) < n:
+        raise EOFError("stream closed inside a frame")
+    return data
+
+
+def _read_exact(fd: int, n: int, deadline: float) -> bytes:
+    buf = bytearray()
+    with selectors.DefaultSelector() as sel:  # kqueue on macOS: no FD_SETSIZE limit in a long-running server
+        sel.register(fd, selectors.EVENT_READ)
+        while len(buf) < n:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("no answer from the TTS sidecar in time")
+            if sel.select(left):
+                chunk = os.read(fd, min(n - len(buf), 1 << 20))
+                if not chunk:
+                    raise EOFError("the TTS sidecar closed its output")
+                buf += chunk
+    return bytes(buf)
+
+
+class EngineDown(RuntimeError):
+    """The engine can make no more audio (a sidecar out of restarts): the service turns text-only."""
+
+
+class SidecarEngine(Engine):
+    """Kokoro-82M on MLX in its own process (catan_rl/voice/tts_sidecar.py): the voices and mixes of ``kokoro-mlx``, but
+    TTS brings no MLX into the server process (with the reply model on, MLX there is the reply model's alone), so it
+    can run beside the reply model. If the sidecar can't start, the chat stays text-only. If it dies, hangs (killed
+    after ``synth_timeout_s``) or garbles a line, that line is text and a later line starts a new sidecar (the worker
+    waits for it to load, about 10 s, while lines are text), at most ``max_restarts`` times and ``restart_gap_s`` after
+    the last start; out of restarts, it raises ``EngineDown`` and the chat stays text-only."""
+    name, module = "kokoro-sidecar", "mlx_audio"
+
+    def __init__(self, backend: str = "kokoro-mlx", python: Optional[str] = None, load_timeout_s: float = 300.0,
+                 synth_timeout_s: float = 30.0, max_restarts: int = 5, restart_gap_s: float = 10.0,
+                 env: Optional[Mapping[str, str]] = None):
+        self.backend, self.python = backend, python or sys.executable
+        self.load_timeout_s, self.synth_timeout_s = load_timeout_s, synth_timeout_s
+        self.max_restarts, self.restart_gap_s = max_restarts, restart_gap_s
+        self.env = dict(os.environ if env is None else env)
+        self.proc: Optional[subprocess.Popen] = None
+        self.info: Dict[str, Any] = {}  # the sidecar's ready message
+        self.spawns = 0
+        self._spawned_at = 0.0
+        self._lock = threading.Lock()
+
+    def load(self) -> None:
+        with self._lock:
+            self._spawn()
+        atexit.register(self.close)
+
+    def _spawn(self) -> None:
+        self.spawns += 1
+        self._spawned_at = time.monotonic()
+        env = dict(self.env)
+        env["PYTHONPATH"] = os.pathsep.join(x for x in (str(ROOT), env.get("PYTHONPATH", "")) if x)
+        try:
+            self.proc = subprocess.Popen([self.python, "-m", "catan_rl.voice.tts_sidecar", self.backend, str(os.getpid())],
+                                         cwd=str(ROOT), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+            info = json.loads(self._frame(time.monotonic() + self.load_timeout_s))
+        except (OSError, EOFError, TimeoutError, ValueError) as e:
+            self._kill()
+            raise RuntimeError(f"the TTS sidecar did not start: {type(e).__name__}: {e}") from e
+        if not info.get("ready") or int(info.get("sample_rate", 0)) != self.sample_rate:
+            self._kill()
+            raise RuntimeError(f"the TTS sidecar failed to load: {info.get('error') or info}")
+        self.info = info
+
+    def _frame(self, deadline: float) -> bytes:
+        fd = self.proc.stdout.fileno()
+        (n,) = struct.unpack(">I", _read_exact(fd, 4, deadline))
+        return _read_exact(fd, n, deadline)
+
+    def _send(self, payload: bytes) -> None:
+        data, fd = memoryview(struct.pack(">I", len(payload)) + payload), self.proc.stdin.fileno()
+        while len(data):
+            data = data[os.write(fd, data):]
+
+    def _kill(self) -> None:
+        p, self.proc = self.proc, None
+        if p is None:
+            return
+        if p.poll() is None:
+            p.kill()
+        for f in (p.stdin, p.stdout):
+            try:
+                f.close()
+            except OSError:
+                pass
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def close(self) -> None:
+        p = self.proc
+        if p is not None and p.poll() is None:
+            p.kill()
+
+    def synth(self, text: str, voice: Voice) -> np.ndarray:
+        with self._lock:
+            if self.proc is None or self.proc.poll() is not None:
+                self._kill()
+                if self.spawns > self.max_restarts:
+                    raise EngineDown(f"the TTS sidecar is down: no restarts left ({self.max_restarts})")
+                if time.monotonic() - self._spawned_at < self.restart_gap_s:
+                    raise RuntimeError("the TTS sidecar died soon after it started: no audio for now")
+                log.warning("the TTS sidecar is not running: starting a new one")
+                self._spawn()
+            req = json.dumps({"text": text, "family": voice.family, "gender": voice.gender,
+                              "parts": [list(q) for q in voice.parts], "speed": voice.speed}).encode()
+            deadline = time.monotonic() + self.synth_timeout_s
+            try:
+                self._send(req)
+                head = json.loads(self._frame(deadline))
+                data = self._frame(deadline) if head.get("ok") else b""
+                if head.get("ok") and len(data) != 4 * int(head["n"]):
+                    raise ValueError("garbled audio frame")
+            except (OSError, EOFError, TimeoutError, ValueError, KeyError) as e:  # a new sidecar next time
+                self._kill()
+                raise RuntimeError(f"TTS sidecar: {type(e).__name__}: {e}") from e
+        if not head.get("ok"):
+            raise RuntimeError(f"TTS sidecar: {head.get('error')}")
+        return np.frombuffer(data, dtype="<f4").astype(np.float32)
+
+
+ENGINES = {"kokoro": KokoroEngine, "kokoro-mlx": KokoroMLXEngine, "kokoro-sidecar": SidecarEngine, "fake": FakeEngine}
 
 
 # ---------------------------------------------------------------------------------------------- service
@@ -491,7 +639,7 @@ class TTSService:
                 while not self._urgent and not self._queue:
                     self._cv.wait()
                 key = (self._urgent or self._queue).popleft()
-                job = self._jobs.get(key)
+                job = self._jobs.get(key) if self.error is None else None
             if job is not None:
                 self._synth(job)
 
@@ -520,6 +668,16 @@ class TTSService:
             row["finished"] = time.monotonic()
             with self._cv:
                 self.timeline.append(row)
+        except EngineDown as e:  # no more audio from this engine: text-only from now on, said once
+            log.warning("TTS engine %s is down (%s); the chat stays text-only", self.engine.name, e)
+            self._count("error")
+            with self._cv:
+                self.error = f"{type(e).__name__}: {e}"
+                for other in self._jobs.values():
+                    other.done.set()
+                self._jobs.clear()
+                self._urgent.clear()
+                self._queue.clear()
         except Exception:  # noqa: BLE001 - a failed line is shown with text timing
             log.exception("TTS failed for line %s of game %s; text only", job.line_id, job.gid)
             self._count("error")
@@ -615,7 +773,7 @@ class TTSService:
             return None
         key = self.key(gid, line_id, spoken, voice)
         with self._cv:
-            if key in self._mem:
+            if key in self._mem or self.error is not None:
                 return None
             job = self._jobs.get(key)
             if job is None:
