@@ -1,11 +1,13 @@
-// Bot voices (Specs VA0, VA2, VA4): chat panel, speech bubbles typed at each bot's rate, a glow on the speaking
+// Bot voices (Specs VA0, VA2, VA4, VA5c): chat panel, speech bubbles typed at each bot's rate, a glow on the speaking
 // bot's player box, typed input, quiet / mute / hide toggles, idle nudges, and the SpeechOutput (TTS) / SpeechInput (STT)
 // interfaces. Lines play one after another (an exchange reads like a conversation) and accent / tone labels stay
 // hidden (Yash, VA2; the payload keeps them for TTS). All chat text is set with textContent, never as HTML. The glow is a body attribute
 // (body[data-speaking~=COLOR]) because main.ts rebuilds #panel on every render; bubbles live in their own
-// overlay outside #panel.
+// overlay outside #panel. VA5c (chatflow.ts): your line shows at once, a typing indicator runs, and the replies come
+// one by one through the same speech queue as event lines.
 import "./voice.css";
 import type { GameState } from "./api";
+import { dots, normalize, postChat, SpeechQueue, storedKey, type ChatResult, type Pending, type Typing } from "./chatflow";
 
 export interface ChatLine { id: number; n: number; color: string; kind: "bot" | "human" | "system"; text: string }
 export interface VoiceSummary { accent: string; family: string; tone: string; rate: number }
@@ -35,9 +37,10 @@ const HOLD_MS = Number(params.get("voice_hold")) || 1400; // bubble stays (and t
 const TICK_MS = 90; // typing updates (coarse on purpose: cheap on a busy main thread)
 const START_DELAY_MS = Number(params.get("voice_delay") ?? 2500); // a new game's greetings wait for the board to settle
 const MAX_CHARS = 200;
-const MIN_GAP_MS = 1000;
-const GAP_MS = 350; // pause between two lines
-const MAX_QUEUE = 8; // a long burst skips its oldest lines (they stay in the log)
+const MIN_GAP_MS = 1000; // the server takes one message a second: the next POST goes 1 s after the last answer
+const MAX_OUTBOX = 3; // lines of yours sending at once (in flight or waiting their second)
+const SENDING_ROW = 1e12; // sort key base for your lines still sending: below every stored line
+const SPEAK_CAP_MS = 30_000; // a SpeechOutput that never finishes is cut off, so the queue moves on
 // idle nudges: level 1 after 35-55 s of no input on your turn, level 2 12-18 s later (?nudge_ms=N: N, then N/2)
 const NUDGE_MS = Number(params.get("nudge_ms")) || 0;
 const NUDGE_TICK = 250;
@@ -108,13 +111,10 @@ export class VoiceUI {
   private bubbles: HTMLElement;
   private gid: string | null = null;
   private placeQueued = false;
-  private holdUntil = 0;
   private chat: ChatLine[] = [];
   private voices: Record<string, VoiceSummary> = {};
   private human = "";
   private seen = new Set<number>();
-  private queue: ChatLine[] = [];
-  private draining = false;
   private awaiting = "";
   private version = -1;
   private turn = -1;
@@ -125,8 +125,26 @@ export class VoiceUI {
   private expectNew = false; // the setup dialog's Start was clicked: the next new game greets out loud
   private speaking = new Set<string>();
   private bubbleOf = new Map<string, HTMLElement>();
-  private lastSend = 0;
-  private sending = false;
+  // VA5c: your lines until stored, the outbox (one POST at a time, a second apart), lines from other payloads that
+  // arrive while a POST is in flight (merged after its answer), and stored lines held back until a reply's turn
+  private pending: Pending[] = [];
+  private outbox: Pending[] = [];
+  private posting: Pending | null = null;
+  private nextPost = 0;
+  private postTimer = 0;
+  private deferred = new Map<number, ChatLine>();
+  private held = new Set<number>();
+  private cids = 0;
+  private typingNow: Typing | null = null;
+  private typingBubble: HTMLElement | null = null;
+  readonly speech = new SpeechQueue({
+    muted: () => this.muted,
+    rate: (c) => this.voices[c]?.rate || 1,
+    silentMs: (l) => (1000 * l.text.length) / (CPS * (this.voices[l.color]?.rate || 1)),
+    reveal: (l) => this.reveal(l),
+    speak: (l) => this.speakLine(l),
+    typing: (t) => this.setTyping(t),
+  });
   private quietSent = ""; // "gid:quiet" last sent to the server, so a refused sync is not retried in a loop
   muted = localStorage.getItem(LS_MUTE) === "1";
   hidden = localStorage.getItem(LS_HIDE) === "1";
@@ -146,6 +164,10 @@ export class VoiceUI {
     this.list = document.createElement("ol");
     this.list.className = "voice-log";
     this.list.dataset.testid = "chat-log";
+    this.list.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement | null)?.closest?.<HTMLElement>("[data-testid=chat-retry]");
+      if (b?.dataset.cid) void this.retry(b.dataset.cid);
+    });
     const form = document.createElement("form");
     form.dataset.testid = "chat-form";
     this.input = document.createElement("input");
@@ -204,6 +226,7 @@ export class VoiceUI {
     b.title = m ? "Unmute bot voices" : "Mute bot voices";
     b.setAttribute("aria-pressed", String(m));
     if (m) this.stopAll();
+    else this.syncTypingBubble();
   }
 
   setHidden(h: boolean) {
@@ -244,15 +267,23 @@ export class VoiceUI {
     }
   }
 
-  /** Called with every game payload (main.ts setState) and every chat response. */
+  /** Called with every game payload (main.ts setState), nudge and quiet-mode answer. Chat answers go through post(). */
   update(s: VoiceState) {
-    if (this.bubbleOf.size) this.place(); // main.ts just re-rendered the player boxes
+    if (this.bubbleOf.size || this.typingBubble) this.place(); // main.ts just re-rendered the player boxes
     const fresh = s.id !== this.gid;
     if (fresh) {
       this.stopAll();
+      this.speech.clear();
       this.gid = s.id;
       this.chat = [];
       this.seen.clear();
+      this.held.clear();
+      this.pending = [];
+      this.outbox = [];
+      this.deferred.clear();
+      window.clearTimeout(this.postTimer);
+      this.postTimer = 0;
+      this.nextPost = 0;
       // the nudge countdown starts over with the new game
       this.awaiting = "";
       this.version = -1;
@@ -260,7 +291,7 @@ export class VoiceUI {
       this.nudgeLevel = 0;
       this.nudgeDelay = Infinity;
       this.idleMs = 0;
-      this.holdUntil = performance.now() + (s.version === 0 ? START_DELAY_MS : 0);
+      this.speech.hold(performance.now() + (s.version === 0 ? START_DELAY_MS : 0));
     }
     this.human = s.human;
     this.voices = s.voices || {};
@@ -268,70 +299,248 @@ export class VoiceUI {
     if (typeof s.voice_quiet === "boolean" && s.voice_quiet !== this.quiet && this.quietSent !== `${s.id}:${this.quiet}`)
       void this.syncQuiet(s.id);
     this.trackTurn(s);
-    const known = new Set(this.chat.map((l) => l.id));
-    const added = (s.chat || []).filter((l) => !known.has(l.id));
-    if (!added.length && !fresh) return;
-    this.chat = [...this.chat, ...added].sort((a, b) => a.id - b.id).slice(-60);
-    this.render();
+    if (!fresh && this.posting?.gid === s.id) { // its lines may come before or after yours: sorted out by the answer
+      for (const l of s.chat || []) this.deferred.set(l.id, l);
+      return;
+    }
     // a resumed game (reload, restart) shows its chat without replaying it; a game this page just started greets
     const speak = !fresh || (this.expectNew && s.version === 0);
     if (fresh) this.expectNew = false;
+    this.merge(s.chat || [], speak, fresh);
+  }
+
+  /** Add stored lines to the log in id order. `mine`: the line of yours this chat answer stored; the answer's last line
+   * of yours is its stored copy (the server stores it and its replies under the game's lock), and the bot lines after
+   * it are its replies: held back and played one by one. Bot lines after a held reply wait for it too; your own lines
+   * never wait (the earlier replies show above them when due, the order a reload shows). */
+  private merge(lines: ChatLine[], speak: boolean, fresh = false, mine?: Pending) {
+    const known = new Set(this.chat.map((l) => l.id));
+    const added = lines.filter((l) => !known.has(l.id)).sort((a, b) => a.id - b.id);
+    if (!added.length && !fresh) return;
+    const hid = mine ? Math.max(-1, ...added.filter((l) => l.kind === "human").map((l) => l.id)) : -1;
+    const replies = hid >= 0 ? added.filter((l) => l.id > hid && l.kind === "bot") : [];
+    this.adopt(added.filter((l) => l.kind === "human" && l.id !== hid));
+    this.chat = this.trim([...this.chat, ...added].sort((a, b) => a.id - b.id));
+    if (!fresh) {
+      const first = Math.min(...this.speech.staged().map((l) => l.id), ...replies.map((l) => l.id));
+      for (const l of added) if (l.id >= first && l.kind !== "human") this.held.add(l.id);
+    }
     for (const l of added) {
       if (this.seen.has(l.id)) continue;
       this.seen.add(l.id);
-      if (speak && l.kind === "bot" && !this.muted) this.enqueue(l);
+      if (speak && l.kind === "bot" && !this.muted && !replies.includes(l)) this.speech.event(l);
     }
+    this.render();
+    if (replies.length) this.speech.reply(replies, mine!.shownAt);
+  }
+
+  /** The newest 60 stored lines (the payload's window), with the local trade hints among them on top of that, so a
+   * hint never pushes a stored line out (it would come back as new with the next payload). */
+  private trim(lines: ChatLine[]): ChatLine[] {
+    const stored = lines.filter((l) => l.kind !== "system");
+    return stored.length <= 60 ? lines : lines.filter((l) => l.id >= stored[stored.length - 60].id);
+  }
+
+  /** A line of yours the server stored although its answer was lost shows once: a stored copy, newer than every line
+   * known when it was sent, replaces the failed row or the same line still waiting in the outbox. */
+  private adopt(stored: ChatLine[]) {
+    for (const l of stored) {
+      const p = this.pending.find((x) => storedKey(x.text) === storedKey(l.text) && l.id > x.after
+        && (x.state === "failed" || this.outbox.includes(x)));
+      if (!p) continue;
+      this.pending.splice(this.pending.indexOf(p), 1);
+      if (this.outbox.includes(p)) this.outbox.splice(this.outbox.indexOf(p), 1);
+      this.speech.setSending(this.sendingCount());
+    }
+  }
+
+  /** A reply's turn: it shows, and so do the lines held behind it that no other waiting reply holds back. */
+  private reveal(l: ChatLine) {
+    this.held.delete(l.id);
+    const first = Math.min(...this.speech.staged().map((x) => x.id));
+    for (const id of [...this.held]) if (id < first) this.held.delete(id);
+    this.render();
   }
 
   private name(c: string) { return c === this.human ? "You" : c.charAt(0) + c.slice(1).toLowerCase(); }
 
-  private render() {
+  /** The log: stored lines by id (held ones left out), your lines still sending below them in send order, a limited or
+   * failed line where it stopped, then the typing row. `bottom`: scroll to the end (new lines); else only stay there. */
+  private render(bottom = true) {
+    const end = this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight < 24;
+    const rows: [number, HTMLLIElement][] = [];
+    for (const l of this.chat) if (!this.held.has(l.id)) rows.push([l.id, this.lineEl(l)]);
+    for (const p of this.pending) rows.push([p.state === "sending" ? SENDING_ROW + p.seq : p.anchor, this.pendingEl(p)]);
+    rows.sort((a, b) => a[0] - b[0]);
     const frag = document.createDocumentFragment();
-    for (const l of this.chat) {
-      const li = document.createElement("li");
-      li.dataset.testid = "chat-line";
-      li.dataset.kind = l.kind;
-      li.dataset.color = l.color;
-      li.dataset.n = String(l.n);
-      li.style.setProperty("--vc", `var(--voice-${l.color.toLowerCase()}, #25e6ff)`);
-      if (l.kind === "system") li.dataset.testid = "chat-hint";
-      const who = document.createElement("b");
-      who.textContent = l.kind === "system" ? "Trade" : this.name(l.color);
-      li.appendChild(who);
-      const txt = document.createElement("span");
-      txt.textContent = l.text;
-      li.appendChild(txt);
-      frag.appendChild(li);
-    }
+    for (const [, li] of rows) frag.appendChild(li);
+    if (this.typingNow) frag.appendChild(this.typingRow(this.typingNow));
     this.list.replaceChildren(frag);
-    this.list.scrollTop = this.list.scrollHeight;
+    if (bottom || end) this.list.scrollTop = this.list.scrollHeight;
   }
 
-  async send(raw: string) {
-    const text = raw.replace(/\s+/g, " ").trim().slice(0, MAX_CHARS);
-    const gid = this.host.gameId();
-    if (!text || !gid || this.sending) return;
-    const now = performance.now();
-    if (now - this.lastSend < MIN_GAP_MS) { this.flash("One message per second"); return; }
-    this.lastSend = now;
-    this.sending = true;
-    this.input.value = "";
-    try {
-      const r = await fetch(`/api/games/${gid}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) { this.flash((j as { error?: string }).error || "Could not send"); return; }
-      if ((j as VoiceState).id === this.gid) {
-        this.update(j as VoiceState);
-        const d = (j as VoiceState).offer_draft;
-        if (d) this.draftReady(d);
-        const note = (j as VoiceState).chat_note; // VA5d: no bot could answer (never a silent failure)
-        if (note) this.flash(note);
-      }
-    } catch {
-      this.flash("Network error");
-    } finally {
-      this.sending = false;
+  private lineEl(l: ChatLine): HTMLLIElement {
+    const li = document.createElement("li");
+    li.dataset.testid = "chat-line";
+    li.dataset.kind = l.kind;
+    li.dataset.color = l.color;
+    li.dataset.n = String(l.n);
+    li.style.setProperty("--vc", `var(--voice-${l.color.toLowerCase()}, #25e6ff)`);
+    if (l.kind === "system") li.dataset.testid = "chat-hint";
+    else li.dataset.id = String(l.id);
+    const who = document.createElement("b");
+    who.textContent = l.kind === "system" ? "Trade" : this.name(l.color);
+    li.appendChild(who);
+    const txt = document.createElement("span");
+    txt.textContent = l.text;
+    li.appendChild(txt);
+    return li;
+  }
+
+  /** Your line before it is stored: sending (dimmed), or limited / failed with a note and a retry. */
+  private pendingEl(p: Pending): HTMLLIElement {
+    const li = this.lineEl({ id: 0, n: 0, color: this.human, kind: "human", text: p.text });
+    delete li.dataset.id;
+    delete li.dataset.n;
+    li.dataset.state = p.state;
+    li.dataset.cid = p.cid;
+    if (p.state !== "sending") {
+      const note = document.createElement("span");
+      note.className = "voice-note";
+      note.textContent = p.state === "limited" ? "slow down" : "not sent";
+      const retry = this.button("chat-retry", "retry", () => {}); // clicks are delegated (the log is rebuilt often)
+      retry.dataset.cid = p.cid;
+      li.append(note, retry);
     }
+    return li;
+  }
+
+  /** "..." while the server hasn't said who answers, then "Red is typing". */
+  private typingRow(t: Typing): HTMLLIElement {
+    const li = document.createElement("li");
+    li.dataset.testid = "chat-typing";
+    li.dataset.kind = "typing";
+    if (t.color) {
+      li.dataset.color = t.color;
+      li.style.setProperty("--vc", `var(--voice-${t.color.toLowerCase()}, #25e6ff)`);
+      const who = document.createElement("b");
+      who.textContent = this.name(t.color);
+      li.append(who, " is typing");
+    }
+    li.appendChild(dots());
+    return li;
+  }
+
+  /** Your line shows at once, then goes out through the outbox (one request at a time, a second apart). */
+  send(raw: string) {
+    const text = normalize(raw).slice(0, MAX_CHARS).replace(/ $/, "");
+    const gid = this.host.gameId();
+    if (!text || !gid || gid !== this.gid) return;
+    if (this.outboxFull()) return;
+    this.input.value = "";
+    const seq = ++this.cids;
+    const p: Pending = { cid: `c${seq}`, seq, gid, text, state: "sending", shownAt: performance.now(), anchor: 0, after: this.newest() };
+    this.pending.push(p);
+    this.render();
+    this.queuePost(p);
+  }
+
+  private outboxFull(): boolean {
+    if (this.sendingCount() < MAX_OUTBOX) return false;
+    this.flash("Slow down: one message a second");
+    return true;
+  }
+
+  /** The newest stored line known (held ones too). */
+  private newest(): number {
+    return Math.max(0, ...this.chat.filter((l) => l.kind !== "system").map((l) => l.id));
+  }
+
+  /** Where a line of yours that stopped sending (429 or failed) stays: after every line known now (held ones too). */
+  private anchor(p: Pending): number {
+    const last = this.chat.length ? this.chat[this.chat.length - 1].id : 0;
+    return Math.floor(last) + 0.6 + p.seq * 1e-6;
+  }
+
+  private async retry(cid: string) {
+    const p = this.pending.find((x) => x.cid === cid);
+    if (!p || p.state === "sending" || p.gid !== this.gid || this.outboxFull()) return;
+    if (p.state === "failed") { // its answer may have been lost after the server stored it: look before sending it again
+      try {
+        const r = await fetch(`/api/games/${p.gid}`);
+        const s = r.ok ? ((await r.json()) as VoiceState) : null;
+        if (s?.id === this.gid) {
+          const known = new Set(this.chat.map((l) => l.id));
+          const stored = (s.chat || []).some((l) => l.kind === "human" && storedKey(l.text) === storedKey(p.text) && l.id > p.after
+            && !known.has(l.id));
+          this.update(s); // its stored copy replaces the failed row now, or after the answer in flight
+          if (stored) return;
+        }
+      } catch {
+        /* still unknown: send it */
+      }
+      if (!this.pending.includes(p) || (p.state as Pending["state"]) === "sending" || p.gid !== this.gid || this.outboxFull()) return;
+    }
+    p.seq = ++this.cids; // it goes out after the lines already waiting, so it reads after them
+    p.shownAt = performance.now();
+    this.queuePost(p);
+    this.render();
+  }
+
+  private sendingCount() { return this.outbox.length + (this.posting?.gid === this.gid ? 1 : 0); }
+
+  private queuePost(p: Pending) {
+    p.state = "sending";
+    this.outbox.push(p);
+    this.speech.setSending(this.sendingCount());
+    this.pump();
+  }
+
+  private pump() {
+    if (this.posting?.gid === this.gid || this.postTimer || !this.outbox.length) return;
+    const wait = this.nextPost - performance.now();
+    if (wait > 0) {
+      this.postTimer = window.setTimeout(() => { this.postTimer = 0; this.pump(); }, wait);
+      return;
+    }
+    void this.post(this.outbox.shift()!);
+  }
+
+  private async post(p: Pending) {
+    this.posting = p;
+    const r = await postChat(p.gid, p.text);
+    if (this.posting === p) this.posting = null; // (a new game's line may be posting already)
+    try {
+      if (p.gid !== this.gid) return; // a new game started meanwhile: its lines were cleared
+      this.nextPost = performance.now() + MIN_GAP_MS; // the server's one-a-second clock started before it answered
+      if (this.pending.includes(p)) this.settle(p, r);
+      const d = [...this.deferred.values()];
+      this.deferred.clear();
+      if (d.length) this.merge(d, true);
+    } finally {
+      this.speech.setSending(this.sendingCount());
+      this.render(false);
+      this.pump();
+    }
+  }
+
+  private settle(p: Pending, r: ChatResult) {
+    if (r.kind === "limited" || r.kind === "failed") {
+      p.state = r.kind; // kept where it is now, with a retry
+      p.anchor = this.anchor(p);
+      this.flash(r.kind === "limited" ? "Slow down: one message a second" : `Not sent (${r.msg})`);
+      return;
+    }
+    this.pending.splice(this.pending.indexOf(p), 1);
+    if (r.kind === "rejected") {
+      this.flash(`Not sent: ${r.msg}`);
+      if (!this.input.value) this.input.value = p.text;
+      return;
+    }
+    if (r.body.id !== this.gid) return;
+    this.merge(r.body.chat || [], true, false, p);
+    if (r.body.offer_draft) this.draftReady(r.body.offer_draft);
+    if (r.body.chat_note) this.flash(r.body.chat_note); // VA5d: no bot could answer; no reply queues, so no typing row
   }
 
   /** VA5: a typed offer: pre-fill the trade window and say so in the log (a local line, never stored or spoken). */
@@ -340,7 +549,7 @@ export class VoiceUI {
     const text = opened ? d.text : `${d.desc}: you can only offer on your turn, after rolling`;
     const last = this.chat.length ? this.chat[this.chat.length - 1] : null;
     const hint: ChatLine = { id: (last?.id ?? 0) + 0.5, n: last?.n ?? 0, color: this.human, kind: "system", text };
-    this.chat = [...this.chat, hint].slice(-60);
+    this.chat = this.trim([...this.chat, hint]);
     this.render();
   }
 
@@ -391,38 +600,63 @@ export class VoiceUI {
   }
 
   // ------------------------------------------------------------------ speech, bubbles, glow
-  private enqueue(l: ChatLine) {
-    this.queue.push(l);
-    while (this.queue.length > MAX_QUEUE) this.queue.shift();
-    if (!this.draining) void this.drain();
+  /** One line on the floor (the speech queue, chatflow.ts, decides which and when): the bubble and the glow follow
+   * the speaker while its SpeechOutput runs, from the line's first text on. A voice that never finishes is cut off
+   * after SPEAK_CAP_MS. */
+  private async speakLine(l: ChatLine) {
+    let bubble: HTMLElement | null = null;
+    let done = false; // a voice that calls onText after it was cut off draws nothing
+    let cap = 0;
+    try {
+      await Promise.race([
+        this.out.speak(l.text, this.voices[l.color], (shown) => {
+          if (done) return;
+          if (!bubble) {
+            bubble = this.bubble(l.color);
+            this.setSpeaking(l.color, true);
+            this.syncTypingBubble();
+          }
+          bubble.textContent = shown;
+        }),
+        new Promise<void>((res) => { cap = window.setTimeout(() => { this.out.cancel(); res(); }, SPEAK_CAP_MS); }),
+      ]);
+    } finally {
+      done = true;
+      window.clearTimeout(cap);
+      const b = bubble as HTMLElement | null;
+      if (b) {
+        this.setSpeaking(l.color, false);
+        b.remove();
+        if (this.bubbleOf.get(l.color) === b) this.bubbleOf.delete(l.color);
+        this.syncTypingBubble();
+      }
+    }
   }
 
-  /** One line at a time, in chat order: the bubble and the glow follow each speaker. */
-  private async drain() {
-    this.draining = true;
-    const gid = this.gid;
-    try {
-      const wait = this.holdUntil - performance.now();
-      if (wait > 0) await sleep(wait);
-      for (;;) {
-        if (this.muted || gid !== this.gid) break;
-        const l = this.queue.shift();
-        if (!l) break;
-        const bubble = this.bubble(l.color);
-        this.setSpeaking(l.color, true);
-        try {
-          await this.out.speak(l.text, this.voices[l.color], (shown) => { bubble.textContent = shown; });
-        } finally {
-          this.setSpeaking(l.color, false);
-          bubble.remove();
-          this.bubbleOf.delete(l.color);
-        }
-        await sleep(GAP_MS);
-      }
-    } finally {
-      this.draining = false;
-      if (!this.muted && this.queue.length > 0) void this.drain(); // lines of a new game
+  private setTyping(t: Typing | null) {
+    this.typingNow = t;
+    this.render(false);
+    this.syncTypingBubble();
+  }
+
+  /** The small typing bubble by the typing bot's box: not while muted, nor while that bot's speech bubble is up. */
+  private syncTypingBubble() {
+    const t = this.typingNow?.color;
+    const c = t && !this.muted && !this.bubbleOf.has(t) ? t : null;
+    if (this.typingBubble && this.typingBubble.dataset.color !== c) {
+      this.typingBubble.remove();
+      this.typingBubble = null;
     }
+    if (!c || this.typingBubble) return;
+    const b = document.createElement("div");
+    b.className = "voice-typing";
+    b.dataset.testid = "typing-bubble";
+    b.dataset.color = c;
+    b.style.setProperty("--vc", `var(--voice-${c.toLowerCase()}, #25e6ff)`);
+    b.appendChild(dots());
+    this.bubbles.appendChild(b);
+    this.typingBubble = b;
+    this.place();
   }
 
   private bubble(color: string): HTMLElement {
@@ -444,7 +678,9 @@ export class VoiceUI {
     this.placeQueued = true;
     requestAnimationFrame(() => {
       this.placeQueued = false;
-      for (const [c, b] of this.bubbleOf) {
+      const all = [...this.bubbleOf];
+      if (this.typingBubble) all.push([this.typingBubble.dataset.color!, this.typingBubble]);
+      for (const [c, b] of all) {
         const box = document.querySelector<HTMLElement>(`[data-testid="player-${c}"]`);
         if (!box) { b.style.display = "none"; continue; }
         const r = box.getBoundingClientRect();
@@ -474,10 +710,11 @@ export class VoiceUI {
 
   private stopAll() {
     this.out.cancel();
-    this.queue = [];
+    this.speech.dropEvents();
     for (const b of this.bubbleOf.values()) b.remove();
     this.bubbleOf.clear();
     this.speaking.clear();
     delete document.body.dataset.speaking;
+    this.syncTypingBubble();
   }
 }

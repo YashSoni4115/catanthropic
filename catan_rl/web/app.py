@@ -12,7 +12,8 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 
 from catan_rl.voice import chat_text
 from catan_rl.voice.reply import get_replier, start_replier
-from catan_rl.web.session import CHAT_MAX_CHARS, OPPONENTS, ChatRateLimited, GameSession, Store, is_test_seed
+from catan_rl.web.session import (CHAT_MAX_CHARS, OPPONENTS, TEST_SEEDS, ChatRateLimited, GameSession, Store,
+                                  is_test_seed)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -52,7 +53,7 @@ def create_app(store_dir=None, dist_dir=None) -> Flask:
         if seed is None:
             seed = int.from_bytes(os.urandom(4), "little")  # UI games are not evals; never recorded
         elif not is_test_seed(seed):
-            return err(400, "seed is test-only (300600-300699, 300800-301199, 301300-301399)")
+            return err(400, "seed is test-only (" + ", ".join(f"{r.start}-{r.stop - 1}" for r in TEST_SEEDS) + ")")
         # quiet mode (Spec VA4): the body's flag, else the voice panel's cookie, so a new game starts the way you left it
         quiet = body.get("quiet", request.cookies.get("catan_voice_quiet") == "1")
         if not isinstance(quiet, bool):

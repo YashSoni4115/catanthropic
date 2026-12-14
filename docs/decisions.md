@@ -73,3 +73,9 @@ Evidence: every pre-registered VA5d gate passes on the final code (536 messages 
 Design: merge voice/chat-fuzz into voice/va0-groundwork first (the parallel branches merge in completion order, deals last). The no-reply notice stays until Yash answers the VA5b repeat question; "wood 4 sheep?" makes no draft (the safe side).
 Alternatives rejected: a reading follow-up now (the misses are in the obscure end of the corpus); it goes on Yash's questions list, and any future fix is scored on a new fresh set.
 Source gate: VA5d gates and the PM review of 2026-12-13 17:50 (docs/voice.md, Spec VA5d).
+
+## 2026-12-13: Accept VA5c (natural chat flow); after VA8, mute means audio off only.
+Evidence: every VA5c gate passes (your line 3 ms after Enter with the answer held 1.5 s; replies one by one, at least 500 ms apart; no duplicates; the 429, 400 and network paths; quiet and mute unchanged; Playwright 28 of 28 first try in the declared rerun; suite 670; reviewer APPROVE in round 7). The one failure under load was U3, the known dice-overlay flake (VA0, VA2), not a regression.
+Design: the chat panel shows your line at once and sends through an outbox (one a second, at most 3 waiting), and one speech queue paces the replies. When VA8 lands, VA8's meaning of mute wins (audio off; bubbles, glow and pacing stay), as Spec VA8 says. The VA5b model rephrasing stays, since the chat flow hides its wait.
+Alternatives rejected: refusing a second message within a second in the page (VA5d's test now checks the outbox instead, and the server's 429 at the API); turning rephrasing off now (revisit if TTS and the reply model contend).
+Source gate: VA5c gates and the PM review of 2026-12-13 18:35 (docs/voice.md, Spec VA5c).

@@ -2,17 +2,21 @@
 // (right-to-left included) messages are typed into the chat input; each one renders as text (the line shows exactly what
 // the server stored, nothing is built from it: no element, dialog, script or request), and the limits show clean
 // messages. Test seeds 301390-301392 (VA5d test-only range 301300-301399). The Python harness (scripts/va5d_fuzz.py)
-// covers the API side.
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+// covers the API side. Since VA5c (merged after VA5d) your line shows at once (the optimistic echo, also checked here as
+// text) and goes out through an outbox (one a second, at most 3 waiting); the server's own 429 is checked at the API.
+import { expect, test, type APIRequestContext, type Page, type Request } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 const WR = ["weighted_random", "weighted_random", "weighted_random"];
-const QUERY = "?still&fast&voice_cps=400&voice_hold=50&voice_delay=0";
+const QUERY = "?still&fast&voice_cps=400&voice_hold=50&voice_delay=0&nudge_ms=600000"; // (no idle nudge: not tested here)
 type Row = { id: string; cat: string; text: string; expect: string };
 const CORPUS: Row[] = readFileSync(new URL("../../catan_rl/voice/labels/chat_fuzz.jsonl", import.meta.url), "utf8")
   .split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const loneSurrogate = (t: string) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(t);
-const sendable = (r: Row) => r.text.replace(/\s+/g, " ").trim() !== "" && !loneSurrogate(r.text) && r.text.length <= 200;
+// what the chat panel echoes for a line (as web/src/chatflow.ts normalize: Python's str.split() whitespace)
+const PY_SPACE = /[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g;
+const echoOf = (t: string) => t.replace(PY_SPACE, " ").replace(/^ | $/g, "");
+const sendable = (r: Row) => echoOf(r.text) !== "" && !loneSurrogate(r.text) && r.text.length <= 200;
 const EMOJI_SEQ = new Set(["f073", "f078", "f079", "f080", "f081", "f082", "f084", "f086", "f087", "f089", "f090", "f091", "f092", "f094"]);
 const FUZZ = CORPUS.filter((r) => sendable(r) && (["markup", "inject", "homoglyph", "lang"].includes(r.cat)
   || (r.cat === "ws" && r.expect !== "any") || EMOJI_SEQ.has(r.id)));
@@ -46,48 +50,75 @@ async function whiteGame(request: APIRequestContext, seed: number) {
 async function open(page: Page, id: string) {
   await page.goto(`/${QUERY}#g=${id}`);
   await expect(page.getByTestId("chat-input")).toBeVisible();
+  await page.waitForFunction((g) => (window as any).__catan?.app?.state?.id === g, id); // the chat sends nothing until then
 }
 
 const lastHuman = (page: Page) => page.evaluate(() => {
-  const els = document.querySelectorAll("[data-testid=chat-line][data-kind=human] span");
+  const els = document.querySelectorAll("[data-testid=chat-line][data-kind=human]:not([data-state]) > span:not(.voice-note)"); // stored lines
   return els.length ? els[els.length - 1].textContent : null;
 });
+/** Your newest line while it is still sending (the optimistic echo): its text and how many elements it holds. */
+const echo = (page: Page) => page.evaluate(() => {
+  const els = document.querySelectorAll("[data-testid=chat-line][data-kind=human][data-state=sending]");
+  const li = els[els.length - 1];
+  return li ? { text: li.querySelector(":scope > span")?.textContent ?? null, elements: li.querySelectorAll("*").length } : null;
+});
+/** Nothing queued, typing or on the floor (VA5c staggers the replies). */
+const settled = (page: Page) => expect.poll(() => page.evaluate(() => (window as any).__voice.speech.idle()
+  && !document.querySelector("#voice-bubbles > div, [data-testid=chat-typing]")), { timeout: 120_000 }).toBe(true);
 const hint = (page: Page) => page.evaluate(() => document.querySelector(".voice-hint")?.textContent ?? "");
 
-/** Type ``text`` and press Enter (at most one message a second, like a person), returning the /chat response. */
-async function send(page: Page, text: string, wait = 1050) {
+/** Type ``text`` and press Enter (at most one message a second, like a person), returning the /chat response;
+ * ``during`` runs after Enter, before the answer is awaited. */
+async function send(page: Page, text: string, wait = 1050, during?: () => Promise<void>) {
   await page.waitForTimeout(wait);
   const resp = page.waitForResponse((r) => r.url().endsWith("/chat") && r.request().method() === "POST");
   await page.getByTestId("chat-input").fill(text);
   await page.getByTestId("chat-input").press("Enter");
+  if (during) await during();
   const r = await resp;
   return { status: r.status(), body: await r.json() };
 }
 
 test("markup, injection and Unicode messages render as text through the real chat input", async ({ page, request }) => {
-  test.setTimeout(420_000);
+  test.setTimeout(600_000);
   expect(FUZZ.length).toBeGreaterThanOrEqual(100);
   const s = await whiteGame(request, 301390);
   await open(page, s.id);
   const scripts = await page.evaluate(() => document.scripts.length);
+  // VA5c: each answer is held until the optimistic echo (your line before the server answers) has been checked
+  let release: (() => void) | null = null;
+  await page.route("**/api/games/*/chat", async (route) => {
+    const r = await route.fetch();
+    await new Promise<void>((go) => { release = go; });
+    await route.fulfill({ response: r });
+  });
   for (const row of FUZZ) {
-    const { status, body } = await send(page, row.text);
+    const { status, body } = await send(page, row.text, 1050, async () => {
+      await expect.poll(() => release !== null, { message: row.id, timeout: 30_000 }).toBe(true);
+      expect(await echo(page), row.id).toEqual({ text: echoOf(row.text), elements: 2 }); // a name and the text, as text
+      const go = release!;
+      release = null;
+      go();
+    });
     if (status === 200) {
       const stored = [...body.chat].reverse().find((l: { kind: string }) => l.kind === "human").text;
       await expect.poll(() => lastHuman(page), { message: row.id }).toBe(stored);
     } else {
       expect(status, row.id).toBe(400);
-      await expect.poll(() => hint(page), { message: row.id }).toBe(body.error);
+      await expect.poll(() => hint(page), { message: row.id }).toBe(`Not sent: ${body.error}`);
     }
   }
+  await page.unroute("**/api/games/*/chat");
   const built = await page.evaluate(() => {
     const out: string[] = [];
+    const chrome = (el: Element) => !!el.closest("[data-testid=chat-typing], [data-testid=typing-bubble]"); // VA5c's typing marks
     for (const el of document.querySelectorAll("[data-testid=chat-log] *"))
-      if (!["LI", "B", "SPAN"].includes(el.tagName)) out.push(el.tagName);
+      if (!chrome(el) && !["LI", "B", "SPAN"].includes(el.tagName)) out.push(el.tagName);
     for (const el of document.querySelectorAll("#voice-bubbles *"))
-      if (el.tagName !== "DIV" || !el.classList.contains("voice-bubble") || el.children.length) out.push(`bubble ${el.tagName}`);
+      if (!chrome(el) && (el.tagName !== "DIV" || !el.classList.contains("voice-bubble") || el.children.length)) out.push(`bubble ${el.tagName}`);
     for (const el of document.querySelectorAll("iframe, object, embed, marquee, details, style:not(head style)")) out.push(el.tagName);
-    for (const el of document.querySelectorAll("[data-testid=chat-log] li")) if (el.children.length !== 2) out.push("li");
+    for (const el of document.querySelectorAll("[data-testid=chat-log] li")) if (!chrome(el) && el.children.length !== 2) out.push("li");
     return out;
   });
   expect(built).toEqual([]);
@@ -96,39 +127,46 @@ test("markup, injection and Unicode messages render as text through the real cha
   await page.screenshot({ path: "/tmp/catan_va5d_fuzz.png" });
 });
 
-test("the limits show clean messages: one a second (page and server), nothing visible, 200 characters, no reply", async ({ page, context, request }) => {
-  test.setTimeout(180_000);
+test("the limits show clean messages: one a second (page and server), nothing visible, 200 characters, no reply", async ({ page, request }) => {
+  test.setTimeout(300_000);
   const s = await whiteGame(request, 301391);
   await open(page, s.id);
   const clean = (t: string) => t.length > 0 && t.length < 90 && /^[A-Z][a-z]/i.test(t) && !/[{}<>]|undefined|null/.test(t);
-  // the page's own gate: a second message within a second is not sent (the UI's send(), as Enter calls it)
+  // the page's own gate (VA5c's outbox, the UI's send() as Enter calls it): lines go out one a second, at most 3 waiting;
+  // a 4th is refused with a clean note, and the server never has to refuse one
+  const posts: Request[] = [];
+  page.on("request", (r) => { if (r.url().endsWith("/chat") && r.method() === "POST") posts.push(r); });
   await page.waitForTimeout(1050);
-  await page.evaluate(async () => { const v = (window as any).__voice; await v.send("first one"); await v.send("too soon"); });
-  await expect.poll(() => hint(page)).toBe("One message per second");
-  expect(await lastHuman(page)).toBe("first one");
-  // the server's gate: another tab on the same game, within the same second (retried if the busy machine was slower)
-  const page2 = await context.newPage();
-  problems.set(page2, []);
-  page2.on("pageerror", (e) => problems.get(page)!.push(String(e)));
-  await open(page2, s.id);
-  await page2.waitForFunction(() => !!(window as any).__catan?.app?.state);
-  let second = { status: 0, body: {} as any };
-  for (let k = 0; k < 3 && second.status !== 429; k++) {
+  await page.evaluate(() => { const v = (window as any).__voice; for (const t of ["first one", "second one", "third one", "too many"]) v.send(t); });
+  await expect.poll(() => hint(page)).toBe("Slow down: one message a second");
+  expect(clean(await hint(page))).toBe(true);
+  // (the three show at once as echoes; they are sent one by one)
+  await expect.poll(() => posts.length, { timeout: 15_000 }).toBe(3);
+  expect(await Promise.all(posts.map(async (x) => (await x.response())?.status()))).toEqual([200, 200, 200]);
+  const start = posts.map((x) => x.timing().startTime); // the browser's clock
+  expect(start[1] - start[0]).toBeGreaterThanOrEqual(950);
+  expect(start[2] - start[1]).toBeGreaterThanOrEqual(950);
+  await expect(page.locator("[data-testid=chat-line][data-kind=human][data-state]")).toHaveCount(0);
+  await page.waitForTimeout(1200);
+  expect(posts.length).toBe(3); // the refused 4th never goes out
+  expect(await lastHuman(page)).toBe("third one");
+  // the server's own gate, at the API (the Python harness checks it in every game state): a second line within a second
+  // gets a clean 429 (retried if the busy machine took more than a second between the two)
+  let second = 0;
+  let error = "";
+  for (let k = 0; k < 3 && second !== 429; k++) {
     await page.waitForTimeout(1100);
-    expect((await request.post(`/api/games/${s.id}/chat`, { data: { text: `from tab one ${k}` } })).status()).toBe(200);
-    const resp = page2.waitForResponse((r) => r.url().endsWith("/chat"));
-    await page2.evaluate((t) => (window as any).__voice.send(t), `from tab two ${k}`);
-    const r = await resp;
-    second = { status: r.status(), body: await r.json() };
+    expect((await request.post(`/api/games/${s.id}/chat`, { data: { text: `api one ${k}` } })).status()).toBe(200);
+    const r = await request.post(`/api/games/${s.id}/chat`, { data: { text: `api two ${k}` } });
+    second = r.status();
+    error = (await r.json()).error;
   }
-  expect(second.status).toBe(429);
-  await expect.poll(() => hint(page2)).toBe(second.body.error);
-  expect(clean(second.body.error)).toBe(true);
-  await page2.close();
+  expect(second).toBe(429);
+  expect(clean(error)).toBe(true);
   // nothing visible: rejected like an empty message
   const zw = await send(page, "\u200b\u200b\u2060");
   expect(zw.status).toBe(400);
-  await expect.poll(() => hint(page)).toBe("empty message");
+  await expect.poll(() => hint(page)).toBe("Not sent: empty message");
   // the input holds at most 200 characters, and that is what is stored
   await page.waitForTimeout(1050);
   await page.getByTestId("chat-input").fill("x".repeat(250));
@@ -140,14 +178,19 @@ test("the limits show clean messages: one a second (page and server), nothing vi
   const long = await request.post(`/api/games/${s.id}/chat`, { data: { text: "y".repeat(201) } });
   expect(long.status()).toBe(400);
   expect(clean((await long.json()).error)).toBe(true);
-  // once the bots have nothing new to say, the panel says so instead of staying silent
+  // once the bots have nothing new to say, the panel says so instead of staying silent, and that line gets no typing row
   let note = "";
+  let mine = 0;
   for (let k = 0; k < 16 && !note; k++) {
     const { body } = await send(page, `zzz ${k}`);
     note = body.chat_note || "";
+    mine = [...body.chat].reverse().find((l: { kind: string }) => l.kind === "human").id;
   }
   expect(note).toMatch(/^No reply: /);
   await expect.poll(() => hint(page)).toBe(note);
+  await settled(page); // the earlier lines' replies finish; nothing comes after yours
+  expect(await page.evaluate((id) => [...document.querySelectorAll("[data-testid=chat-line]")]
+    .filter((li) => Number((li as HTMLElement).dataset.id) > id).length, mine)).toBe(0);
 });
 
 async function playToEnd(request: APIRequestContext, s: any) {
@@ -171,7 +214,7 @@ test("chat survives a reload, and after game over an offer is just talk", async 
   await open(page, s.id);
   await send(page, "r\u0435d is winning");
   await send(page, "<b>gg</b> \u{1F602}");
-  await page.waitForTimeout(600);
+  await settled(page); // VA5c: the replies come one by one
   const lines = () => page.locator("[data-testid=chat-line]").allTextContents();
   const before = await lines();
   await page.reload();
