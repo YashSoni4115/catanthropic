@@ -1089,6 +1089,193 @@ The one failure (batch 1, round 2, voices off) was at the step before the new wa
 - Not run (PM amendment 21:05): the VA8 default decision.
 - Open before the decision run (from the merge review): `scripts/va8_tts_eval.py` replays VA8's first browser queue (`browser_queue`: lines in order, 0.35 s apart), not VA5c's (reply pacing, event lines waiting while a line of yours sends), and its games take `CATAN_DEALS` (off unless set), while the web app ships deals on. The decision run is "with VA5c's speech queue", so the replay and the games' deals mode should match what ships first. The PM's call (or VA8c's dev, who owns the script).
 
+## Spec VA8c: the accents Yash picked (branch voice/accents)
+Goal: bots speak with the voices Yash picked from the accent tour: 1-4 (Kokoro American and British, the current pools), 8 Canadian man (Piper VCTK p302), 9 New York woman (Piper VCTK p297), 12 Australian man (Piper VCTK p326), 19 Australian woman (MeloTTS EN-AU).
+Why now: Yash, 2026-12-13 ~21:00, after listening to the accent tour: voices 1, 2, 3, 4, 8, 9, 12, 19; no notes (the shares are the PM's call).
+Design:
+- Accent set v2, used for new games on the web server; the library default stays v1, so every recorded test and seeded game is unchanged (the same pattern as SERVER_DEALS). The set is saved with the game; a resumed game keeps its set.
+- v2 shares (PM's call): General American 0.30, New York 0.10, Canadian 0.10, British (London) 0.35, Australian 0.15. Families: US = General American, New York, Canadian; Commonwealth = British, Australian. Mix rule: at least one bot from each family. At most one New York, one Canadian and one Australian bot per game (their voices are single), redrawn together like the mix rule.
+- Voices: General American and British keep the Kokoro pools and blends. New York bots are women (p297); Canadian bots are men (p302); overall the gender split stays 50/50. Australian men p326, Australian women MeloTTS EN-AU.
+- Text: Australian's regional word is "mate" (prefix or suffix) at the existing marker rate; no other Australian words (Yash: light, no caricature). Other accents unchanged.
+- Engines: Piper (ONNX, CPU) in the server process if installing it changes no installed package in .venv-rl (dry-run rule, freeze before and after), else in the sidecar. MeloTTS only in the sidecar process (MLX). All audio resampled to the service's rate and loudness-normalized like Kokoro. If an engine is missing or fails, that bot falls back to a Kokoro voice of its family and gender (American for New York and Canadian, British for Australian), never silence.
+- Licences: VCTK voices CC-BY 4.0 (attribution in web/ASSETS.md and docs/voice.md), Piper code GPL-3.0, MeloTTS MIT (keep the notice). Requirements go in requirements-tts.txt; model files download on first use, nothing large in git.
+Gates (binary, before the commit):
+- Over 10,000 games with set v2: each accent within 0.02 of its share; the mix rule and the at-most-one rule hold in 100%; every bot's voice matches its accent and gender mapping in 100%; 3 different voices in 100%; women 50% +-2.
+- Set v1 unchanged: the full existing suite passes with no recorded number, fixture or golden file changed.
+- Text: every Australian template line passes the validator (a template sweep like VA2's); regional words on <= 12% of lines.
+- Latency of the new engines on VA8's 200 latency lines (report the load): Piper p95 <= 0.8 s; MeloTTS in the sidecar p95 <= 0.8 s. The integrator's VA8 default decision run then measures the full mix on the merged branch.
+- Fallback tests (engine missing, sidecar down, a voice file missing); VA8's speech-text purity and endpoint access tests hold for the new engines; no MLX import in the server process.
+- Full Python suite and Playwright (PW_TTS=off and the va8/voice/va5c specs with PW_TTS=fake) green; `reviewer` APPROVE.
+Seeds: test-only 301700-301799 (verify free, reserve in baselines.md before use).
+
+### VA8c gate definitions (dev, recorded 2026-12-13 21:05, before any gate run)
+Dev checks before this (not gates): v1 profiles for 2,000 seeds x 4 seatings identical to the VA8 code (0 of 8,000 differ), and one v2 game (301703) through the real engines.
+- **Voices, 10,000 games of set v2:** profiles from the test-only voice stream 93 (`draw_game_profiles(lambda k: voice_rng(93, g, k), [0, 1, 3], "v2")`), voices from stream 94 (`assign_voices(voice_rng(94, g), profiles, "v2")`); no game seeds. PASS needs all of:
+  - each accent's share of the 30,000 bots within 0.02 of 0.30 / 0.10 / 0.10 / 0.35 / 0.15;
+  - every game has an American-family bot and a Commonwealth bot (British or Australian), and none has two New York, two Canadian or two Australian bots (100%);
+  - the mapping holds for every bot (100%): General American speaks a Kokoro voice or blend from the American pool of its gender, British (London) from the British pool of its gender; New York is a woman in Piper p297; Canadian a man in Piper p302; an Australian man Piper p326; an Australian woman MeloTTS EN-AU; every New York, Canadian and Australian bot's fallback is a Kokoro voice of its family (American for New York and Canadian, British for Australian) and gender;
+  - 3 different voices in every game (the three voices differ, and no Kokoro voice, as a voice or a blend part, fallbacks included, belongs to two bots);
+  - women 0.50 +-0.02 of the bots.
+- **Set v1 unchanged:** the full Python suite passes with no recorded number, fixture or golden file changed (`git diff` of the merge base against the branch shows no change to any test's data, fixture, expected number or golden file), and v1 profiles and voices are identical to the VA8 code (a test over 500 seeds).
+- **Text:**
+  - every Australian template line passes the validator: the VA2 sweep (every synthetic intent x 5 tones x 3 swearing levels x every forced option: each entry, no marker and each Australian marker, with and without the mild word, each escalation word);
+  - regional words on <= 12% of lines: 50 L2 games of set v2 on seeds 301710-301759 (templates, the scripted human, as VA4's gate games), over all bot lines and over the Australian bots' lines, each <= 12%;
+  - no line with two regional words, and every Australian bot's regional word is "mate".
+  - *Clarified at 21:07, before any gate run:* "every Australian bot's regional word is mate" means every regional word the template code adds to an Australian bot's line (`MARKERS`). A template's own text is the same for every accent, and one of Yash's lines ("yo target ...") has said "yo" for every accent since VA2. Such lines still count toward the 12% share.
+- **Latency of the new engines:** VA8's 200 latency lines (`runs/VA8/lines200.json`: each line's spoken text and speed). Piper speaks the women's lines in p297 and the men's in p302 and p326 by turns; MeloTTS (in its sidecar) speaks every line in EN-AU. Both go through a TTS service with `MixedEngine` (the fake Kokoro, so only the accent engines are timed), one line at a time, in blocks of 20 lines alternating Piper and MeloTTS (so both see the same load), with the 1-minute load logged per block. The synthesis time is the latency gate's: from the worker taking the line to its WAV being ready (engine, resampling, loudness, WAV).
+  - PASS for each engine: p95 <= 0.8 s, with all 200 lines in that engine's voice (0 fallbacks).
+  - One run (a rerun only if it breaks: a crash or an engine failing to load), every run reported.
+  - On FAIL: the engine stays in (the voices are off by default until the integrator's run, which measures the full mix), and the numbers go to the PM.
+- **Fallbacks and access:**
+  - tests for an accent engine missing (not installed, or its sidecar can't start), a sidecar down for good (out of restarts), and a voice file missing (Piper's model can't be fetched): that bot speaks in its Kokoro fallback voice, never silence, and the service stays up;
+  - VA8's speech-text purity test (the engines receive exactly `speakable(text)`, in the bot's game voice) on a live v2 game;
+  - the endpoint access test (404 outside that game's bot lines) on a v2 game;
+  - no MLX import in the server process: the web app with the real engines, set v2, through `start_tts`, `create_app` and the tts endpoint, for a MeloTTS and a Piper line.
+- **Suites:** the full Python suite; Playwright with `PW_TTS=off` (all specs) and the va8, voice and va5c specs with `PW_TTS=fake`; reviewer APPROVE.
+
+### VA8c implementation notes (dev, 2026-12-13)
+- **Accent set v2** (`catan_rl/voice/profile.py`): `ACCENTS_V2` with the PM's shares, drawn per bot and redrawn together until the mix rule (an American-family bot and a Commonwealth bot) and the at-most-one rule (New York, Canadian, Australian) hold. Redrawing changes the shares: with the plain shares as weights, Australian would come out at 0.127 and British at 0.372. So the draw uses weights solved over the 69 valid triples (`DRAW_V2`: 0.274 / 0.108 / 0.108 / 0.324 / 0.186), which give exactly the PM's shares to 3 bots; a test checks the exact shares. New York bots are women and Canadian bots men: the gender is still drawn, then set, so the rest of the profile draws as it would. "UK" is the Commonwealth family: British (London) and Australian.
+- **v1 untouched:** every new argument defaults to v1, and v1's code paths are unchanged. v1 profiles and voices hash to the VA8 code's fingerprint (a test over 301760-301799, four seatings each; by hand, 0 of 8,000 games differed). A v1 game saves exactly as before: the set is written only when it is v2.
+- **Text** (`template_pools.MARKERS`): Australian gets "mate" as a prefix or a suffix, at the same rate as every accent's regional word (8% of lines). Its lines are otherwise the same templates as everyone's.
+- **Voices** (`tts.assign_voices`): the Kokoro draw is the same as in v1 for every bot. In set v2, a New York, Canadian or Australian bot then speaks in its accent's voice (`ACCENT_VOICES`: Piper VCTK p297, p302, p326, MeloTTS EN-AU), with the Kokoro voice it drew as its fallback. So fallbacks never repeat another bot's voice, and the accent voices are single, which is why set v2 allows at most one such bot per game.
+- **Engines:**
+  - Piper goes in the server process, since installing it changed no package: `pip install --dry-run` of piper-tts 1.9.1 and g2p-en 2.1.0 together gave 12 new packages and 0 changed (`runs/VA8c/freeze_before.txt`, `freeze_after.txt`, `dryrun_*.json`).
+  - MeloTTS runs only in a sidecar process (`tts_sidecar.py` backend `melo`, MLX). g2p-en fetches its NLTK data into `~/nltk_data` on first use.
+  - `tts.MixedEngine` wraps the configured Kokoro engine (`kokoro`, `kokoro-sidecar`, ...) and sends each accent line to its engine, resampled to 24 kHz (polyphase); the service then trims and sets the loudness as for Kokoro.
+  - When an accent engine is not installed, fails to load (a voice file missing included: Piper loads its voices at start), is down for good (a sidecar out of restarts), or fails on a line, that line is spoken in the bot's Kokoro fallback voice, never silence. The service stays up, and `/api/meta` lists each accent engine as ready or down.
+  - `start_tts(accents="v2")` (the web server) loads all three engines; at load about 13, ready took 22 s.
+- **Licences:** web/ASSETS.md now has a voices section: the VCTK and Hi-Fi TTS attributions (CC BY 4.0, with the changes made), Piper GPL-3.0, Kokoro Apache-2.0, mlx-audio MIT and MeloTTS's MIT notice kept in full. The new packages are in requirements-tts.txt; no model file is in git.
+  - VCTK attribution: the New York woman, the Canadian man and the Australian man speak as speakers p297, p302 and p326 of the CSTR VCTK Corpus. Yamagishi, Junichi; Veaux, Christophe; MacDonald, Kirsten (2019). CSTR VCTK Corpus: English Multi-speaker Corpus for CSTR Voice Cloning Toolkit (version 0.92). University of Edinburgh, The Centre for Speech Technology Research (CSTR). https://doi.org/10.7488/ds/2645. CC BY 4.0. Changes: Piper's `en_GB-vctk-medium` model was trained on the corpus; the app synthesizes new speech with it, resampled to 24 kHz and loudness-normalized.
+  - Hi-Fi TTS attribution: that Piper model was fine-tuned from a base model trained on reader 92 of the Hi-Fi Multi-Speaker English TTS Dataset (Bakhturina, Lavrukhin, Ginsburg, Zhang, 2021, arXiv:2104.01497, https://www.openslr.org/109/). CC BY 4.0.
+
+### VA8c results (dev, 2026-12-13 to 14)
+The M4 was shared with other dev chats; loads are 1-minute averages.
+
+| Gate | Threshold | Result | Verdict |
+|---|---|---|---|
+| Voices: 10,000 games of set v2 (streams 93 and 94; 21:09) | each accent within 0.02 of its share; mix and at-most-one rules 100%; mapping 100%; 3 voices 100%; women 0.50 +-0.02 | shares 0.2995 / 0.0989 / 0.1006 / 0.3517 / 0.1494 (General American, New York, Canadian, British, Australian; largest error 0.0017); both rules and 3 different voices in 100% of games; mapping right for 100% of bots; women 0.4993. The 30,000 bots' voices: Kokoro 19,534, Piper p302 3,017, p297 2,967, p326 2,249, MeloTTS EN-AU 2,233 | PASS |
+| Set v1 unchanged | the full suite with no recorded number, fixture or golden file changed; v1 profiles and voices those of the VA8 code | the full suite passes on the final code (987 passed, 6 xfailed); no test data, fixture, expected number or golden file changed (`git diff f6084bd`). Two test changes, no expectation changed: `play()`'s new `accents` argument (default v1), and a VA6 test's stubs of `start_tts` and `create_app` take it (see deviations). The VA8 code's fingerprints hold for game seeds 301760-301799 (four seatings each) and for 500 games of VA8's voice streams 95 and 96 | PASS |
+| Text: the Australian sweep | every line passes the validator | 194,985 lines realized (6,318 distinct); 0 fail; every regional word the template code adds is "mate" | PASS |
+| Text: regional words, 50 games of set v2 (301710-301759; 23:52, load 10.2) | <= 12% of all bot lines and of the Australian bots' lines; no line with two; the words the template code adds to Australian lines only "mate" | all bot lines 0.0755 (1,086 lines); the 27 Australian bots' 0.0985 (203 lines); 0 with two; added words: "mate" only (one "yo" is a template's own word; every line's template known) | PASS |
+| Latency, Piper (21:10-21:12, load 10.6 -> 14.9) | p95 <= 0.8 s, 0 fallbacks | p50 0.101 s, p95 0.260 s, max 3.13 s (4 of 200 over 0.8 s), 0 fallbacks | PASS |
+| Latency, MeloTTS in its sidecar (the same run) | p95 <= 0.8 s, 0 fallbacks | p50 0.430 s, p95 0.868 s, max 2.29 s (14 of 200 over 0.8 s), 0 fallbacks | FAIL |
+| Fallbacks and access (fake engines) | tests | an engine missing, a sidecar that can't start, a sidecar down for good, a failed line, a missing Piper voice file: the bot speaks its Kokoro fallback and the service stays up; speech-text purity and the endpoint's 404s on a live v2 game | PASS |
+| No MLX in the server, real engines (once, 23:35, after the soak; on the code before review round 1's fixes) | the real-accent test | passed in 16.0 s: Piper and MeloTTS lines at 24 kHz with the game's loudness, no MLX in the server process, MeloTTS's in its sidecar; 0 new crash reports | PASS |
+| Crash fix: one soak of the web server with the real engines (23:31-23:35; on the code before review round 1's fixes), and its rerun on the final code (2026-12-14 09:51-09:56, PM OK of 09:40) | 0 crashes, exit 0 within 60 s, the lock held through the exit hooks, 0 new crash reports | 303 lines in 152 s, 0 crashes; exit 0 in 3.7 s after a Ctrl-C mid-line (20 lines queued); the lock held through the last atexit hook, blis's included; 0 new crash reports. The rerun: 302 lines in 205 s, 0 crashes; Ctrl-C to the whole process group (as a terminal sends it) with 15 lines queued and a Kokoro line in progress; the sidecar killed, the freeze waited 1.2 s, the lock held through the last atexit hook; exit 0 in 3.8 s; 0 new crash reports (details under deviations) | PASS |
+| Suites | full Python suite; Playwright; reviewer APPROVE | reviewer: APPROVE (round 2, 00:05). Full suite on the reviewed code (23:55-00:23, both real-engine tests in): 984 passed, 1 failed (a VA6 test's stubs; fixed, test-only, see deviations), 6 xfailed, 0 new crash reports; the rerun after that fix (00:26-00:54, load 15 -> 9, the final code): 987 passed, 6 xfailed, 0 new crash reports. Playwright (port 8904, `--retries 3`, the server on its new default, set v2): all specs with `PW_TTS=off` 38 of 38 (00:08-00:27, load 5 -> 15), the va8, voice and va5c specs with `PW_TTS=fake` 18 of 18 (00:27-00:35, load 14-15); 0 retries, 0 flaky. On the final code (after the PM's review of 09:40, the soak rerun's code; 2026-12-14): full suite 990 passed, 6 xfailed (09:56-10:18, both real-engine tests in, 0 new crash reports); Playwright, beside that suite at load 8-16: voices off 38 of 38 with 2 flaky (va5c's new-game test: the server answered in 2.96 s, limit 1 s; va8's glow: 0.45 s off its audio, tolerance 0.3 s; each passed on a retry) and fake voices 18 of 18 with 1 flaky (the same va5c test, 3.09 s). With voices off the server runs no TTS, so the changes are not in those tests' path. Both rerun alone at load 9.5, no retries: 2 of 2 each | PASS |
+
+- **MeloTTS latency, the action taken:** the "On FAIL" line of the gate definitions was written at 21:04:40 and the run started at 21:10:05 (ended 21:12:19; the session log). The load per block of 20 lines was 10.5-14.9. Taken as written: MeloTTS stays in, and the numbers go to the PM. Voices stay off by default until the integrator's VA8 default decision run on the merged branch, which measures the full mix (`scripts/va8_tts_eval.py` runs accent set v2 by default since the PM's review of 09:40). Accepted by the PM on 2026-12-14 09:40. If MeloTTS is what fails that run, the PM decides between a Kokoro British fallback for Australian women and voices staying opt-in (PM, 23:00).
+
+### VA8c deviations (dev, 2026-12-13; the crash entry accepted by the PM at 23:00, the rest by the PM's review of 2026-12-14 09:40)
+- PM review 2026-12-14 09:40:
+  1. Soak rerun on the final code: yes, one run, after the changes below. Before starting it, check that no 7B model job is running (`pgrep -fl va9_generate` empty) and `memory_pressure` shows at least 30% free; if not, wait.
+  2. v2 option for va8_tts_eval.py: yes. The decision run measures the mix as shipped (accent set v2: Kokoro, Piper, MeloTTS), so make v2 that run's default; v1 stays available.
+  3. The freeze kills live sidecars (SIGKILL, stateless) before it waits: yes, with a test.
+  4. Deviations accepted: the sidecar ignoring SIGINT; the VA6 test stubs; the reading of "500 seeds" (40 game seeds x 4 seatings plus 500 test-only voice-stream games). The 0-1999 seed slip: recorded, no effect (it only drew voice profiles, with no game played and nothing scored; voices never change moves). Don't draw from seeds outside your ranges again, even for hand checks.
+  5. The CATAN_VOICE=llm student meeting an Australian persona it never saw: accepted as a known limit of that opt-in path.
+  MeloTTS's latency miss (p95 0.868 s at load 10.6-14.9) is accepted per your pre-written action; the decision run on a quiet machine measures the full mix.
+  Then: full suite, Playwright, reviewer, commit, report. The integrator merges voice/accents next. Then start VA8d (pronunciation) on the same branch right away.
+- **After the PM's review of 09:40 (dev, 2026-12-14):**
+  - **The freeze kills live sidecars first** (SIGKILL; they keep no state), then waits. A sidecar's line or start in progress then ends at once instead of holding the exit, up to the 30 s cap. The worker's line falls back to Kokoro, which the freeze refuses, so the exit goes on. Exit-time logs of lines cut that way are quiet.
+    - Test: `test_the_exit_kills_a_busy_sidecar_instead_of_waiting_for_its_line`. With a fake sidecar's 20 s line, the exit takes under 5 s, the freeze holds the lock through the exit hooks, and the sidecar is gone. Without the kill the exit took 19 s.
+    - This also removes the cost noted under round 1: a Ctrl-C while MeloTTS's sidecar is starting no longer waits for that start.
+    - From review round 4: no sidecar starts once the exit has begun. `_spawn` refuses, and a child started just as the exit began is killed at once, so none slips past the freeze's kills. Test: `test_no_sidecar_starts_once_the_exit_has_begun`.
+  - **`scripts/va8_tts_eval.py` measures the mix as shipped by default.** `lines`, `latency` and `prefetch` take `--accents`: v2 by default; v1 is VA8's runs.
+    - v2's 200 lines go to `runs/VA8/lines200_v2.json`: the same games with v2's voices, made by `lines --accents v2` before `latency`. They play VA8's seeds 301640-301649, so making them is part of the integrator's VA8 decision run; VA8c doesn't run it. A recorded line set is never rewritten (`lines` refuses), so VA8's `lines200.json` stays as recorded.
+    - The app and the TTS service run as the server does: `MixedEngine` with Piper and MeloTTS, and new games in v2.
+    - A run stops if the TTS didn't get ready, or if an accent engine isn't ready, since it would then measure fallbacks.
+    - The results add synthesis times per engine (`by_engine`) and the fallback count.
+    - Test: `test_va8s_latency_and_prefetch_runs_measure_the_mix_as_shipped_by_default`.
+  - Review rounds 4 and 5 (`reviewer`, before the rerun): APPROVE, with the hardening above taken.
+  - **The soak rerun on the final code** (one run, PM OK of 09:40; `runs/VA8c/soak2/`), 2026-12-14 09:51:41-09:56:
+    - Pre-checks: no `va9_generate` process; 65% memory free.
+    - The code: HEAD ed6e5aa plus the working tree, `git diff | shasum -a 256` a18edcc9... (every file's hash is in `driver.log`).
+    - The setup: as the first run, with the driver's round-1 changes: SIGINT to the server's process group, the worker's stack recorded, both accent engines required ready.
+    - The play: 1-minute load 6.0-8.2. 9 games on 301700-301708 (7 finished) and one more on 301700 for the exit.
+    - The lines: 302 made in 205 s (synthesis p50 0.73 s, p95 1.75 s; not a gate). 608 audio requests: 464 with audio, 144 empty (204); no errors.
+    - The exit: Ctrl-C to the group with 15 lines queued. The worker was in `KokoroEngine.synth` (Kokoro's model, inside `MixedEngine`). The sidecar was killed, and the freeze waited 1.22 s for the Kokoro line. The exiting thread then held the lock through the last atexit hook, with blis loaded.
+    - Exit code 0 in 3.8 s; no sidecar left; 0 tracebacks; 0 new crash reports.
+- **Review round 1 (`reviewer`, CHANGES REQUESTED, 23:39; its verdict came after the soak had run on the PM's go). Fixed after the soak, so the soak covers the code before these fixes. A rerun is the PM's call (pending PM review).**
+  - Blocking, fixed:
+    1. **A second Ctrl-C during the freeze's wait** (people press it again when an exit stalls) raised KeyboardInterrupt inside the wait. threading then ran the atexit hooks without the lock: the crash path again (the reviewer reproduced it with fake engines, 3 of 3).
+       - Fix: a Ctrl-C during the wait leaves at once through `os._exit(130)`, skipping the exit hooks.
+       - Also, the freeze is registered with atexit again after every engine load, after the exit hooks of the libraries that load brought in. atexit runs the last one registered first, so the freeze runs before theirs, and it still runs if an exit hook that threading runs before it raises. It acts once.
+       - Tests: `test_a_ctrl_c_while_the_exit_waits_for_a_line_leaves_without_the_exit_hooks` (exit code 130 within 2 s of the Ctrl-C; the library's exit hook never ran) and the exit test's `raising_hook` case (the library's hook runs after the line). Both fail without the fix.
+    2. **A v2 game on a server whose set is v1** (a resumed game, or a POST asking for v2) with voices on: the plain Kokoro engine was asked for Piper and MeloTTS voices. That meant no audio, and a hub download attempt under the lock.
+       - Fix: a service without the accent engines speaks those bots in their Kokoro fallback voices (`voices_for`).
+       - Test: a v2 game on a v1 server; only the Kokoro fallbacks reach the engine, and every line has audio.
+    3. **The text gate's PASS lacked the pre-registered "Australian's regional word is mate"** (it only reported the words). Fixed before the text gate's one run: the words the template code added (a line's regional words minus its template's own, VA6's deal templates included) must be only "mate".
+  - Non-blocking, done:
+    - a line spoken in a fallback voice is no longer written to the disk cache (after a restart the accent voice may work again);
+    - the Kokoro sidecar must again speak at 24 kHz (VA8's check; MeloTTS keeps its own rate);
+    - an exit during the engine's load no longer logs a traceback;
+    - the POST body's "accents" set to "", false or 0 gets a 400 (it fell back to the server's set);
+    - the voices gate test pins the literal mapping of the four voices;
+    - the Hi-Fi TTS attribution (Piper's VCTK model was fine-tuned from its reader 92).
+  - **Added beyond the review (pending PM review): the sidecar ignores SIGINT.** A Ctrl-C in Yash's terminal reaches the sidecar too, since the server and its sidecar share a process group. That would interrupt its main thread, possibly in an MLX line, and run MLX's exit in that process. Reading the code, I could not rule out a crash there.
+    - Now the server ends the sidecar after the line in progress (closing its input, or SIGKILL from its exit hooks), or the watchdog does with `os._exit` when the server dies.
+    - Test: a fake sidecar given SIGINT carries on and answers the next line.
+    - The cost (from review round 2): a Ctrl-C while a sidecar is still starting (MeloTTS took about 22 s at load 13, longer on a first download) no longer stopped that start, so the exit waited for it, up to the freeze's 30 s cap. Fixed after the PM's review of 09:40: the freeze kills the sidecars before it waits (above).
+  - The soak driver now:
+    - sends its SIGINT to the server's process group, as a terminal does;
+    - records which engine the line in progress was in when the exit began;
+    - requires both accent engines ready;
+    - checks a leftover pid is still a sidecar before killing it (the reviewer's notes).
+    - Checked against a fake-engine server; for a rerun if the PM wants one.
+  - Not done, for the PM:
+    - `scripts/va8_tts_eval.py` (VA8's latency and prefetch runs) drew v1 voices only, so the integrator's decision run would have measured Kokoro alone. Done after the PM's review of 09:40: v2 by default (above).
+    - With `CATAN_VOICE=llm` (opt-in), the VA3 student model would get an Australian persona it never saw in training.
+    - Playwright's server runs set v2, since its config doesn't set `CATAN_ACCENTS`; that tests what ships.
+- **A VA6 test's stubs take the new argument (test-only, pending PM review).** The first full suite on the reviewed code (23:55-00:23, both real-engine tests in, 0 new crash reports) had 984 passed and 1 failed: `test_va6.py::test_va6_server_main_starts_games_with_deals_on`. It stubs `start_tts` and `create_app` with fixed signatures, and the server's `main()` now passes them `accents`. The stubs take it now; no expectation changed. A new VA8c test checks `main()`'s set the same way: v2 by default, `CATAN_ACCENTS`, `--accents` over both, anything else refused before it serves, and TTS given the same set.
+- **Seeds outside the range in a dev check (a slip).** The hand check of v1 in the gate definitions ("v1 profiles for 2,000 seeds x 4 seatings") ran `game_profiles(seed, ...)` for seeds 0-1999 at 20:59. Those seeds are outside VA8c's range, and the first 125 are the eval range. It only drew voice profiles, comparing the old and new code: no game was played, nothing was scored or tuned, voices never change moves, and no gate uses it. The gate's own test uses 301760-301799 and voice streams.
+- **"A test over 500 seeds" (v1 unchanged).** 500 game seeds don't fit in the 100-seed range. So the test checks 40 game seeds (301760-301799) x 4 seatings through the game path, plus 500 games of VA8's test-only voice streams 95 and 96 through the draws under it. Each is checked against a fingerprint the VA8 code gave, and both pass. The 500-game part was added at 23:13, after the 40-seed part had passed; its fingerprint was taken from the VA8 code and from the current code in one check, and they matched.
+- **A crash at exit, found by the real-engine test, and its fix: one lock for every engine call, frozen when the interpreter exits.**
+  - PM review 2026-12-13 23:00: cause accepted (all 7 reports: thread 0 in Py_FinalizeEx running atexit hooks while the daemon TTS worker is inside blis, which frees its global state from an atexit hook and computes without the GIL). Fix accepted: one process-wide SYNTH_LOCK on every engine's load and synth, and a freeze registered through threading._register_atexit, which runs before atexit hooks. Exposure on voice/va0-groundwork: only CATAN_TTS=kokoro at a normal exit (Ctrl-C) mid-line; voices are off by default there, and the fix comes in with the voice/accents merge. One verification run OK'd.
+  - The PM's answers for that run (23:00): the reply model on (Yash's default); seeds 301700-301709; VA8's and VA8c's real-engine tests stay in the full suite only if the soak and the single real-accent run both pass; the code is frozen for the soak (hashes in its log), and a change to `tts.py` or the engines after it goes to the PM before the commit.
+  - **What happened:** `test_real_accent_engines_through_the_app_and_no_mlx_in_the_server` is a fresh process: `start_tts("kokoro", accents="v2")`, the web app, two games, and their Piper and MeloTTS lines over the tts endpoint. It segfaulted at its end, sometimes. I then reran it in loops to reproduce the crash. That was a mistake: 7 crashes, at 21:56:05, 21:57:06, 21:57:23, 22:02:07, 22:02:33, 22:03:09 and 22:03:49. Each put a macOS "Python quit unexpectedly" dialog on Yash's screen, until the PM stopped the loops. The cause below comes from reading the code and the 7 crash reports (`~/Library/Logs/DiagnosticReports/Python-2026-12-13-2*.ips`); nothing was rerun to find it.
+  - **The reports:**
+    - In all 7, the main thread is in `Py_FinalizeEx` -> `atexit_callfuncs`, so the interpreter is exiting.
+    - The faulting thread is the TTS worker (the daemon thread "tts"), in blis: `bli_gemmsup` in 6 reports and `bli_saxpyv_ex` in 1. It was called from thinc's `NumpyOps.gemm`, from spaCy, from misaki's G2P in `KokoroEngine.synth`.
+    - The fault addresses are NULL plus a field offset (0x1540 or 0xbe0).
+    - The other threads (onnxruntime's pool, system work queues) are idle.
+  - **Cause:**
+    - blis 1.3.4 (BLIS compiled into `blis/cy.cpython-312-darwin.so`) registers `bli_finalize()` with `atexit` (`blis/cy.pyx`, lines 641-643). That call frees BLIS's global context.
+    - thinc's gemm runs without the GIL (`blis/py.pyx`, `with nogil`).
+    - The script ended while the worker was still synthesizing the games' Kokoro greetings, because it waited only for its Piper and MeloTTS lines. So the exit freed the context under a running gemm. It is intermittent because the exit has to land inside a blis call.
+    - It was not two threads in spaCy at once. In that process only the worker calls an engine: the warm-up, prefetches, urgent requests and `MixedEngine`'s engines all run on it. The request side only queues and waits, and the server process has no sidecar reader thread.
+  - **Who can hit it:**
+    - Any process that exits normally (end of script, Ctrl-C, `sys.exit`) while an in-process Kokoro line (`CATAN_TTS=kokoro`) is being synthesized. For the web server, that means Ctrl-C (how `scripts/play.sh` stops) just after bots spoke, with `CATAN_TTS=kokoro`. Normal play cannot hit it.
+    - The same code is on voice/va0-groundwork (69f0622, from VA8), where voices are off by default.
+    - Not exposed: `kokoro-sidecar` (misaki runs on the sidecar's main thread, the same thread that runs its exit), `off` and `fake`. SIGTERM and SIGKILL skip atexit.
+    - VA8's own real-engine test uses the sidecar, and VA8's in-process runs waited for every line before exiting.
+  - **Fix** (`catan_rl/voice/tts.py`, before `class Engine`):
+    - One process-wide lock (`SYNTH_LOCK`) around every `load` and `synth` of every engine class. `Engine.__init_subclass__` wraps them, for Kokoro, Kokoro-MLX, the sidecars, Piper, `MixedEngine`, the fake and any later engine. So every G2P and synthesis call in a process runs one at a time, whoever calls it (the worker, a second service, a script).
+    - At exit, `_freeze_synthesis` runs when the main thread ends, before every `atexit` callback whatever the import order. It is registered with `threading._register_atexit`, as `concurrent.futures` does. A plain `atexit.register` would run after blis's hook, since blis is imported later (when Kokoro loads) and atexit runs the last-registered first.
+    - The freeze waits for the engine call in progress (at most 30 s) and then keeps the lock. Every engine call after that, nested ones included (Kokoro's warm-up, `MixedEngine`'s engines), raises `EngineDown` before it touches a library. The queued lines stay text-only and the exit goes on. A thread waiting for the lock sees the freeze within 0.25 s, so nothing holds up the exit.
+  - **Tests** (fake engines only; nothing crashes and nothing is killed):
+    - `test_every_engine_call_in_the_process_runs_one_at_a_time`: 6 threads x 12 rounds through prefetches, urgent requests, two services, `MixedEngine`, and direct engine calls and loads. At most 1 engine call runs at a time (7 without the lock).
+    - `test_no_engine_call_runs_while_the_libraries_tear_down_at_exit[worker]`: a fake engine registers an atexit hook when it loads, like blis, and the process exits while the worker is mid-line. The hook runs after the line; without the freeze, it ran during it.
+    - `[thread]` of the same test: a non-daemon thread still calling an engine at exit is stopped with `EngineDown`, and the process exits.
+    - Every kill in the VA8 and VA8c tests is SIGKILL (`Popen.kill`, `os.kill(child, 9)`). The sidecar leaves through `os._exit(0)` when its server dies; when its input closes it exits normally (nothing else runs in it then). Since review round 1, two tests also send SIGINT (what Ctrl-C sends) to a fake-engine child; no test sends abort, SIGSEGV or SIGABRT.
+  - **Verification, after the PM's go (one run each, the stop rule armed: a new `Python*.ips` crash report or a dead server stops it at once):**
+    - **The soak** (`scripts/va8c_soak.py`; `runs/VA8c/soak/`), 23:31:41-23:35:
+      - The setup: the app's own `main()` on port 8914 with `CATAN_TTS=kokoro` and accent set v2 (Kokoro and Piper in the server, MeloTTS in its sidecar), the reply model loaded (Qwen2.5-3B) and deals on. Torch was single-threaded, as in the runs that crashed.
+      - The code: HEAD f6084bd plus the working tree, `git diff | shasum -a 256` 7079fadf..., `tts.py` 14d01e88... (every file's hash is in `driver.log`).
+      - The play: 1-minute load 3.4-5.7. 9 games on 301700-301708 (7 finished) with a scripted human, 29 chat lines and idle nudges. For the exit, one more new game on 301700 queued its greetings.
+      - The lines: 303 made in 152 s (synthesis p50 0.51 s, p95 1.09 s; not a gate). 606 audio requests (each line asked for twice at once, 0-4 s after it appeared): 582 with audio (36 of them already prefetched) and 24 empty (204, not ready in 2 s); no 404, no errors.
+      - The exit: SIGINT, as Ctrl-C sends it, with 20 lines queued. When the freeze began, the worker held the engine lock (mid-line); the freeze waited 0.38 s for it. The exiting thread then held the lock through the last atexit hook, after blis's `bli_finalize`.
+      - Exit code 0 in 3.7 s; the sidecar gone; 0 tracebacks in the server log; 0 new crash reports 15 s after the exit (7 before, 7 after).
+      - The driver was checked twice against a fake-engine server before this run (23:07 and 23:10; no real engine, no reply model).
+    - **The real-accent test** (the script that crashed), once at 23:35:17: passed in 16.0 s; 0 new crash reports.
+
+### VA8c status
+- PM review 2026-12-14 13:55: VA8c accepted (voices 10,000 games PASS, v1 unchanged, Australian sweep 0 failures, Piper p95 0.260 s, MeloTTS p95 0.868 s at load 10.6-14.9 kept per its pre-written action, crash-fix soak 303 lines and 0 crashes, suite 987, Playwright 38/38 and 18/18).
+- 2026-12-14 (integrator): merged into `voice/va0-groundwork` at the released commit 9f04085, not the branch's working tree (the dev's uncommitted VA8d work stays out); merge commit "Merge voice/accents (Spec VA8c)", parents eba1382 and 9f04085. Conflicts, resolved by the PM's rules:
+  - `catan_rl/web/app.py`: a new game gets both VA8c's `accents` and UX1's `test_devs`; VA8c's server default (`SERVER_ACCENTS` v2, `--accents`, `CATAN_ACCENTS`) stays.
+  - `catan_rl/web/session.py`: `GameSession` takes both; `TEST_SEEDS` keeps every range, with VA8c's 301700-301799.
+  - docs/baselines.md: both reservation lines, VA8c's before UX1's.
+- VA8c's own tests on this merge (2026-12-14 23:29-23:42): `test_va8c.py` 27 passed; the files it touched plus `test_va8.py` and `test_web.py` (`test_va8.py`, `test_voice.py`, `test_va6.py`, `test_web.py`) 459 passed; 0 new crash reports (logs in `runs/VA8c_merge_tests/`). A first run at 13:55, stopped at the PM's pause of 13:59 while the Mac was overloaded, had one failure in `test_va8c.py`, its 23rd test (`test_a_ctrl_c_while_the_exit_waits_for_a_line_leaves_without_the_exit_hooks`, a subprocess exit-timing test; the stop came before pytest printed why); it passed in the rerun. As the PM set it (13:55 and 23:30), the full suite, `build:test`, Playwright and the reviewer run once on the combined result, after the VA6b merge.
+
 ## Status
 - 2026-12-09: VA0 and VA1 specs written (pm). Implementation handed to the worker chat "Voice agents worker (VA0 + VA1)" in this worktree. The PM chat ("LLM training for voice agents") checks in periodically and may send steering messages.
 - 2026-12-09 (dev): baseline at ca82e54 measured before any change: 150 passed in 174 s (the "about 18 min" above was an older machine state).

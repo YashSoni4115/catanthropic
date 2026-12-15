@@ -945,8 +945,8 @@ def test_va6_server_main_starts_games_with_deals_on(monkeypatch):
     from catan_rl.web import app as W
     got: List[Any] = []
     monkeypatch.setattr(W, "start_replier", lambda: None)
-    monkeypatch.setattr(W, "start_tts", lambda after=None: None)  # VA8 (merged): never a real TTS engine in pytest
-    monkeypatch.setattr(W, "create_app", lambda store, dist, deals=None: (
+    monkeypatch.setattr(W, "start_tts", lambda after=None, accents=None: None)  # VA8 (merged): no real TTS in pytest
+    monkeypatch.setattr(W, "create_app", lambda store, dist, deals=None, accents=None: (  # VA8c: main passes accents
         got.append(deals), SimpleNamespace(run=lambda **k: None))[1])
 
     def main(argv, env=None):

@@ -1,9 +1,12 @@
-"""More local TTS engines behind the same interface as tts.py's (Spec VA8 phase 2: accent research).
+"""More local TTS engines behind the same interface as tts.py's (Spec VA8 phase 2: accent research; Spec VA8c: the
+voices Yash picked).
 
-Not used by the game: the accent distribution stays as it is until Yash picks voices from the sample pack
-(runs/VA8/samples/index.html). Each engine takes a ``tts.Voice`` whose first part names the voice in the engine's own
-terms, and returns float32 mono samples at its ``sample_rate``, so ``TTSService`` (loudness, cache, endpoint) works with
-it unchanged. Their packages live in the research venv (runs/VA8/venv-phase2), not in .venv-rl.
+Each engine takes a ``tts.Voice`` whose first part names the voice in the engine's own terms, and returns float32 mono
+samples at its ``sample_rate``. Since VA8c accent set v2 uses three Piper voices (VCTK p297 New York, p302 Canadian,
+p326 Australian man), in the server process, and MeloTTS EN-AU (Australian woman), in the sidecar process (MLX);
+``tts.MixedEngine`` resamples their audio to Kokoro's rate and falls back to a Kokoro voice when one fails. piper-tts
+and g2p-en (for MeloTTS) are in requirements-tts.txt; the voice files download on first use (Hugging Face cache, and
+NLTK data in ~/nltk_data for g2p-en).
 
 - ``PiperEngine`` (piper-tts, GPL-3.0; ONNX, CPU): voice ``"<model>"`` or ``"<model>:<speaker>"``, e.g.
   ``"en_GB-alba-medium"`` (Scottish) or ``"en_GB-vctk-medium:p251"`` (a VCTK speaker; the corpus lists each one's accent).
@@ -13,7 +16,7 @@ it unchanged. Their packages live in the research venv (runs/VA8/venv-phase2), n
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 import numpy as np
 
@@ -32,12 +35,15 @@ class PiperEngine(Engine):
     name, module = "piper", "piper"
     sample_rate = 22_050
 
-    def __init__(self):
+    def __init__(self, preload: Tuple[str, ...] = ()):
         self._voices: Dict[str, Any] = {}
+        self.preload = tuple(preload)
 
     def load(self) -> None:
         from piper import PiperVoice, SynthesisConfig
         self._cls, self._cfg = PiperVoice, SynthesisConfig
+        for name in self.preload:  # VA8c: the game's voices load (and download, the first time) now, not on a line
+            self.synth("hello there", Voice("US", "female", ((name, 1.0),), 1.0))
 
     def _voice(self, model: str):
         if model not in self._voices:
@@ -67,7 +73,8 @@ class MeloEngine(Engine):
         from mlx_audio.tts.utils import load_model
         self.model = load_model(Path(snapshot_download(self.REPO)), model_type="melotts")
         self.sample_rate = int(self.model.sample_rate)
-        self.synth("hello there", Voice("US", "female", (("EN-US", 1.0),), 1.0))  # the first call is slow
+        for v in ("EN-US", "EN-AU"):  # the first call of each voice is slow (EN-AU: the game's, VA8c)
+            self.synth("hello there", Voice("US", "female", ((v, 1.0),), 1.0))
 
     def synth(self, text: str, voice: Voice) -> np.ndarray:
         out = [np.array(r.audio, dtype=np.float32).reshape(-1)

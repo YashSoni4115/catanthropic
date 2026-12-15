@@ -3,6 +3,8 @@
   .venv-rl/bin/python scripts/va8_tts_eval.py lines              # the 200 test lines (first bot lines of 301640+)
   .venv-rl/bin/python scripts/va8_tts_eval.py latency [--engine kokoro]   # p95 synthesis <= 0.8 s, app running
   .venv-rl/bin/python scripts/va8_tts_eval.py prefetch [--engine kokoro]  # games 301660-301662 at the UI's pacing
+  (lines, latency and prefetch take ``--accents``: v2 by default, the mix as shipped since VA8c, with Kokoro, Piper and
+  MeloTTS, as the PM's VA8 decision run measures it; ``--accents v1`` is VA8's runs, Kokoro only, lines200.json)
   .venv-rl/bin/python scripts/va8_tts_eval.py voices             # 10,000 games: gender, family, 3 voices
   .venv-rl/bin/python scripts/va8_tts_eval.py audio --latency runs/VA8/latency_.../latency.json  # audio checks
   .venv-rl/bin/python scripts/va8_tts_eval.py noregress          # moves and chat with the real engine on and off
@@ -61,22 +63,65 @@ def load() -> List[float]:
     return [round(x, 2) for x in os.getloadavg()]
 
 
+def lines_path(accents: str) -> Path:
+    """VA8's 200 lines (v1) are kept as recorded; set v2's lines (VA8c: the same games, v2's voices) have their own."""
+    return OUT / ("lines200.json" if accents == "v1" else f"lines200_{accents}.json")
+
+
+def voice_row(v: tts.Voice) -> Dict[str, Any]:
+    return {"family": v.family, "gender": v.gender, "parts": [list(q) for q in v.parts], "speed": v.speed,
+            "voice": v.key, "engine": v.engine, "fallback": None if v.fallback is None else [list(q) for q in v.fallback.parts]}
+
+
+def row_voice(r: Dict[str, Any]) -> tts.Voice:
+    """The voice of a line row (``voice_row``; VA8's rows have no engine: Kokoro). A fallback has the voice's family,
+    gender and speed (``tts.assign_voices``)."""
+    parts = lambda xs: tuple((str(n), float(w)) for n, w in xs)  # noqa: E731
+    fb = None if not r.get("fallback") else tts.Voice(r["family"], r["gender"], parts(r["fallback"]), float(r["speed"]))
+    return tts.Voice(r["family"], r["gender"], parts(r["parts"]), float(r["speed"]), engine=r.get("engine", "kokoro"),
+                     fallback=fb)
+
+
+def engine_of(key: str) -> str:
+    head = key.split("@")[0]
+    return head.split(":")[0] if head.startswith(("piper:", "melo:")) else "kokoro"
+
+
+def by_engine(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Synthesis times per engine (rows with a voice key and synth_s). A line spoken in its fallback voice counts under
+    its accent engine; the run reports how many there were (``fallbacks``)."""
+    out: Dict[str, List[float]] = {}
+    for r in rows:
+        if r.get("synth_s") is not None:
+            out.setdefault(engine_of(r["voice"]), []).append(r["synth_s"])
+    return {e: {"lines": len(xs), "synth_p50": p(xs, 50), "synth_p95": p(xs, 95), "synth_max": max(xs),
+                "over_0.8s": sum(x > 0.8 for x in xs)} for e, xs in sorted(out.items())}
+
+
 # ---------------------------------------------------------------------------------------------- the app
-def start_app(engine: str, reply_model: bool, tag: str):
-    run = OUT / f"{tag}_{engine}_{time.strftime('%H%M%S')}"
+def start_app(engine: str, reply_model: bool, tag: str, accents: str = "v2"):
+    run = OUT / f"{tag}_{engine}_{accents}_{time.strftime('%H%M%S')}"
     replier = None
     if reply_model:
         from catan_rl.voice.reply import start_replier
         replier = start_replier()
-    svc = tts.TTSService(tts.ENGINES[engine](), run / "cache", after=replier).start()  # as the server's main does
+    eng = tts.ENGINES[engine]()
+    if accents == "v2":  # as start_tts does for the server's set v2: the accent voices' engines too (VA8c)
+        eng = tts.MixedEngine(eng, tts.accent_engines(engine))
+    svc = tts.TTSService(eng, run / "cache", after=replier).start()  # as the server's main does
     t0 = time.monotonic()
     while not svc.ready.is_set() and svc.error is None and time.monotonic() - t0 < 300:
         time.sleep(0.2)
     if svc.error:
         raise SystemExit(f"TTS failed to load: {svc.error}")
+    if not svc.ready.is_set():
+        raise SystemExit("TTS did not get ready in 300 s")
+    down = {k: v for k, v in (svc.stats().get("accents") or {}).items() if v != "ready"}
+    if down:  # the run would measure fallbacks, not the mix as shipped
+        raise SystemExit(f"an accent engine is not ready: {down}")
     while replier is not None and not replier.ready.is_set() and replier.error is None and time.monotonic() - t0 < 300:
         time.sleep(0.2)
-    app = create_app(run / "store", ROOT / "web" / "dist", tts=svc)
+    app = create_app(run / "store", ROOT / "web" / "dist", tts=svc, accents=accents)
     return run, svc, app, replier
 
 
@@ -151,27 +196,29 @@ class PacedClient:
 
 # ---------------------------------------------------------------------------------------------- gates
 def cmd_lines(a) -> None:
+    if lines_path(a.accents).exists():  # a recorded line set is never rewritten (VA8's v1 lines; a decision run's v2)
+        raise SystemExit(f"{lines_path(a.accents)} exists: it stays as recorded")
     rows: List[Dict[str, Any]] = []
     for seed in LINE_SEEDS:
-        s = play(seed, ["L2"] * 3, backend=TemplateBackend())
-        voices = tts.game_voices(seed, s.voice.profiles)
+        s = play(seed, ["L2"] * 3, backend=TemplateBackend(), accents=a.accents)
+        voices = tts.game_voices(seed, s.voice.profiles, a.accents)
         for x in s.voice.chat:
             if x["kind"] == "bot" and len(rows) < 200:
-                v = voices[x["color"]]
                 rows.append({"seed": seed, "id": x["id"], "color": x["color"], "text": x["text"],
-                             "spoken": tts.speakable(x["text"]), "family": v.family, "gender": v.gender,
-                             "parts": [list(q) for q in v.parts], "speed": v.speed, "voice": v.key,
+                             "spoken": tts.speakable(x["text"]), **voice_row(voices[x["color"]]),
                              "accent": s.voice.profiles[x["color"]].accent_label})
         if len(rows) >= 200:
             break
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "lines200.json").write_text(json.dumps(rows, indent=1))
-    print(f"{len(rows)} lines from seeds {rows[0]['seed']}-{rows[-1]['seed']} -> {OUT / 'lines200.json'}")
+    lines_path(a.accents).write_text(json.dumps(rows, indent=1))
+    print(f"{len(rows)} lines from seeds {rows[0]['seed']}-{rows[-1]['seed']} -> {lines_path(a.accents)}")
 
 
 def cmd_latency(a) -> None:
-    rows = json.loads((OUT / "lines200.json").read_text())
-    run, svc, app, replier = start_app(a.engine, not a.no_reply_model, "latency")
+    if not lines_path(a.accents).is_file():
+        raise SystemExit(f"no {lines_path(a.accents).name}: run `lines --accents {a.accents}` first")
+    rows = json.loads(lines_path(a.accents).read_text())
+    run, svc, app, replier = start_app(a.engine, not a.no_reply_model, "latency", a.accents)
     stop = threading.Event()
     bg = PacedClient(app, BACKGROUND_SEED, stop)
     th = threading.Thread(target=bg.play, daemon=True)
@@ -180,8 +227,7 @@ def cmd_latency(a) -> None:
     time.sleep(5.0)  # the background game is under way (greetings and first moves)
     out = []
     for k, r in enumerate(rows):
-        v = tts.Voice(r["family"], r["gender"], tuple((n, float(w)) for n, w in r["parts"]), float(r["speed"]))
-        data = svc.audio("latency", k + 1, r["text"], v, wait_s=60.0)
+        data = svc.audio("latency", k + 1, r["text"], row_voice(r), wait_s=60.0)
         with svc._cv:
             row = next((x for x in reversed(svc.timeline) if x["gid"] == "latency" and x["id"] == k + 1), {})
         out.append({"k": k + 1, "text": r["text"], "spoken": r["spoken"], "voice": r["voice"], "ok": data is not None,
@@ -189,7 +235,9 @@ def cmd_latency(a) -> None:
     stop.set()
     th.join(timeout=30)
     synth = [x["synth_s"] for x in out if x["synth_s"] is not None]
-    res = {"engine": a.engine, "reply_model": replier.stats() if replier is not None else None, "lines": len(out),
+    res = {"engine": a.engine, "accents": a.accents, "accent_engines": svc.stats().get("accents"),
+           "fallbacks": getattr(svc.engine, "fallbacks", 0), "by_engine": by_engine(out),
+           "reply_model": replier.stats() if replier is not None else None, "lines": len(out),
            "ok": sum(x["ok"] for x in out), "load_before": load0, "load_after": load(),
            "ready_after_s": svc.load_s, "synth_p50": p(synth, 50), "synth_p95": p(synth, 95), "synth_max": max(synth),
            "engine_p95": p([x["engine_s"] for x in out if x["engine_s"]], 95),
@@ -257,7 +305,7 @@ def browser_queue(lines: List[Dict[str, Any]], fetched: Dict[int, Dict[str, Any]
 
 
 def cmd_prefetch(a) -> None:
-    run, svc, app, replier = start_app(a.engine, not a.no_reply_model, "prefetch")
+    run, svc, app, replier = start_app(a.engine, not a.no_reply_model, "prefetch", a.accents)
     games, load0 = [], load()
     for seed in PREFETCH_SEEDS:
         cl = PacedClient(app, seed)
@@ -276,7 +324,11 @@ def cmd_prefetch(a) -> None:
                       "ai_step_p95": p(cl.steps, 95), "rows": rows})
         print(seed, {k: v for k, v in games[-1].items() if k != "rows"}, flush=True)
     n, ok = sum(x["lines"] for x in games), sum(x["ready"] for x in games)
-    res = {"engine": a.engine, "reply_model": replier.stats() if replier is not None else None, "load_before": load0,
+    with svc._cv:
+        timeline = list(svc.timeline)
+    res = {"engine": a.engine, "accents": a.accents, "accent_engines": svc.stats().get("accents"),
+           "fallbacks": getattr(svc.engine, "fallbacks", 0), "by_engine": by_engine(timeline),
+           "reply_model": replier.stats() if replier is not None else None, "load_before": load0,
            "load_after": load(), "tts": svc.stats(), "lines": n, "ready": ok, "ready_share": round(ok / n, 4) if n else None,
            "gate": "PASS" if n and ok / n >= 0.95 else "FAIL", "games": games}
     (run / "prefetch.json").write_text(json.dumps(res, indent=1))
@@ -442,6 +494,8 @@ def main() -> None:
     ap.add_argument("--engines", default="kokoro-mps,kokoro-sidecar,kokoro", help="bench: engines, comma-separated")
     ap.add_argument("--block", type=int, default=20, help="bench: lines per engine turn")
     ap.add_argument("--no-reply-model", action="store_true")
+    ap.add_argument("--accents", default="v2", choices=["v2", "v1"],
+                    help="lines, latency, prefetch: the accent set (v2, the mix as shipped, by default; v1: VA8's runs)")
     ap.add_argument("--latency", default=None, help="the latency.json whose audio the audio checks read")
     ap.add_argument("--prefetch", default=None, help="the prefetch.json that score reads (amendment 2)")
     a = ap.parse_args()

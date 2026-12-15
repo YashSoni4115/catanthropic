@@ -431,6 +431,7 @@ MARKERS: Dict[str, List[tuple]] = {
     "New York": [("prefix", "yo"), ("prefix", "deadass")],
     "Canadian": [("suffix", "eh"), ("suffix", "bud")],
     "British (London)": [("suffix", "mate"), ("prefix", "mate"), ("suffix", "bruv")],
+    "Australian": [("suffix", "mate"), ("prefix", "mate")],  # VA8c: "mate" only (Yash: light, no caricature)
 }
 MARKER_WORDS = frozenset(w for opts in MARKERS.values() for _, w in opts)
 # {wow}: the escalation exclamation by profanity level (none, mild, salty); only escalation entries carry it

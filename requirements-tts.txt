@@ -10,3 +10,9 @@ en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_
 # optional engines on the Apple GPU: CATAN_TTS=kokoro-sidecar (Kokoro on MLX in its own process, fine beside the reply
 # model) and CATAN_TTS=kokoro-mlx (in the server process; only with CATAN_REPLY_MODEL=off, both use MLX)
 mlx-audio==0.6.10
+# Spec VA8c, accent set v2's voices: Piper (ONNX, CPU, in the server process; GPL-3.0) for the New York woman, the
+# Canadian man and the Australian man, and g2p-en for MeloTTS (in the sidecar process, MLX) for the Australian woman. Installed into
+# .venv-rl on 2026-12-13 without changing any installed package (runs/VA8c/freeze_before.txt, freeze_after.txt: 12 new,
+# 0 changed). Voice files download on first use (Hugging Face cache; NLTK data into ~/nltk_data).
+piper-tts==1.9.1
+g2p-en==2.1.0

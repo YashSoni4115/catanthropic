@@ -27,6 +27,7 @@ finished chat lines and never touches the game.
 from __future__ import annotations
 
 import atexit
+import functools
 import hashlib
 import importlib.util
 import io
@@ -42,15 +43,16 @@ import threading
 import time
 import unicodedata
 import wave
+import weakref
 import zlib
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from catan_rl.voice.profile import VoiceProfile, voice_rng
+from catan_rl.voice.profile import DEFAULT_ACCENTS, VoiceProfile, canonical_accent, voice_rng
 
 log = logging.getLogger(__name__)
 
@@ -154,6 +156,14 @@ ALL_VOICES = tuple(v for pool in VOICE_POOL.values() for v in pool)
 P_BLEND = 0.5  # a bot gets a blend of two voices this often (when its group has voices to spare)
 BLEND_W = (0.5, 0.6, 0.7)  # the first voice's share in a blend
 SPEED_MIN, SPEED_MAX, SPEED_SLOPE = 0.85, 1.15, 0.6
+# Spec VA8c: the voices Yash picked from the accent tour for accent set v2 ((accent, gender) -> (engine, voice)); one
+# voice each, so set v2 has at most one such bot per game. Licences in docs/voice.md and web/ASSETS.md.
+ACCENT_VOICES: Dict[Tuple[str, str], Tuple[str, str]] = {
+    ("New York", "female"): ("piper", "en_GB-vctk-medium:p297"),  # VCTK p297, CC-BY 4.0
+    ("Canadian", "male"): ("piper", "en_GB-vctk-medium:p302"),  # VCTK p302, CC-BY 4.0
+    ("Australian", "male"): ("piper", "en_GB-vctk-medium:p326"),  # VCTK p326, CC-BY 4.0
+    ("Australian", "female"): ("melo", "EN-AU"),  # MeloTTS English EN-AU, MIT
+}
 
 
 @dataclass(frozen=True)
@@ -162,6 +172,8 @@ class Voice:
     gender: str  # "female" or "male"
     parts: Tuple[Tuple[str, float], ...]  # (Kokoro voice, share): one voice, or a blend of two
     speed: float
+    engine: str = "kokoro"  # VA8c: "piper" or "melo" for set v2's accent voices (``parts`` then names that voice)
+    fallback: Optional["Voice"] = None  # VA8c: the bot's Kokoro voice, used when that engine is missing or fails
 
     @property
     def lang(self) -> str:
@@ -178,7 +190,7 @@ class Voice:
 
     @property
     def key(self) -> str:
-        return f"{self.mix}@{self.speed:g}"
+        return f"{self.mix}@{self.speed:g}" if self.engine == "kokoro" else f"{self.engine}:{self.mix}@{self.speed:g}"
 
 
 def speed_for(profile: VoiceProfile) -> float:
@@ -202,11 +214,14 @@ def _spare_blend(rng: np.random.Generator, g: Tuple[str, str], used: set) -> Tup
     return free[int(rng.integers(len(free)))]
 
 
-def assign_voices(rng: np.random.Generator, profiles: Mapping[str, VoiceProfile]) -> Dict[str, Voice]:
+def assign_voices(rng: np.random.Generator, profiles: Mapping[str, VoiceProfile],
+                  accents: str = DEFAULT_ACCENTS) -> Dict[str, Voice]:
     """One game's voices: bots grouped by (family, gender) in seat order; each takes a base voice or a blend of two from
     its group's pool, never a voice another bot of the game already uses (a blend only when enough voices are left for
     the group's later bots). Fixed draw order (groups sorted, bots by seat). A group with more bots than voices (only in
-    games saved before VA2) gives its extra bots blends no other bot has."""
+    games saved before VA2) gives its extra bots blends no other bot has. In accent set v2 (VA8c) a New York, Canadian
+    or Australian bot then speaks in its accent's voice (``ACCENT_VOICES``), with the Kokoro voice it drew as its
+    fallback, so the Kokoro draw is the same as in v1 and every fallback is a voice no other bot of the game has."""
     groups: Dict[Tuple[str, str], List[str]] = {}
     for c in sorted(profiles, key=lambda c: (profiles[c].seat, c)):
         groups.setdefault((profiles[c].family, profiles[c].gender), []).append(c)
@@ -227,12 +242,19 @@ def assign_voices(rng: np.random.Generator, profiles: Mapping[str, VoiceProfile]
                 parts = ((_take(rng, pool), 1.0),)
             out[c] = Voice(g[0], g[1], parts, speed_for(profiles[c]))
             used.add(out[c].mix)
+    if accents == "v2":
+        for c in sorted(out):
+            ev = ACCENT_VOICES.get((canonical_accent(profiles[c].accent_label), profiles[c].gender))
+            if ev is not None:
+                k = out[c]
+                out[c] = Voice(k.family, k.gender, ((ev[1], 1.0),), k.speed, engine=ev[0], fallback=k)
     return out
 
 
-def game_voices(seed: int, profiles: Mapping[str, VoiceProfile]) -> Dict[str, Voice]:
-    """The bots' voices in the game with this seed (``profiles``: colour -> the bot's voice profile)."""
-    return assign_voices(voice_rng(TTS_STREAM, int(seed)), profiles)
+def game_voices(seed: int, profiles: Mapping[str, VoiceProfile], accents: str = DEFAULT_ACCENTS) -> Dict[str, Voice]:
+    """The bots' voices in the game with this seed (``profiles``: colour -> the bot's voice profile; ``accents``: the
+    game's accent set)."""
+    return assign_voices(voice_rng(TTS_STREAM, int(seed)), profiles, accents)
 
 
 # ---------------------------------------------------------------------------------------------- audio
@@ -314,12 +336,94 @@ def audio_report(x: np.ndarray, sr: int, text: str = "") -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------------------------- engines
+# One lock for every engine call in the process (Spec VA8c, after the crashes of 2026-12-13): every ``load`` and
+# ``synth`` of every engine (with its G2P: spaCy, for Kokoro) runs one at a time, whoever calls it (the service's
+# worker, a script, a test), and at interpreter exit the lock is taken for good before any library's ``atexit`` hook
+# runs. spaCy's blis registers ``bli_finalize`` with atexit; a line still synthesizing on the daemon worker then read
+# the freed blis context (SIGSEGV in ``bli_gemmsup``; docs/voice.md, VA8c deviations).
+SYNTH_LOCK = threading.RLock()
+FREEZE_WAIT_S = 30.0  # at exit, the longest wait for the engine call in progress (a sidecar line times out at 30 s)
+_FROZEN = False  # the interpreter is exiting: no engine call starts
+_HELD = False  # the exiting thread holds SYNTH_LOCK for good
+_GAVE_UP = False  # the call in progress outlasted FREEZE_WAIT_S: the exit goes on without waiting again
+_SIDECARS: "weakref.WeakSet[Any]" = weakref.WeakSet()  # every SidecarEngine of the process, for the freeze
+
+
+class EngineDown(RuntimeError):
+    """The engine can make no more audio (a sidecar out of restarts, or the interpreter exiting): text-only."""
+
+
+def _freeze_synthesis() -> None:
+    """Interpreter exit, before the libraries' exit hooks: wait for the engine call in progress, then keep the lock, so
+    no engine runs while those hooks tear the libraries down. It acts once, whichever of its two hooks runs first.
+    Sidecars are killed first (SIGKILL; they keep no state): a sidecar's line or start in progress then fails at once
+    instead of being waited for. A Ctrl-C during the wait (a second one, as people press when an exit stalls) leaves at
+    once through ``os._exit``, skipping the exit hooks: running them now would free state the call in progress still
+    uses."""
+    global _FROZEN, _HELD, _GAVE_UP
+    _FROZEN = True
+    if _HELD or _GAVE_UP:
+        return
+    try:
+        for eng in list(_SIDECARS):
+            try:
+                eng.close()
+            except Exception:  # noqa: BLE001 - one that can't be killed is waited for, like any engine call
+                pass
+        _HELD = SYNTH_LOCK.acquire(timeout=FREEZE_WAIT_S)  # never released: the daemon worker starts no other call
+    except KeyboardInterrupt:
+        os._exit(130)
+    _GAVE_UP = not _HELD
+
+
+def _guard_exit_hooks() -> None:
+    """Register the freeze with atexit again, now that the libraries loaded so far have registered their exit hooks:
+    atexit runs the last one registered first, so the freeze runs before theirs. threading's hook below runs earlier
+    still, but an exit hook that threading runs before it can stop threading's list (one raising, or a Ctrl-C inside
+    one); this one still runs. Called after each engine load."""
+    atexit.unregister(_freeze_synthesis)
+    atexit.register(_freeze_synthesis)
+
+
+try:  # threading's exit hooks run when the main thread ends: before non-daemon threads are joined and before atexit
+    threading._register_atexit(_freeze_synthesis)  # type: ignore[attr-defined]
+except (AttributeError, RuntimeError):  # pragma: no cover - CPython before 3.9
+    atexit.register(_freeze_synthesis)
+
+
+def _serialized(f: Callable[..., Any], load: bool = False) -> Callable[..., Any]:
+    @functools.wraps(f)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        while not SYNTH_LOCK.acquire(timeout=0.25):
+            if _FROZEN:  # exiting: no more engine calls, and no thread left waiting on the lock for ever
+                raise EngineDown("the interpreter is exiting")
+        try:
+            if _FROZEN:
+                raise EngineDown("the interpreter is exiting")
+            out = f(*args, **kwargs)
+        finally:
+            SYNTH_LOCK.release()
+        if load:
+            _guard_exit_hooks()
+        return out
+    call._serialized = True  # type: ignore[attr-defined]
+    return call
+
+
 class Engine:
-    """Text -> float32 mono samples at ``sample_rate``. ``load`` runs once, on the service's worker thread."""
+    """Text -> float32 mono samples at ``sample_rate``. ``load`` runs once, on the service's worker thread. Every
+    subclass's ``load`` and ``synth`` run under ``SYNTH_LOCK`` (wrapped when the class is made)."""
     name = "base"
     module = ""  # the package it needs (checked without importing it)
     sample_rate = SAMPLE_RATE
     uses_mlx = False  # MLX engines can't share the process with the reply model (one global MLX RNG, two threads)
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        for name in ("load", "synth"):
+            f = cls.__dict__.get(name)
+            if f is not None and not getattr(f, "_serialized", False):
+                setattr(cls, name, _serialized(f, load=name == "load"))
 
     @classmethod
     def installed(cls) -> bool:
@@ -449,10 +553,6 @@ def _read_exact(fd: int, n: int, deadline: float) -> bytes:
     return bytes(buf)
 
 
-class EngineDown(RuntimeError):
-    """The engine can make no more audio (a sidecar out of restarts): the service turns text-only."""
-
-
 class SidecarEngine(Engine):
     """Kokoro-82M on MLX in its own process (catan_rl/voice/tts_sidecar.py): the voices and mixes of ``kokoro-mlx``, but
     TTS brings no MLX into the server process (with the reply model on, MLX there is the reply model's alone), so it
@@ -466,6 +566,8 @@ class SidecarEngine(Engine):
                  synth_timeout_s: float = 30.0, max_restarts: int = 5, restart_gap_s: float = 10.0,
                  env: Optional[Mapping[str, str]] = None):
         self.backend, self.python = backend, python or sys.executable
+        if backend == "melo":
+            self.name = "melo-sidecar"  # VA8c: MeloTTS (accent set v2's Australian women)
         self.load_timeout_s, self.synth_timeout_s = load_timeout_s, synth_timeout_s
         self.max_restarts, self.restart_gap_s = max_restarts, restart_gap_s
         self.env = dict(os.environ if env is None else env)
@@ -474,6 +576,7 @@ class SidecarEngine(Engine):
         self.spawns = 0
         self._spawned_at = 0.0
         self._lock = threading.Lock()
+        _SIDECARS.add(self)
 
     def load(self) -> None:
         with self._lock:
@@ -481,6 +584,8 @@ class SidecarEngine(Engine):
         atexit.register(self.close)
 
     def _spawn(self) -> None:
+        if _FROZEN:  # the interpreter is exiting: no new sidecar (the freeze kills the live ones)
+            raise EngineDown("the interpreter is exiting")
         self.spawns += 1
         self._spawned_at = time.monotonic()
         env = dict(self.env)
@@ -488,14 +593,19 @@ class SidecarEngine(Engine):
         try:
             self.proc = subprocess.Popen([self.python, "-m", "catan_rl.voice.tts_sidecar", self.backend, str(os.getpid())],
                                          cwd=str(ROOT), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+            if _FROZEN:  # the exit began while it started, maybe after the freeze's kills: this one goes too
+                self._kill()
+                raise EngineDown("the interpreter is exiting")
             info = json.loads(self._frame(time.monotonic() + self.load_timeout_s))
         except (OSError, EOFError, TimeoutError, ValueError) as e:
             self._kill()
             raise RuntimeError(f"the TTS sidecar did not start: {type(e).__name__}: {e}") from e
-        if not info.get("ready") or int(info.get("sample_rate", 0)) != self.sample_rate:
+        rate = int(info.get("sample_rate", 0))  # Kokoro speaks at 24 kHz (VA8's check); MeloTTS at 44.1 kHz (resampled)
+        if not info.get("ready") or rate <= 0 or (self.backend != "melo" and rate != SAMPLE_RATE):
             self._kill()
             raise RuntimeError(f"the TTS sidecar failed to load: {info.get('error') or info}")
         self.info = info
+        self.sample_rate = rate
 
     def _frame(self, deadline: float) -> bytes:
         fd = self.proc.stdout.fileno()
@@ -556,6 +666,91 @@ class SidecarEngine(Engine):
 
 
 ENGINES = {"kokoro": KokoroEngine, "kokoro-mlx": KokoroMLXEngine, "kokoro-sidecar": SidecarEngine, "fake": FakeEngine}
+
+
+def resample(x: np.ndarray, sr: int, to: int = SAMPLE_RATE) -> np.ndarray:
+    """``x`` at ``sr`` Hz as ``to`` Hz (polyphase; Piper speaks at 22.05 kHz and MeloTTS at 44.1 kHz)."""
+    x = np.asarray(x, dtype=np.float32).reshape(-1)
+    if int(sr) == int(to) or not len(x):
+        return x
+    from math import gcd
+
+    from scipy.signal import resample_poly
+    g = gcd(int(sr), int(to))
+    return resample_poly(x, int(to) // g, int(sr) // g).astype(np.float32)
+
+
+class MixedEngine(Engine):
+    """Spec VA8c: the game's Kokoro engine plus the engines of accent set v2's voices (``engines``: "piper", "melo"). A
+    line in an accent voice goes to that voice's engine and comes back at Kokoro's rate; when the engine is missing,
+    failed to load, is down for good (a sidecar out of restarts) or fails on the line, the line is spoken in the bot's
+    Kokoro fallback voice, never silence. The service then trims and sets the loudness of every line the same way."""
+
+    def __init__(self, kokoro: Engine, engines: Mapping[str, Engine]):
+        self.kokoro, self.engines = kokoro, dict(engines)
+        self.name, self.module, self.uses_mlx = kokoro.name, kokoro.module, kokoro.uses_mlx
+        self.down: Dict[str, str] = {}  # engine -> why its voices use their Kokoro fallbacks
+        self.fallbacks = 0  # lines spoken in a fallback voice
+
+    @property
+    def sample_rate(self) -> int:  # type: ignore[override]
+        return self.kokoro.sample_rate
+
+    def load(self) -> None:
+        self.kokoro.load()  # without Kokoro there is no fallback: the service reports the error (text-only chat)
+        for name in sorted(self.engines):
+            eng = self.engines[name]
+            try:
+                if not eng.installed():
+                    raise RuntimeError(f"needs the {eng.module} package (requirements-tts.txt)")
+                eng.load()
+            except Exception as e:  # noqa: BLE001 - its voices fall back to Kokoro
+                self.down[name] = f"{type(e).__name__}: {e}"
+                log.warning("TTS accent engine %s is unavailable (%s); its bots speak in their Kokoro voices", name,
+                            self.down[name])
+
+    def synth(self, text: str, voice: Voice) -> np.ndarray:
+        if voice.engine != "kokoro":
+            eng = self.engines.get(voice.engine)
+            if eng is not None and voice.engine not in self.down:
+                try:
+                    x = eng.synth(text, voice)
+                    if len(x):
+                        return resample(x, eng.sample_rate, self.sample_rate)
+                    log.warning("TTS accent engine %s made no audio for a line; it uses the Kokoro voice", voice.engine)
+                except EngineDown as e:
+                    self.down[voice.engine] = f"{type(e).__name__}: {e}"
+                    if not _FROZEN:  # (at exit every engine is refused: no news)
+                        log.warning("TTS accent engine %s is down (%s); its bots speak in their Kokoro voices",
+                                    voice.engine, e)
+                except Exception as e:  # noqa: BLE001 - this line in the bot's Kokoro voice
+                    if not _FROZEN:  # (at exit the freeze kills the sidecars: no news)
+                        log.warning("TTS accent engine %s failed on a line (%s: %s); it uses the Kokoro voice",
+                                    voice.engine, type(e).__name__, e)
+            if voice.fallback is None:
+                raise RuntimeError(f"no {voice.engine} audio and no fallback voice")
+            self.fallbacks += 1
+            voice = voice.fallback
+        return self.kokoro.synth(text, voice)
+
+    def status(self) -> Dict[str, str]:
+        return {n: ("down: " + self.down[n]) if n in self.down else "ready" for n in sorted(self.engines)}
+
+    def close(self) -> None:
+        for e in (self.kokoro, *self.engines.values()):
+            close = getattr(e, "close", None)
+            if close is not None:
+                close()
+
+
+def accent_engines(name: str) -> Dict[str, Engine]:
+    """The engines of accent set v2's voices for a service whose Kokoro engine is ``name``: Piper in the server process
+    (ONNX on the CPU) and MeloTTS in a sidecar (MLX); fake tones for the fake engine (tests, Playwright)."""
+    if name == "fake":
+        return {"piper": FakeEngine(), "melo": FakeEngine()}
+    from catan_rl.voice.tts_engines import PiperEngine
+    return {"piper": PiperEngine(preload=tuple(v for e, v in ACCENT_VOICES.values() if e == "piper")),
+            "melo": SidecarEngine(backend="melo")}
 
 
 # ---------------------------------------------------------------------------------------------- service
@@ -622,7 +817,10 @@ class TTSService:
         try:
             self._load()
         except Exception as e:  # noqa: BLE001 - no TTS means text-only chat, never a broken game
-            log.exception("TTS engine %s failed to load; the chat stays text-only", self.engine.name)
+            if _FROZEN:  # the interpreter exited while it loaded: nothing to report
+                log.info("TTS engine %s stopped loading: the interpreter is exiting", self.engine.name)
+            else:
+                log.exception("TTS engine %s failed to load; the chat stays text-only", self.engine.name)
             with self._cv:
                 self.error = f"{type(e).__name__}: {e}"
                 for job in self._jobs.values():
@@ -652,13 +850,16 @@ class TTSService:
             if data is None:
                 with self.model_lock:
                     t0 = time.perf_counter()
+                    before = getattr(self.engine, "fallbacks", 0)
                     x = self.engine.synth(job.text, job.voice)
                     engine_s = time.perf_counter() - t0
+                    fell_back = getattr(self.engine, "fallbacks", 0) != before
                 x = finish(x, self.engine.sample_rate)
                 if not len(x):
                     raise ValueError("no audio")
                 data = wav_bytes(x, self.engine.sample_rate)
-                self._to_disk(job.key, data)
+                if not fell_back:  # a fallback's audio is not kept on disk: after a restart the accent voice may work
+                    self._to_disk(job.key, data)
                 row.update(engine_s=round(engine_s, 4), synth_s=round(time.monotonic() - start, 4),
                            audio_s=round(len(x) / self.engine.sample_rate, 3), chars=len(job.text))
                 self._count("synth")
@@ -669,7 +870,8 @@ class TTSService:
             with self._cv:
                 self.timeline.append(row)
         except EngineDown as e:  # no more audio from this engine: text-only from now on, said once
-            log.warning("TTS engine %s is down (%s); the chat stays text-only", self.engine.name, e)
+            if not _FROZEN:  # (quiet while the interpreter exits)
+                log.warning("TTS engine %s is down (%s); the chat stays text-only", self.engine.name, e)
             self._count("error")
             with self._cv:
                 self.error = f"{type(e).__name__}: {e}"
@@ -679,7 +881,8 @@ class TTSService:
                 self._urgent.clear()
                 self._queue.clear()
         except Exception:  # noqa: BLE001 - a failed line is shown with text timing
-            log.exception("TTS failed for line %s of game %s; text only", job.line_id, job.gid)
+            if not _FROZEN:  # (at exit the freeze kills the sidecars, cutting their lines: no news)
+                log.exception("TTS failed for line %s of game %s; text only", job.line_id, job.gid)
             self._count("error")
         finally:
             with self._cv:
@@ -736,12 +939,15 @@ class TTSService:
 
     # ------------------------------------------------------------------ games and lines
     def voices_for(self, s) -> Dict[str, Voice]:
-        """The bots' voices for a game session (its seed and saved profiles), computed once per game."""
+        """The bots' voices for a game session (its seed and saved profiles), computed once per game. A service without
+        the accent engines (a v1 server's) speaks a v2 game's accent bots in their Kokoro fallback voices."""
         k = (s.gid, int(s.voice.seed))
         with self._cv:
             v = self._voices.get(k)
         if v is None:
-            v = game_voices(s.voice.seed, s.voice.profiles)
+            v = game_voices(s.voice.seed, s.voice.profiles, getattr(s.voice, "accents", DEFAULT_ACCENTS))
+            if not isinstance(self.engine, MixedEngine):
+                v = {c: x.fallback if x.engine != "kokoro" and x.fallback is not None else x for c, x in v.items()}
             with self._cv:
                 self._voices[k] = v
                 while len(self._voices) > 256:
@@ -823,18 +1029,23 @@ class TTSService:
         """A snapshot for /api/meta (no game content: engine state, counts and recent synthesis times)."""
         with self._cv:
             rows = [r for r in self.timeline if "synth_s" in r][-200:]
-            return {"engine": self.engine.name, "ready": self.ready.is_set(), "error": self.error,
-                    "load_s": self.load_s, "counts": dict(self.counts),
-                    "pending": len(self._urgent) + len(self._queue), "synth_s": [r["synth_s"] for r in rows]}
+            out = {"engine": self.engine.name, "ready": self.ready.is_set(), "error": self.error,
+                   "load_s": self.load_s, "counts": dict(self.counts),
+                   "pending": len(self._urgent) + len(self._queue), "synth_s": [r["synth_s"] for r in rows]}
+        if isinstance(self.engine, MixedEngine):
+            out["accents"] = self.engine.status()  # VA8c: the accent engines (ready, or why their bots use Kokoro)
+        return out
 
 
 _TTS: Optional[TTSService] = None
 
 
-def start_tts(name: Optional[str] = None, cache_dir: Optional[Path] = None, after: Any = None) -> Optional[TTSService]:
+def start_tts(name: Optional[str] = None, cache_dir: Optional[Path] = None, after: Any = None,
+              accents: str = DEFAULT_ACCENTS) -> Optional[TTSService]:
     """Start the process's TTS service (web server start): env ``CATAN_TTS`` names the engine (default ``off``;
     ``kokoro`` turns the voices on). None when off, unknown or not installed: the chat stays text-only. ``after``: the
-    reply model (its loader runs first; an MLX engine is refused while it is on)."""
+    reply model (its loader runs first; an MLX engine is refused while it is on). ``accents``: the server's accent set
+    for new games; with v2 (VA8c) the service also runs the accent voices' engines (``MixedEngine``)."""
     global _TTS
     name = (name or os.environ.get("CATAN_TTS", DEFAULT_ENGINE)).strip().lower()
     if name in ("", "off", "0", "none", "false"):
@@ -852,7 +1063,10 @@ def start_tts(name: Optional[str] = None, cache_dir: Optional[Path] = None, afte
         return None
     if _TTS is None or _TTS.engine.name != name:
         cache = Path(cache_dir or os.environ.get("CATAN_TTS_CACHE", DEFAULT_CACHE))
-        _TTS = TTSService(cls(), cache, after=after).start()
+        engine = cls()
+        if accents == "v2":
+            engine = MixedEngine(engine, accent_engines(name))
+        _TTS = TTSService(engine, cache, after=after).start()
     return _TTS
 
 

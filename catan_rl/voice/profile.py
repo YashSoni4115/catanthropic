@@ -8,6 +8,13 @@ mild 0.40, salty 0.30, used mostly in heated moments. Each bot also gets a hidde
 that a statement about its own odds, needs or plans (or its threat call) is a bluff, Beta(2, 5) from its own
 voice sub-stream (so no other draw moves). It is saved with the game and never sent to the browser.
 
+Accent set v2 (Spec VA8c, the voices Yash picked from the accent tour): General American 0.30, New York 0.10,
+Canadian 0.10, British (London) 0.35, Australian 0.15, with the mix rule (an American-family bot and a Commonwealth
+bot, British or Australian) and at most one New York, one Canadian and one Australian bot per game (one voice each),
+redrawn together. New York bots are women and Canadian bots men (their voices); the others stay 50/50. The library
+default stays v1, so every recorded test and seeded game is unchanged; the web server draws v2 for new games and the
+set is saved with the game.
+
 The voice RNG is numpy's SeedSequence over integers only (a fixed tag, a stream id, then the game
 seed, action index, seat, ...). It never reads or advances any game RNG stream, and it does not
 depend on ``hash()`` or the Python hash seed.
@@ -31,7 +38,17 @@ PROFANITY = (("none", 0.30), ("mild", 0.40), ("salty", 0.30))  # VA4: more swear
 PROFANITY_LEVELS = ("none", "mild", "salty")
 ACCENTS = ("General American", "New York", "Canadian", "British (London)")
 ACCENT_P = (0.30, 0.10, 0.10, 0.50)
-FAMILY = {"General American": "US", "New York": "US", "Canadian": "US", "British (London)": "UK"}
+# "UK" is the Commonwealth family: British (London) and, in set v2, Australian
+FAMILY = {"General American": "US", "New York": "US", "Canadian": "US", "British (London)": "UK", "Australian": "UK"}
+ACCENT_SETS = ("v1", "v2")
+DEFAULT_ACCENTS = "v1"  # the library's; the web server's is app.SERVER_ACCENTS
+ACCENTS_V2 = ("General American", "New York", "Canadian", "British (London)", "Australian")
+SHARES_V2 = (0.30, 0.10, 0.10, 0.35, 0.15)  # the PM's per-bot shares (Spec VA8c)
+# Draw weights that give exactly those shares to 3 bots once the redraws below apply (solved over the 69 valid accent
+# triples; test_va8c checks the exact shares). The plain shares as weights would give Australian 0.127.
+DRAW_V2 = (0.27422, 0.10774, 0.10774, 0.32400, 0.18631)
+SINGLE_V2 = ("New York", "Canadian", "Australian")  # one voice each in set v2: at most one such bot per game
+GENDER_V2 = {"New York": "female", "Canadian": "male"}  # the gender of that one voice
 # VA0 labels in saved games, mapped to the VA2 accent whose (light) wording they get now
 LEGACY_ACCENTS = {"Southern US (heavy)": "General American", "Transatlantic / neutral": "General American",
                   "British (London / RP)": "British (London)", "Northern English / Scottish (heavy)": "British (London)"}
@@ -97,15 +114,25 @@ class VoiceProfile:
         return cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})
 
 
-def draw_accents(rng: np.random.Generator, n: int) -> List[str]:
-    """``n`` accents from the PDF, redrawn together until both families are present (n >= 2)."""
+def draw_accents(rng: np.random.Generator, n: int, accents: str = DEFAULT_ACCENTS) -> List[str]:
+    """``n`` accents from the set's PDF, redrawn together until both families are present (n >= 2); in set v2 also
+    until no single-voice accent (New York, Canadian, Australian) appears twice."""
+    if accents == "v2":
+        p = np.array(DRAW_V2) / sum(DRAW_V2)
+        while True:
+            acc = [ACCENTS_V2[int(rng.choice(len(ACCENTS_V2), p=p))] for _ in range(n)]
+            if (n < 2 or {FAMILY[a] for a in acc} == {"US", "UK"}) and all(acc.count(a) <= 1 for a in SINGLE_V2):
+                return acc
+    if accents != "v1":
+        raise ValueError(f"unknown accent set {accents!r} (one of {ACCENT_SETS})")
     while True:
         acc = [ACCENTS[int(rng.choice(len(ACCENTS), p=ACCENT_P))] for _ in range(n)]
         if n < 2 or {FAMILY[a] for a in acc} == {"US", "UK"}:
             return acc
 
 
-def draw_profile(rng: np.random.Generator, seat: int, accent: str, tone: str) -> VoiceProfile:
+def draw_profile(rng: np.random.Generator, seat: int, accent: str, tone: str,
+                 accents: str = DEFAULT_ACCENTS) -> VoiceProfile:
     """Fixed draw order: changing it changes every profile of every new game."""
     trash = _pick(rng, TRASH)
     prof = _pick(rng, PROFANITY)
@@ -113,6 +140,8 @@ def draw_profile(rng: np.random.Generator, seat: int, accent: str, tone: str) ->
     rate = float(np.clip(rng.normal(1.0, 0.12), 0.75, 1.30))
     pitch = float(np.clip(rng.normal(0.0, 1.5), -3.0, 3.0))
     gender = "female" if rng.random() < 0.5 else "male"
+    if accents == "v2":
+        gender = GENDER_V2.get(accent, gender)  # drawn anyway, so the rest of the profile draws as before
     family = FAMILY[accent]
     presets = TTS_VOICES[(family, gender)]
     tts = presets[int(rng.integers(len(presets)))]
@@ -121,15 +150,16 @@ def draw_profile(rng: np.random.Generator, seat: int, accent: str, tone: str) ->
                         tts_voice=tts)
 
 
-def draw_game_profiles(rng_for: Callable[[int], np.random.Generator], seats: Sequence[int]) -> Dict[int, VoiceProfile]:
+def draw_game_profiles(rng_for: Callable[[int], np.random.Generator], seats: Sequence[int],
+                       accents: str = DEFAULT_ACCENTS) -> Dict[int, VoiceProfile]:
     """One game's bot profiles: the joint draw (accents with both families, 3 different tones) from
-    ``rng_for(GAME_DRAW)``, the rest of each bot's profile from ``rng_for(seat)``."""
+    ``rng_for(GAME_DRAW)``, the rest of each bot's profile from ``rng_for(seat)``. ``accents``: the accent set."""
     seats = sorted(int(s) for s in seats)
     g = rng_for(GAME_DRAW)
-    accents = draw_accents(g, len(seats))
+    drawn = draw_accents(g, len(seats), accents)
     tones = [TONES[int(i)] for i in g.permutation(len(TONES))[:len(seats)]]
-    return {s: replace(draw_profile(rng_for(s), s, a, t), bluff=draw_bluff(rng_for(BLUFF_DRAW + s)))
-            for s, a, t in zip(seats, accents, tones)}
+    return {s: replace(draw_profile(rng_for(s), s, a, t, accents), bluff=draw_bluff(rng_for(BLUFF_DRAW + s)))
+            for s, a, t in zip(seats, drawn, tones)}
 
 
 def draw_bluff(rng: np.random.Generator) -> float:
@@ -141,9 +171,10 @@ def bluff_index(seed: int, seat: int) -> float:
     return draw_bluff(voice_rng(PROFILE_STREAM, seed, BLUFF_DRAW + int(seat)))
 
 
-def game_profiles(seed: int, seats: Sequence[int]) -> Dict[int, VoiceProfile]:
-    """The bots' profiles for the game with this seed (``seats``: the bots' turn-order positions)."""
-    return draw_game_profiles(lambda k: voice_rng(PROFILE_STREAM, seed, k), seats)
+def game_profiles(seed: int, seats: Sequence[int], accents: str = DEFAULT_ACCENTS) -> Dict[int, VoiceProfile]:
+    """The bots' profiles for the game with this seed (``seats``: the bots' turn-order positions; ``accents``: the
+    accent set, v1 unless the game was made with v2)."""
+    return draw_game_profiles(lambda k: voice_rng(PROFILE_STREAM, seed, k), seats, accents)
 
 
 def sample_profile(seed: int, seat: int, human_seat: Optional[int] = None) -> VoiceProfile:
