@@ -213,10 +213,17 @@ def get_backend(name: Optional[str] = None):
         key = (os.environ.get("CATAN_LLM_BASE", BASE_MODEL), adapter)
         if key not in _LLM:
             try:
-                _LLM[key] = LLMBackend(adapter)
+                be = LLMBackend(adapter)
             except ValueError as e:  # a bad voice_prompt.json: never break a game
                 log.warning("CATAN_VOICE=llm: %s; using template lines", e)
                 return TemplateBackend()
+            try:  # the server's process, before the model loads on the first line (PM 2026-12-15 00:45; mlx_caps.py)
+                from catan_rl.voice import mlx_caps
+                mlx_caps.apply()
+            except Exception as e:  # noqa: BLE001 - no caps, no model: template lines, never an uncapped one
+                log.warning("CATAN_VOICE=llm: MLX caps failed (%s); using template lines", e)
+                return TemplateBackend()
+            _LLM[key] = be
         return _LLM[key]
     if name != "template":
         log.warning("unknown CATAN_VOICE=%r; using template lines", name)

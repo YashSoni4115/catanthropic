@@ -50,6 +50,7 @@ START_DELAY, GAP, HOLD, MAX_QUEUE = 2.5, 0.35, 0.15, 8  # web/src/voice.ts and v
 CPS, TICK, TEXT_HOLD = 30, 90, 1.4  # TextSpeechOutput (voice.ts)
 RETRY_S, REFETCH_S = 1.0, 0.05  # voice_audio.ts RETRY_MS; a fetch of audio the server already has
 NOREGRESS_SEEDS = (301670, 301671)
+REPLY_NOT_READY = 3  # exit code when a requested reply model isn't ready: the run has no result
 PRIORITY = ["city", "settlement", "road", "buy_dev", "play_dev", "robber", "discard", "trade", "roll", "end"]
 MESSAGES = ["gg all", "who's winning?", "red ur cooked", "anyone got wood?", "nice roll", "bro chill",
             "im not winning", "get this guy orange"]
@@ -121,6 +122,10 @@ def start_app(engine: str, reply_model: bool, tag: str, accents: str = "v2"):
         raise SystemExit(f"an accent engine is not ready: {down}")
     while replier is not None and not replier.ready.is_set() and replier.error is None and time.monotonic() - t0 < 300:
         time.sleep(0.2)
+    if reply_model and (replier is None or not replier.ready.is_set()):  # else it would measure the app without it
+        why = "not started" if replier is None else replier.error or "not loaded in 300 s"
+        print(f"the reply model is not ready: {why}", file=sys.stderr, flush=True)
+        raise SystemExit(REPLY_NOT_READY)  # no result: the decision driver stops instead of failing the engine
     app = create_app(run / "store", ROOT / "web" / "dist", tts=svc, accents=accents)
     return run, svc, app, replier
 
@@ -355,7 +360,8 @@ def cmd_score(a) -> None:
            "load_before": d["load_before"], "load_after": d["load_after"],
            "synth_lines": len(synth), "synth_p50": p(synth, 50), "synth_p95": p(synth, 95),
            "synth_max": max(synth) if synth else None,
-           "reply_model": {k: d["reply_model"][k] for k in ("ready", "error", "counts")} if d.get("reply_model") else None,
+           "reply_model": {k: d["reply_model"].get(k) for k in ("ready", "error", "counts", "mlx_caps", "mlx_mb")}
+           if d.get("reply_model") else None,
            "reply_latency_p95": p(d["reply_model"]["latency_s"], 95) if d.get("reply_model") and d["reply_model"]["latency_s"] else None}
     lone_ok = not lone or (lone_p95 is not None and lone_p95 <= 0.8)  # (b) holds trivially with no lone lines
     res["prefetch_gate"] = "PASS" if (q_share is not None and q_share >= 0.95 and lone_ok) else "FAIL"

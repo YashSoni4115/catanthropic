@@ -12,7 +12,7 @@ import random
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pytest
@@ -1562,6 +1562,142 @@ def test_reply_cache_clone_never_writes_into_the_shared_prefix():
         assert c.offset == 8 and float(c.keys[..., 5:8, :].min()) == 7.0 and float(c.keys[..., :5, :].max()) == 1.0
     assert shared.offset == 5 and shared.keys.shape == size
     assert float(shared.keys[..., :5, :].min()) == 1.0 and float(mx.abs(shared.keys[..., 5:, :]).max()) == 0.0
+
+
+def test_mlx_caps_cap_the_process_and_keep_mlx_lm_from_raising_the_wired_limit(monkeypatch):
+    """PM 2026-12-15 00:45 (docs/voice.md, VA8 status): an MLX process of ours caps its cache and memory and keeps its
+    wired limit at 0; mlx_lm as installed raises the wired limit to the recommended working set for every generation."""
+    mx = pytest.importorskip("mlx.core")
+    gen = pytest.importorskip("mlx_lm.generate")
+    from catan_rl.voice import mlx_caps
+    for name in ("wired_limit", "maybe_set_recommended_wired_limit"):
+        monkeypatch.setattr(gen, name, getattr(gen, name))  # mlx_lm's own, restored after the test
+    monkeypatch.setattr(mlx_caps, "STATE", {})
+    wired: List[int] = []
+    monkeypatch.setattr(mx, "set_wired_limit", lambda n: wired.append(n) or 0)
+    with gen.wired_limit(None):  # as installed: up to the recommended working set, then back
+        pass
+    assert wired == [mx.device_info()["max_recommended_working_set_size"], 0]
+
+    class FakeMX:
+        def __init__(self):
+            self.calls: List[Any] = []
+
+        def set_wired_limit(self, n):
+            self.calls.append(("wired", n))
+            return 5 << 30
+
+        def set_cache_limit(self, n):
+            self.calls.append(("cache", n))
+
+        def set_memory_limit(self, n):
+            self.calls.append(("memory", n))
+
+        get_active_memory, get_cache_memory, get_peak_memory = (lambda self: 1800 << 20, lambda self: 200 << 20,
+                                                                lambda self: 2100 << 20)
+
+    monkeypatch.delenv("CATAN_MLX_CACHE_MB", raising=False)
+    monkeypatch.delenv("CATAN_MLX_MEMORY_MB", raising=False)
+    f = FakeMX()
+    assert mlx_caps.apply(f) == {"cache_mb": 256, "memory_mb": 4096, "wired_mb": 0, "wired_before_mb": 5120}
+    assert f.calls == [("wired", 0), ("cache", 256 << 20), ("memory", 4096 << 20)]
+    wired.clear()
+    with gen.wired_limit(None, None):  # what every stream_generate enters, now
+        pass
+    with gen.wired_limit(None, [gen.generation_stream]):  # with a real stream, as stream_generate passes it
+        pass
+    assert gen.maybe_set_recommended_wired_limit() is None and wired == []  # the wired limit is never raised
+    assert mlx_caps.footprint(f) == {"active_mb": 1800, "cache_mb": 200, "peak_mb": 2100}
+    real = mlx_caps.footprint()  # mlx 0.32's own getters
+    assert set(real) == {"active_mb", "cache_mb", "peak_mb"} and all(v >= 0 for v in real.values())
+    for bad in ("4GB", "0", "-5", "1.5", "inf"):  # not a whole size: the default, never a 0 limit (it serializes)
+        monkeypatch.setenv("CATAN_MLX_MEMORY_MB", bad)
+        assert mlx_caps.limits()["memory_mb"] == 4096
+    monkeypatch.setenv("CATAN_MLX_CACHE_MB", "128")
+    monkeypatch.setenv("CATAN_MLX_MEMORY_MB", "2048")
+    f = FakeMX()
+    mlx_caps.apply(f)
+    assert f.calls == [("wired", 0), ("cache", 128 << 20), ("memory", 2048 << 20)]
+
+
+def test_reply_model_and_llm_voice_cap_mlx_before_a_model_loads(monkeypatch, tmp_path):
+    """The web server's MLX loaders cap the process first (mlx_caps.apply): the reply model before its weights load,
+    the LLM voice backend once its adapter is accepted (its model loads on the first line), never for a refused one."""
+    pytest.importorskip("mlx.core")
+    mlx_lm = pytest.importorskip("mlx_lm")
+    from catan_rl.voice import backends, mlx_caps
+    from catan_rl.voice.reply import ReplyModel
+    order: List[str] = []
+    monkeypatch.setattr(mlx_caps, "apply", lambda mx=None: order.append("caps") or {"cache_mb": 256})
+
+    def no_weights(name, **kw):
+        order.append("load")
+        raise RuntimeError("no weights in a test")
+    monkeypatch.setattr(mlx_lm, "load", no_weights)
+    m = ReplyModel("fake")
+    m.load()
+    assert order == ["caps", "load"] and m.error == "RuntimeError: no weights in a test" and not m.ready.is_set()
+    assert m.stats()["mlx_caps"] == {"cache_mb": 256}
+
+    class Backend:
+        def __init__(self, adapter):
+            if adapter.endswith("bad"):
+                raise ValueError("bad voice_prompt.json")
+            order.append("backend")
+    monkeypatch.setattr(backends, "LLMBackend", Backend)
+    monkeypatch.setattr(backends, "_LLM", {})
+    monkeypatch.setenv("CATAN_VOICE", "llm")
+    for name in ("bad", "good"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "adapters.safetensors").write_bytes(b"")
+    order.clear()
+    monkeypatch.setenv("CATAN_VOICE_ADAPTER", str(tmp_path / "bad"))
+    assert isinstance(backends.get_backend(), TemplateBackend) and order == []
+    monkeypatch.setenv("CATAN_VOICE_ADAPTER", str(tmp_path / "good"))
+
+    def caps_fail(mx=None):
+        raise RuntimeError("no caps")
+    monkeypatch.setattr(mlx_caps, "apply", caps_fail)  # no caps: template lines, and nothing uncapped is kept
+    assert isinstance(backends.get_backend(), TemplateBackend) and backends._LLM == {}
+    monkeypatch.setattr(mlx_caps, "apply", lambda mx=None: order.append("caps") or {"cache_mb": 256})
+    order.clear()
+    assert isinstance(backends.get_backend(), Backend) and order == ["backend", "caps"]
+
+
+def test_reply_generation_records_the_mlx_footprint(monkeypatch):
+    """The real ReplyModel._generate (fake generator, tokenizer and MLX): stats() carries MLX's footprint after each
+    generation, also one cut off by its deadline."""
+    import time
+    from types import SimpleNamespace
+    mlx_lm = pytest.importorskip("mlx_lm")
+    from catan_rl.voice.reply import ReplyModel
+    calls = {"n": 0}
+
+    class FakeMX:
+        random = SimpleNamespace(seed=lambda s: None)
+
+        def get_active_memory(self):
+            calls["n"] += 1
+            return (1800 + calls["n"]) << 20
+
+        def get_cache_memory(self):
+            return 100 << 20
+
+        def get_peak_memory(self):
+            return 2100 << 20
+
+    def stream(model, tok, ids, max_tokens, sampler, prompt_cache):
+        for t in ("hey", " there"):
+            yield SimpleNamespace(text=t)
+    monkeypatch.setattr(mlx_lm, "stream_generate", stream)
+    m = ReplyModel("fake")
+    m.mx, m.model, m.prefixes = FakeMX(), object(), []
+    m.tok = SimpleNamespace(apply_chat_template=lambda msgs, add_generation_prompt: [1, 2, 3])
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+    assert m._generate(msgs, 0, time.monotonic() + 5) == "hey there"
+    assert m.stats()["mlx_mb"] == {"active_mb": 1801, "cache_mb": 100, "peak_mb": 2100}
+    assert m._generate(msgs, 0, time.monotonic() - 1) is None  # past its deadline
+    assert m.stats()["mlx_mb"]["active_mb"] == 1802
 
 
 @pytest.mark.parametrize("raw,served", [("Nice try, I won't tell.", "nice try, i won't tell"), ("Wanna trade?", "wanna trade?"),

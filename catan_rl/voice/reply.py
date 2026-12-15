@@ -68,6 +68,8 @@ class ReplyModel:
         self.counts: Dict[str, int] = {}
         self.latency: List[float] = []
         self.prefixes: List[Any] = []
+        self.caps: Dict[str, Any] = {}  # the MLX caps set at load (mlx_caps.apply)
+        self.mem: Dict[str, int] = {}  # MLX's memory in MB after the latest generation (mlx_caps.footprint)
 
     # ------------------------------------------------------------------ loading
     def load(self) -> None:
@@ -76,8 +78,10 @@ class ReplyModel:
             from mlx_lm import load
             from mlx_lm.models.cache import make_prompt_cache
 
+            from catan_rl.voice import mlx_caps
             from catan_rl.voice.teacher import add_stop_tokens
             self.mx = mx
+            self.caps = mlx_caps.apply(mx)  # before the weights load (PM 2026-12-15 00:45; mlx_caps.py)
             self.model, self.tok = load(self.name)
             add_stop_tokens(self.tok)
             self.prefixes = []  # (token ids, KV cache) of each static system prompt, computed once
@@ -96,7 +100,7 @@ class ReplyModel:
             self._generate([{"role": "system", "content": REPLY_SYSTEM}, {"role": "user", "content": "say hi"}], 0,
                            time.monotonic() + 60)  # warm-up
             self.ready.set()
-            log.info("reply model %s ready", self.name)
+            log.warning("reply model %s ready; MLX memory in MB %s; caps %s", self.name, self.mem, self.caps)
         except Exception as e:  # noqa: BLE001 - no model means template replies, never a broken game
             self.error = f"{type(e).__name__}: {e}"
             log.warning("reply model %s unavailable (%s); template replies", self.name, self.error)
@@ -125,12 +129,16 @@ class ReplyModel:
             ids = ids[len(best[0]):]
         self.mx.random.seed(seed)
         out = []
-        for r in stream_generate(self.model, self.tok, ids, max_tokens=max_tokens, sampler=make_sampler(temp, TOP_P),
-                                 prompt_cache=cache):
-            out.append(r.text)
-            if time.monotonic() > deadline:
-                return None
-        return "".join(out)
+        try:
+            for r in stream_generate(self.model, self.tok, ids, max_tokens=max_tokens,
+                                     sampler=make_sampler(temp, TOP_P), prompt_cache=cache):
+                out.append(r.text)
+                if time.monotonic() > deadline:
+                    return None
+            return "".join(out)
+        finally:
+            from catan_rl.voice import mlx_caps
+            self.mem = mlx_caps.footprint(self.mx)  # read by stats(): the footprint after the latest generation
 
     # ------------------------------------------------------------------ serving
     def __call__(self, intent, profile: VoiceProfile, events: List[Dict[str, Any]], chat: List[Dict[str, Any]],
@@ -256,7 +264,8 @@ class ReplyModel:
         """A consistent snapshot for /api/meta."""
         with self._stats_lock:
             return {"name": self.name, "ready": self.ready.is_set(), "error": self.error, "counts": dict(self.counts),
-                    "latency_s": [round(x, 3) for x in self.latency[-200:]]}
+                    "latency_s": [round(x, 3) for x in self.latency[-200:]], "mlx_caps": dict(self.caps),
+                    "mlx_mb": dict(self.mem)}
 
 
 _REPLIER: Optional[ReplyModel] = None

@@ -782,6 +782,35 @@ def test_va8s_latency_and_prefetch_runs_measure_the_mix_as_shipped_by_default(tm
         svc.engine.close()
 
 
+def test_va8_eval_stops_without_its_reply_model_and_scores_carry_the_mlx_caps(tmp_path, monkeypatch, capsys):
+    """The decision run measures the app with its reply model (review of the MLX caps, 2026-12-15): a requested reply
+    model that failed to load stops the run (no result) instead of measuring the app without it; the score carries
+    the reply model's MLX caps and footprint. Fake engine and replier; nothing loads."""
+    import threading
+    from types import SimpleNamespace
+    from catan_rl.voice import reply
+    spec = importlib.util.spec_from_file_location("va8_tts_eval", ROOT / "scripts" / "va8_tts_eval.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    monkeypatch.setattr(m, "OUT", tmp_path)
+    for replier, why in ((SimpleNamespace(ready=threading.Event(), error="RuntimeError: x"), "RuntimeError: x"),
+                         (None, "not started")):  # failed to load, or never started (CATAN_REPLY_MODEL=off, no mlx_lm)
+        monkeypatch.setattr(reply, "start_replier", lambda r=replier: r)
+        with pytest.raises(SystemExit) as stop:
+            m.start_app("fake", True, "t", "v1")
+        assert stop.value.code == m.REPLY_NOT_READY == 3  # the driver's "no result", not an engine failure
+        assert f"the reply model is not ready: {why}" in capsys.readouterr().err
+    row = {"arrival": 0.0, "planned": 0.0, "ready": True, "waited_s": 0.1, "audio": True}
+    rm = {"ready": True, "error": None, "counts": {}, "latency_s": [0.3], "mlx_caps": {"cache_mb": 256},
+          "mlx_mb": {"active_mb": 1900, "cache_mb": 120, "peak_mb": 2300}}
+    pre = tmp_path / "prefetch.json"
+    pre.write_text(json.dumps({"games": [{"rows": [row], "skipped": []}], "tts": {"synth_s": [0.4]}, "load_before": 1,
+                               "load_after": 1, "reply_model": rm}))
+    m.cmd_score(SimpleNamespace(prefetch=str(pre)))
+    got = json.loads((tmp_path / "prefetch_score.json").read_text())["reply_model"]
+    assert got["mlx_caps"] == {"cache_mb": 256} and got["mlx_mb"]["peak_mb"] == 2300 and got["ready"] is True
+
+
 def test_no_sidecar_starts_once_the_exit_has_begun(monkeypatch):
     """Spec VA8c (review round 4): the freeze kills the live sidecars, so none may start after it began, not even one
     whose start was under way when it did (it is killed at once). SIGKILL only."""
