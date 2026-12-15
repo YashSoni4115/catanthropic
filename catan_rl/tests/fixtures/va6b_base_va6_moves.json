@@ -1,0 +1,30 @@
+{
+ "eval:deal_vs_resp:301930:0": [
+  424,
+  "27cf9853e1f644949a2ccef0ebfd3c7d51e8e75df5a17c56c4ce6341eaecda86"
+ ],
+ "eval:deal_vs_resp:301930:1": [
+  696,
+  "251b0bc22604b1d4946ce28e52f37fce656f437bae5a6874bbd43d6c1caa8107"
+ ],
+ "eval:deal_vs_resp:301930:2": [
+  658,
+  "ef7e265b213fc946c8ec4880848b1e1358747c9edb7ce98b8e25922088215f33"
+ ],
+ "eval:deal_vs_resp:301930:3": [
+  441,
+  "d7ec4469d851305f6ae51a3d9a6230fda59f397c7a9823e85279c16186ddd685"
+ ],
+ "eval:deal_x4:301931:0": [
+  993,
+  "15d673154a3671d51b66678fca6f7d903f3b0c2e1c483980ab67ceefb44a6fb2"
+ ],
+ "web:301932": [
+  457,
+  "6018b05f38aed573951d80edb03c1c24b649ba3f97d9c7cd4c8b6ef510c6aa79"
+ ],
+ "web:301933": [
+  745,
+  "4ec3c02e816695a69bb14cfcee28442521b00a4f0aeb94bc375e6f7db5b533e6"
+ ]
+}

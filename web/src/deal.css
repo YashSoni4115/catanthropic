@@ -4,3 +4,4 @@
 .tw-deal button { margin-left: auto; padding: 2px 8px; font-size: 12px; }
 .tw-deal.none { color: var(--muted); border-color: rgba(255, 255, 255, .18); }
 .deal-promise { font-size: 15px; color: #ffd84d; }
+.deal-or { font-size: 13px; color: #ff9a8a; } /* VA6b: what happens if you decline a threat */

@@ -355,7 +355,7 @@ def test_the_server_main_starts_games_with_set_v2_and_its_tts_runs_the_same_set(
     got = []
     monkeypatch.setattr(W, "start_replier", lambda: None)
     monkeypatch.setattr(W, "start_tts", lambda after=None, accents=None: got.append(("tts", accents)))
-    monkeypatch.setattr(W, "create_app", lambda store, dist, deals=None, accents=None: (
+    monkeypatch.setattr(W, "create_app", lambda store, dist, deals=None, accents=None, **kw: (  # VA6b: deal_rules too
         got.append(("app", accents)), SimpleNamespace(run=lambda **k: None))[1])
 
     def main(argv, env=None):
@@ -596,7 +596,12 @@ def test_every_engine_call_in_the_process_runs_one_at_a_time(tmp_path):
 
 
 EXIT_SCRIPT = """
-import atexit, sys, threading, time
+import atexit, signal, sys, threading, time
+# interrupt mode: Ctrl-C handled as in a terminal, also under a parent that ignores SIGINT (a script's background job, as
+# scripts/notify_run.sh starts the suite; Python installs its own handler only when SIGINT isn't ignored). Set before
+# the import, so whatever the import does to SIGINT is what the test sees.
+if sys.argv[1] == "interrupt":
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 from catan_rl.voice import tts
 state = {"inside": False}
 mode, out = sys.argv[1], sys.argv[2]
