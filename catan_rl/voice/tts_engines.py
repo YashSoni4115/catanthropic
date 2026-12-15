@@ -20,7 +20,8 @@ from typing import Any, Dict, Tuple
 
 import numpy as np
 
-from catan_rl.voice.tts import Engine, Voice
+from catan_rl.voice import pronounce
+from catan_rl.voice.tts import Engine, Voice, cap_mlx_memory, note_mlx_line
 
 PIPER_REPO = "rhasspy/piper-voices"
 PIPER_PATHS = {  # model -> its path in the voices repo (licenses in docs/voice.md, VA8 phase 2)
@@ -58,6 +59,8 @@ class PiperEngine(Engine):
         v = self._voice(model)
         sid = v.config.speaker_id_map[speaker] if speaker else None
         cfg = self._cfg(speaker_id=sid, length_scale=1.0 / voice.speed)
+        if v.config.espeak_voice == "en-gb-x-rp":  # VA8d's overrides are in its phonemes (the game's VCTK voices)
+            text = pronounce.for_piper(text)
         chunks = list(v.synthesize(text, syn_config=cfg))
         self.sample_rate = chunks[0].sample_rate if chunks else self.sample_rate
         return np.concatenate([c.audio_float_array for c in chunks]) if chunks else np.zeros(0, np.float32)
@@ -70,8 +73,10 @@ class MeloEngine(Engine):
 
     def load(self) -> None:
         from huggingface_hub import snapshot_download
+        self.caps = cap_mlx_memory()  # before mlx-audio and the model (the PM's memory-safety fix, VA8d)
         from mlx_audio.tts.utils import load_model
         self.model = load_model(Path(snapshot_download(self.REPO)), model_type="melotts")
+        pronounce.install_melo()  # VA8d: MeloTTS's English front end, fixed (pronounce.melo_g2p)
         self.sample_rate = int(self.model.sample_rate)
         for v in ("EN-US", "EN-AU"):  # the first call of each voice is slow (EN-AU: the game's, VA8c)
             self.synth("hello there", Voice("US", "female", ((v, 1.0),), 1.0))
@@ -79,4 +84,5 @@ class MeloEngine(Engine):
     def synth(self, text: str, voice: Voice) -> np.ndarray:
         out = [np.array(r.audio, dtype=np.float32).reshape(-1)
                for r in self.model.generate(text, voice=voice.names[0], lang_code=voice.names[0], speed=voice.speed)]
+        note_mlx_line(self)
         return np.concatenate(out) if out else np.zeros(0, np.float32)

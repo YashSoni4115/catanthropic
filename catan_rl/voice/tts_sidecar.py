@@ -2,7 +2,10 @@
 server process (with the local reply model on, MLX there is the reply model's alone: its global RNG and its threads).
 The server talks to it through ``tts.SidecarEngine``; this module is the child, run as
 ``python -m catan_rl.voice.tts_sidecar <backend> [<server pid>]`` with backend ``kokoro-mlx`` (the voices), ``melo``
-(MeloTTS English, accent set v2's Australian women, Spec VA8c) or ``fake`` (tests: a tone, no model).
+(MeloTTS English, accent set v2's Australian women, Spec VA8c), ``fake`` (tests: a tone, no model) or ``fake-mlx``
+(tests: the tone with MLX's memory capped as for the MLX backends). The MLX engines cap MLX's memory before loading
+(Spec VA8d, the PM's memory-safety fix: ``tts.cap_mlx_memory``) and log this process's memory every 25 lines on
+stderr; the ready message reports the caps.
 
 Protocol on the child's stdin and stdout, frames of a 4-byte big-endian length and a payload (``tts.write_frame``):
 - child -> server, once, after loading: JSON ``{"ready": true, "sample_rate": 24000, "load_s": ..., "mlx": ...}`` or
@@ -19,6 +22,7 @@ progress, so an MLX line is never cut by this interpreter's exit (Spec VA8c).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import signal
 import sys
@@ -51,9 +55,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     from catan_rl.voice import tts
 
+    # the engine's own log (the MLX footprint every 25 lines, the PM's memory-safety fix) on the server's stderr
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(name)s: %(message)s"))
+    tts.log.addHandler(handler)
+    tts.log.setLevel(logging.INFO)
+    tts.log.propagate = False
     t0 = time.monotonic()
     try:
-        engines = {"kokoro-mlx": tts.KokoroMLXEngine, "fake": tts.FakeEngine}
+        engines = {"kokoro-mlx": tts.KokoroMLXEngine, "fake": tts.FakeEngine, "fake-mlx": tts.FakeMLXEngine}
         if backend == "melo":  # VA8c: MeloTTS English (MLX), set v2's Australian women
             from catan_rl.voice.tts_engines import MeloEngine
             engines["melo"] = MeloEngine
@@ -66,7 +76,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     tts.write_frame(out, json.dumps({"ready": True, "engine": eng.name, "sample_rate": eng.sample_rate,
                                      "load_s": round(time.monotonic() - t0, 2), "pid": os.getpid(),
-                                     "mlx": "mlx" in sys.modules}).encode())
+                                     "mlx": "mlx" in sys.modules, "mlx_caps": getattr(eng, "caps", None)}).encode())
     while True:
         try:
             req = json.loads(tts.read_frame(inp))
