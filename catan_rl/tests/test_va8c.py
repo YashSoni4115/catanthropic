@@ -793,6 +793,12 @@ def test_va8_eval_stops_without_its_reply_model_and_scores_carry_the_mlx_caps(tm
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     monkeypatch.setattr(m, "OUT", tmp_path)
+
+    def no_replier():
+        raise AssertionError("the reply model must not start")
+    monkeypatch.setattr(reply, "start_replier", no_replier)
+    with pytest.raises(SystemExit, match="kokoro-mlx can't run beside the reply model"):  # one MLX owner per process
+        m.start_app("kokoro-mlx", True, "t", "v1")
     for replier, why in ((SimpleNamespace(ready=threading.Event(), error="RuntimeError: x"), "RuntimeError: x"),
                          (None, "not started")):  # failed to load, or never started (CATAN_REPLY_MODEL=off, no mlx_lm)
         monkeypatch.setattr(reply, "start_replier", lambda r=replier: r)

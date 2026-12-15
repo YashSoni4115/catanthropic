@@ -1,9 +1,13 @@
 """Bot lines out loud (Spec VA8): local Kokoro-82M voices for the chat, one WAV per line.
 
 What is said: ``speakable(text)``, the served line through a fixed table of texting forms ("u" -> "you", "rn" ->
-"right now", "im" -> "I'm") plus two tested rules: a stretched word loses its stretch ("gooo" -> "go") and an
-all-caps line is read in lowercase with an exclamation mark. It is a pure function of the served text, so no profile,
-game state or hidden card can reach the audio. Swears are never expanded ("wtf" stays as written).
+"right now", "im" -> "I'm") plus tested rules: a stretched word loses its stretch ("gooo" -> "go"), an all-caps line
+is read in lowercase with an exclamation mark, and (Spec VA8d) a few forms are read from their neighbours ("were
+cooked" is "we're cooked", "ya this is scary" is "yeah"), numbers and symbols are spelled the way they're said ("2:1"
+"two to one", "+1" "plus one", "8vp" "8 V P") and an emphatic word ("aGAIN") is read as a word. It is a
+pure function of the served text, so no profile, game state or hidden card can reach the audio. Swears are never
+expanded ("wtf" stays as written). Each engine then reads it with its pronunciation overrides (``pronounce.py``:
+heteronyms by context, a few fixed words), applied inside the engine's ``synth``.
 
 Who says it: each bot's voice for the game (``game_voices``). The American family (General American, New York,
 Canadian) gets Kokoro's American voices and British (London) its British ones; the gender comes from the profile.
@@ -52,6 +56,7 @@ from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
+from catan_rl.voice import pronounce
 from catan_rl.voice.profile import DEFAULT_ACCENTS, VoiceProfile, canonical_accent, voice_rng
 
 log = logging.getLogger(__name__)
@@ -70,8 +75,9 @@ LOAD_TRIES = 2
 # ---------------------------------------------------------------------------------------------- speech text
 # Texting forms in the bots' lines (template pools, reply templates, model replies) -> what a person says out loud.
 # Whole words, any case. Left out on purpose: real words that a texting form collides with and that already sound
-# right ("its", "lets", "were", "well", "hell", "wed"), and swears ("wtf", "af"): the audio never says a swear the
-# served text does not spell out. "ill" and "id" are always "I'll" and "I'd" in the bots' lines.
+# right ("its", "lets", "hell", "wed"), and swears ("wtf", "af"): the audio never says a swear the served text does not
+# spell out. "ill" and "id" are "I'll" and "I'd" in the bots' lines; Spec VA8d's ``_in_context`` keeps "ill" after
+# "feel", "is" and the like, and reads "my id" as "I D" (it also decides "were", "well", "shell" and "ya").
 SPEECH_TABLE: Dict[str, str] = {
     # pronouns and contractions typed without the apostrophe
     "u": "you", "ur": "your", "urself": "yourself", "r": "are", "yall": "y'all",
@@ -93,6 +99,9 @@ SPEECH_TABLE: Dict[str, str] = {
     # stretched words the stretch rule leaves alone (it only shortens runs of 3+ letters), and texting spellings
     "heyy": "hey", "hii": "hi", "hm": "hmm", "targetted": "targeted", "targetting": "targeting",
 }
+# Spec VA8d: texting forms the pronunciation audit found (Piper read "vs" as "V S"; every engine read "urs" as "erz").
+# Kept apart from VA8's table, which its tests record as is.
+SPEECH_TABLE_VA8D: Dict[str, str] = {"urs": "yours", "vs": "versus", "vp": "V P", "vps": "V P's"}
 # A stretched run of 3+ letters becomes one letter ("gooo" -> "go", "nooo" -> "no"), or two when that makes one of
 # these words ("goood" -> "good", not "god"; "woooood" -> "wood"). Reply-model lines can stretch any word.
 DOUBLE_WORDS = frozenset((
@@ -103,6 +112,43 @@ DOUBLE_WORDS = frozenset((
 ))
 _WORD = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)*")
 _STRETCH = re.compile(r"([a-z])\1{2,}")
+# Spec VA8d: the words speakable reads, and numbers, which pass as they are but are context ("3 were stolen" keeps
+# "were"); an acronym's plural ("DMs", "NPCs") keeps its capitals (no emphasis rule).
+_SPEAK_TOKEN = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)*|\d+")
+_ACRONYM_PLURAL = re.compile(r"[A-Z]{2,}s")
+# Spec VA8d: numbers and symbols, before the words. "2:1" is a ratio ("two to one"), "+1" is "plus one", "-1" is
+# "minus one", "8vp" is "8 V P". ("6s" stays: Kokoro and Piper say "sixes", and MeloTTS's front end reads it so too.)
+_RATIO = re.compile(r"(?<![\w:])([1-9]):([1-9])(?![\w:])")
+_PLUS = re.compile(r"(?<![\w+])\+(\d+)")
+_MINUS = re.compile(r"(?<![\w+\-−])[-−](\d+)")
+_NUM_VP = re.compile(r"\b(\d+)\s*(vps?)\b", re.IGNORECASE)
+# Spec VA8d: texting forms whose reading depends on the words around them ("were cooked" is "we're cooked", "you were"
+# stays "were"; "see ya" stays "ya", "ya this is scary" is "yeah"). Lowercased, stretched words shortened. Where a
+# line could mean either, the word stays as written.
+_OPENERS = frozenset("ok okay yeah yea yes no nah so and but oh lol lmao haha dude bro bruh bruv mate eh yo man guys "
+                     "alright ngl tbh honestly deadass bud fuck damn shit ugh hmm then now cause cuz because if when "
+                     "welp anyway fr gg wait look listen hey um uh".split())
+_SUBJECT_NEXT = frozenset("you u they we he she it i there these those the red blue orange white ya yall y'all your ur "
+                          "my his her their our both any".split())
+# "well" is "we'll" only before these verbs, which rarely start an order after an interjection ("well have fun with
+# that", "well go ahead then", "well never mind" stay "well")
+_WILL_VERBS = frozenset("see be win lose need survive manage crush beat handle".split())
+_YA_YOU_PREV = frozenset("see told tell got love thank thanks bet catch get beat rob robbed hit help need want "
+                         "show miss hate owe give take let hear heard bless warn warned ask asked make made call "
+                         "called saw seen meet met trust believe block blocked hurt kill killed screw screwed at to "
+                         "for with about of from than like are were did do does can will would could should have "
+                         "don't didn't doesn't won't can't gotcha remind reminded pay paid watch watching beats carry "
+                         "carried feel".split())
+# "ya" is "yeah" only where it opens a clause and the line ends there or a new clause starts after it ("ya this is
+# getting scary", "ya ok", "ya, sure"); "ya know", "ya good?", "ya legend", "ya sure about that" stay "ya"
+_YA_YEAH_NEXT = frozenset("i i'm i'll i'd i've we we're we'll we've you you're you'll you've he he's she she's they "
+                          "they're it it's its this that that's thats there there's these those the a an my our no "
+                          "nah ok okay lol lmao haha red blue orange white right true fair same exactly totally deal "
+                          "but and so yeah yep".split())
+_ILL_PREV = frozenset("feel feeling felt feels looks looking get gets getting got fell falls fall is was that's "
+                      "thats been be are mentally terminally critically seriously an the of very".split())
+_ID_PREV = frozenset("my your ur his her their our the an player game user photo student".split())
+_LOOKERS = frozenset("i you u we they ya yall y'all all both".split())  # "you look ill"; "look ill take it" is I'll
 
 
 def _unstretch(low: str) -> str:
@@ -110,19 +156,49 @@ def _unstretch(low: str) -> str:
     return two if two in DOUBLE_WORDS else _STRETCH.sub(r"\1", low)
 
 
-def _speak_word(m: "re.Match[str]") -> str:
-    w = m.group(0)
-    low = w.lower()
-    if low != w and w.upper() == w and len(w) >= 2:
-        w = low  # an all-caps word is read as a word, never spelled out letter by letter
-    low = _unstretch(low)
-    if low in SPEECH_TABLE:
-        return SPEECH_TABLE[low]
-    if low != w.lower():
-        w = low  # a stretched word ("gooo" -> "go")
-    if low == "i" or low.startswith("i'"):
-        return "I" + low[1:]
-    return w
+def _in_context(low: str, prev: str, nxt: str, opens: bool, prev2: str = "") -> Optional[str]:
+    """A texting form read from its neighbours (``prev2``: the word before ``prev``; ``opens``: it starts a clause),
+    or None when it isn't one."""
+    if low == "ya":  # "yeah" only where it opens a clause and a new one starts after it; "see ya", "ya know" stay
+        return "yeah" if opens and prev not in _YA_YOU_PREV and (not nxt or nxt in _YA_YEAH_NEXT) else "ya"
+    if low == "were":  # "were cooked" is "we're cooked"; "were you robbed?", "were 2 enough?" stay
+        return "we're" if opens and nxt and nxt not in _SUBJECT_NEXT and not nxt.isdigit() else "were"
+    if low in ("well", "shell"):
+        return ("we'll" if low == "well" else "she'll") if opens and nxt in _WILL_VERBS else low
+    if low == "ill":
+        return "ill" if prev in _ILL_PREV or (prev == "look" and prev2 in _LOOKERS) else "I'll"
+    if low == "id":
+        return "I D" if prev in _ID_PREV else "I'd"
+    return None
+
+
+def _speak_words(t: str) -> str:
+    ms = list(_SPEAK_TOKEN.finditer(t))
+    lows = [_unstretch(m.group(0).lower()) for m in ms]
+    out, last = [], 0
+    for k, m in enumerate(ms):
+        w = m.group(0)
+        low = w.lower()
+        if low != w and not _ACRONYM_PLURAL.fullmatch(w) \
+                and ((w.upper() == w and len(w) >= 2) or any(ch.isupper() for ch in w[1:])):
+            w = low  # an all-caps or emphatic word ("NO", "aGAIN") is read as a word, never spelled out
+        low = lows[k]
+        before = t[ms[k - 1].end():m.start()] if k else ""
+        after = t[m.end():ms[k + 1].start()] if k + 1 < len(ms) else ""
+        prev = lows[k - 1] if k and not re.search(r"[,.!?;:]", before) else ""
+        nxt = lows[k + 1] if k + 1 < len(ms) and not re.search(r"[,.!?;:]", after) else ""
+        prev2 = lows[k - 2] if prev and k >= 2 and not re.search(r"[,.!?;:]", t[ms[k - 2].end():ms[k - 1].start()]) \
+            else ""
+        said = _in_context(low, prev, nxt, opens=not prev or prev in _OPENERS, prev2=prev2)
+        if said is None:
+            said = SPEECH_TABLE.get(low, SPEECH_TABLE_VA8D.get(low))
+        if said is None:
+            if low != w.lower():
+                w = low  # a stretched word ("gooo" -> "go")
+            said = "I" + low[1:] if low == "i" or low.startswith("i'") else w
+        out += [t[last:m.start()], said]
+        last = m.end()
+    return "".join(out) + t[last:]
 
 
 def speakable(text: str) -> str:
@@ -130,7 +206,11 @@ def speakable(text: str) -> str:
     t = " ".join(unicodedata.normalize("NFKC", str(text)).split())
     letters = [ch for ch in t if ch.isalpha()]
     shout = len(letters) >= 3 and all(ch.isupper() for ch in letters)
-    t = _WORD.sub(_speak_word, t)
+    t = _RATIO.sub(r"\1 to \2", t)
+    t = _PLUS.sub(r"plus \1", t)
+    t = _MINUS.sub(r"minus \1", t)
+    t = _NUM_VP.sub(r"\1 \2", t)
+    t = _speak_words(t)
     if shout:
         t = re.sub(r"[.\s]*$", "", t)
         if t and t[-1] not in "!?":
@@ -451,6 +531,8 @@ class KokoroEngine(Engine):
         from kokoro import KModel, KPipeline
         self.model = KModel(repo_id=self.REPO).to(self.device).eval()
         self.g2p = {lang: KPipeline(lang_code=lang, repo_id=self.REPO, model=False) for lang in "ab"}
+        for lang, pipe in self.g2p.items():  # VA8d: an unknown word goes through espeak, never skipped
+            pronounce.ensure_fallback(pipe.g2p, british=lang == "b")
         for v in ALL_VOICES:  # every voice pack now, so a later line never waits on a download
             self.g2p[v[0]].load_single_voice(v)
         self._torch = torch
@@ -465,12 +547,72 @@ class KokoroEngine(Engine):
 
     def synth(self, text: str, voice: Voice) -> np.ndarray:
         pack, out = self._pack(voice), []
+        text = pronounce.for_kokoro(text, british=voice.lang == "b")
         for r in self.g2p[voice.lang](text, voice=None, speed=voice.speed):
             ps = r.phonemes
             if ps:
                 with self._torch.inference_mode():
                     out.append(self.model(ps, pack[len(ps) - 1], voice.speed).detach().cpu().numpy().reshape(-1))
         return np.concatenate(out) if out else np.zeros(0, np.float32)
+
+
+# ---------------------------------------------------------------------------------------------- MLX memory
+# Spec VA8d memory-safety fix (found by the PM, 2026-12-15 00:45: swap grew by 8 GB in a minute with the reply model
+# and both MLX sidecars running). MLX keeps freed buffers in its cache, and library helpers raise the wired limit
+# (mlx-lm's and mlx-audio's ``wired_limit`` ask for the GPU's whole recommended working set), so a process that
+# synthesizes many lines of different lengths grows its wired memory. Every MLX voice engine caps its process first.
+MLX_CACHE_LIMIT = 256 << 20
+MLX_MEMORY_LIMIT = 2 << 30  # a guideline (past it MLX frees its cache and waits for work in flight); models < 1 GB
+MLX_LOG_EVERY = 25  # lines between two footprint logs
+
+
+def cap_mlx_memory(mx: Any = None) -> Dict[str, Any]:
+    """Cap this process's MLX memory (idempotent): a 256 MB buffer cache, a 2 GB memory limit, and a wired limit that
+    stays at MLX's default 0: ``set_wired_limit`` (and its ``mx.metal`` alias) becomes a no-op in this process, so no
+    library can raise it. Returns what is set (the sidecar reports it)."""
+    if mx is None:
+        import mlx.core as mx
+    if getattr(mx, "_catan_caps", None) is None:
+        mx.set_cache_limit(MLX_CACHE_LIMIT)
+        mx.set_memory_limit(MLX_MEMORY_LIMIT)
+        mx.set_wired_limit(0)
+
+        def set_wired_limit(limit: int) -> int:  # never raises it; callers restore what this returns
+            return 0
+
+        mx.set_wired_limit = set_wired_limit
+        metal = getattr(mx, "metal", None)
+        if metal is not None and hasattr(metal, "set_wired_limit"):
+            metal.set_wired_limit = set_wired_limit
+        mx._catan_caps = {"cache_limit": mx.set_cache_limit(MLX_CACHE_LIMIT), "memory_limit": mx.get_memory_limit(),
+                          "wired_limit": 0}
+    return dict(mx._catan_caps)
+
+
+def process_memory() -> Dict[str, float]:
+    """This process's memory in MB: macOS's footprint, resident and wired sizes (``proc_pid_rusage``), and MLX's
+    active, cache and peak memory when MLX is loaded."""
+    out: Dict[str, float] = {}
+    try:
+        import ctypes
+        buf = (ctypes.c_uint64 * 40)()  # struct rusage_info_v2 (160 bytes)
+        if ctypes.CDLL(None).proc_pid_rusage(os.getpid(), 2, ctypes.byref(buf)) == 0:  # 2: RUSAGE_INFO_V2
+            out.update(footprint=buf[9] / 2 ** 20, resident=buf[8] / 2 ** 20, wired=buf[7] / 2 ** 20)
+    except (OSError, AttributeError):  # not macOS
+        pass
+    mx = sys.modules.get("mlx.core")
+    if mx is not None:
+        out.update(mlx_active=mx.get_active_memory() / 2 ** 20, mlx_cache=mx.get_cache_memory() / 2 ** 20,
+                   mlx_peak=mx.get_peak_memory() / 2 ** 20)
+    return {k: round(v, 1) for k, v in out.items()}
+
+
+def note_mlx_line(engine: "Engine") -> None:
+    """Count a line an MLX engine made, and log the process's memory every ``MLX_LOG_EVERY`` lines."""
+    engine.lines = getattr(engine, "lines", 0) + 1
+    if engine.lines % MLX_LOG_EVERY == 0:
+        log.info("TTS %s (pid %d): %d lines, memory MB %s", engine.name, os.getpid(), engine.lines,
+                 json.dumps(process_memory()))
 
 
 class KokoroMLXEngine(Engine):
@@ -482,6 +624,7 @@ class KokoroMLXEngine(Engine):
 
     def load(self) -> None:
         from huggingface_hub import snapshot_download
+        self.caps = cap_mlx_memory()  # before mlx-audio and the model (the PM's memory-safety fix)
         from mlx_audio.tts.models.kokoro.pipeline import KokoroPipeline
         from mlx_audio.tts.utils import load_model
         path = snapshot_download(self.REPO, allow_patterns=["config.json", "kokoro-v1_0.safetensors"]
@@ -489,6 +632,8 @@ class KokoroMLXEngine(Engine):
         self.model = load_model(Path(path), model_type="kokoro")
         self.pipes = {lang: KokoroPipeline(lang_code=lang, model=self.model, repo_id=self.REPO, model_path=path)
                       for lang in "ab"}
+        for lang, pipe in self.pipes.items():
+            pronounce.ensure_fallback(pipe.g2p, british=lang == "b")
         for v in ("af_heart", "bf_emma"):
             self.synth("hello there, good luck", Voice("US" if v[0] == "a" else "UK", "female", ((v, 1.0),), 1.0))
 
@@ -496,8 +641,10 @@ class KokoroMLXEngine(Engine):
         pipe = self.pipes[voice.lang]
         if voice.mix not in pipe.voices:  # the pipeline looks a voice up by name first: register the mix under its own
             pipe.voices[voice.mix] = sum(w * pipe.load_single_voice(n) for n, w in voice.parts)
+        text = pronounce.for_kokoro(text, british=voice.lang == "b")
         out = [np.array(r.audio, dtype=np.float32).reshape(-1) for r in pipe(text, voice=voice.mix, speed=voice.speed)
                if r.audio is not None]
+        note_mlx_line(self)
         return np.concatenate(out) if out else np.zeros(0, np.float32)
 
 
@@ -517,6 +664,19 @@ class FakeEngine(Engine):
         f0 = 140.0 + zlib.crc32(voice.key.encode()) % 120
         syllables = np.abs(np.sin(np.pi * 4.0 * t)) ** 0.5
         return (0.3 * np.sin(2.0 * np.pi * f0 * t) * syllables).astype(np.float32)
+
+
+class FakeMLXEngine(FakeEngine):
+    """The fake engine run the way an MLX engine runs (tests, as the sidecar backend ``fake-mlx``): MLX imported and
+    its memory capped (``cap_mlx_memory``), the footprint log, no model."""
+    name = "fake-mlx"
+
+    def load(self) -> None:
+        self.caps = cap_mlx_memory()
+
+    def synth(self, text: str, voice: Voice) -> np.ndarray:
+        note_mlx_line(self)
+        return super().synth(text, voice)
 
 
 def write_frame(f, payload: bytes) -> None:
@@ -787,6 +947,7 @@ class TTSService:
         self._voices: "OrderedDict[Tuple[str, int], Dict[str, Voice]]" = OrderedDict()
         self.counts: Dict[str, int] = {}
         self.timeline: Deque[Dict[str, Any]] = deque(maxlen=TIMELINE)
+        self._unaudited: "OrderedDict[str, Dict[str, int]]" = OrderedDict()  # VA8d: per game, words the audit lacks
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> "TTSService":
@@ -848,6 +1009,7 @@ class TTSService:
             row: Dict[str, Any] = {"gid": job.gid, "id": job.line_id, "voice": job.voice.key, "urgent": job.urgent,
                                    "submitted": job.submitted, "started": start}
             if data is None:
+                self._note_words(job)
                 with self.model_lock:
                     t0 = time.perf_counter()
                     before = getattr(self.engine, "fallbacks", 0)
@@ -890,9 +1052,36 @@ class TTSService:
                     del self._jobs[job.key]
             job.done.set()
 
+    def _note_words(self, job: Job) -> None:
+        """VA8d: a line's words that the pronunciation audit never checked, counted per game in the server log (for
+        the next audit: reply-model rewrites can bring new words)."""
+        try:
+            new = pronounce.unaudited(job.text)
+        except Exception:  # noqa: BLE001 - a log line only
+            return
+        if not new:
+            return
+        with self._cv:
+            seen = self._unaudited.setdefault(job.gid, {})
+            self._unaudited.move_to_end(job.gid)
+            while len(self._unaudited) > 256:
+                self._unaudited.popitem(last=False)
+            for w in new:
+                seen[w] = seen.get(w, 0) + 1
+            total = sum(seen.values())
+            self.counts["unaudited"] = self.counts.get("unaudited", 0) + len(new)
+        log.info("TTS game %s line %s: %d word(s) outside the audited lexicon: %s (%d so far in this game)",
+                 job.gid, job.line_id, len(new), " ".join(sorted(set(new))), total)
+
+    def unaudited(self, gid: str) -> Dict[str, int]:
+        """The words outside the audited lexicon that a game's synthesized lines had, with counts."""
+        with self._cv:
+            return dict(self._unaudited.get(gid, {}))
+
     # ------------------------------------------------------------------ cache
     def key(self, gid: str, line_id: int, spoken: str, voice: Voice) -> str:
-        digest = hashlib.sha1(f"{self.engine.name}|{voice.key}|{spoken}".encode()).hexdigest()[:16]
+        # VA8d: the pronunciation version too, so audio made before a pronunciation fix is never served after it
+        digest = hashlib.sha1(f"{self.engine.name}|{pronounce.VERSION}|{voice.key}|{spoken}".encode()).hexdigest()[:16]
         return f"{gid}/{int(line_id)}-{digest}"
 
     def _path(self, key: str) -> Optional[Path]:

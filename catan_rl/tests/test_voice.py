@@ -1620,6 +1620,46 @@ def test_mlx_caps_cap_the_process_and_keep_mlx_lm_from_raising_the_wired_limit(m
     assert f.calls == [("wired", 0), ("cache", 128 << 20), ("memory", 2048 << 20)]
 
 
+def test_mlx_caps_and_the_tts_caps_end_at_the_stricter_limits_in_either_order(monkeypatch):
+    """The web server's caps (mlx_caps: 4 GB) and the MLX voice engines' (tts.cap_mlx_memory: 2 GB) each own their own
+    processes; if both ever ran in one, each limit ends at the lower one, whichever ran first (PM, 2026-12-15 01:40)."""
+    from catan_rl.voice import mlx_caps, tts
+    monkeypatch.setattr(mlx_caps, "STATE", {})
+    monkeypatch.delenv("CATAN_MLX_CACHE_MB", raising=False)
+    monkeypatch.delenv("CATAN_MLX_MEMORY_MB", raising=False)
+    pytest.importorskip("mlx_lm.generate")
+    gen = __import__("importlib").import_module("mlx_lm.generate")
+    for name in ("wired_limit", "maybe_set_recommended_wired_limit"):
+        monkeypatch.setattr(gen, name, getattr(gen, name))
+
+    class Limits:  # MLX's limit setters, which return the previous value (defaults as on this Mac)
+        def __init__(self):
+            self.cache, self.memory, self.wired = 16 << 30, 16 << 30, 12 << 30  # wired as mlx_lm would leave it
+
+        def set_cache_limit(self, n):
+            prev, self.cache = self.cache, n
+            return prev
+
+        def set_memory_limit(self, n):
+            prev, self.memory = self.memory, n
+            return prev
+
+        def get_memory_limit(self):
+            return self.memory
+
+        def set_wired_limit(self, n):
+            prev, self.wired = self.wired, n
+            return prev
+
+    for order in ((tts.cap_mlx_memory, mlx_caps.apply), (mlx_caps.apply, tts.cap_mlx_memory)):
+        mx = Limits()
+        for cap in order:
+            cap(mx)
+        assert (mx.cache, mx.memory, mx.wired) == (256 << 20, 2 << 30, 0)
+    mx = Limits()
+    assert mlx_caps.apply(mx)["memory_mb"] == 4096 and mx.memory == 4 << 30  # alone: its own 4 GB
+
+
 def test_reply_model_and_llm_voice_cap_mlx_before_a_model_loads(monkeypatch, tmp_path):
     """The web server's MLX loaders cap the process first (mlx_caps.apply): the reply model before its weights load,
     the LLM voice backend once its adapter is accepted (its model loads on the first line), never for a refused one."""

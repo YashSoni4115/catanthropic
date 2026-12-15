@@ -101,6 +101,8 @@ def by_engine(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
 
 # ---------------------------------------------------------------------------------------------- the app
 def start_app(engine: str, reply_model: bool, tag: str, accents: str = "v2"):
+    if reply_model and getattr(tts.ENGINES[engine], "uses_mlx", False):  # as start_tts refuses it: one MLX owner a process
+        raise SystemExit(f"{engine} can't run beside the reply model (start_tts refuses it too); use kokoro-sidecar")
     run = OUT / f"{tag}_{engine}_{accents}_{time.strftime('%H%M%S')}"
     replier = None
     if reply_model:

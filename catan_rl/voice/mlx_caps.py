@@ -12,7 +12,7 @@ frees its cache and waits for work in flight before it allocates more; and the w
 ``maybe_set_recommended_wired_limit``, which its batch generator calls) replaced in this process by versions that leave
 it alone. The installed package is not edited, and other copies (``mlx_lm.utils``'s, used by mlx_lm's own server and
 trainer, and mlx_audio's) are left: none of them runs in the web server. The web server's MLX loaders call it (the
-reply model, the LLM voice backend). Its log lines are warnings because the web server configures no logging, so only
+reply model, the LLM voice backend); a cache or memory limit already lower in the process stays. Its log lines are warnings because the web server configures no logging, so only
 warnings and above print.
 """
 from __future__ import annotations
@@ -69,20 +69,29 @@ def no_recommended_wired_limit() -> Optional[int]:
 
 
 def apply(mx=None) -> Dict[str, Any]:
-    """Caps MLX in this process (see the module docstring) and returns what it set. Calling it again re-applies."""
+    """Caps MLX in this process (see the module docstring) and returns the limits in force. It never raises a cache or
+    memory limit that is already lower (``tts.cap_mlx_memory``'s, if an MLX voice engine capped this process first)."""
     if mx is None:
         import mlx.core as mx
     lim = limits()
     before = mx.set_wired_limit(0)
-    mx.set_cache_limit(lim["cache_mb"] * MB)
-    mx.set_memory_limit(lim["memory_mb"] * MB)
+    # A stricter cap already set in this process stays (tts.cap_mlx_memory's 2 GB, if an MLX voice engine loaded here
+    # first): each limit ends at the lower of the two, whichever ran first.
+    eff = {}
+    for key, setter in (("cache_mb", mx.set_cache_limit), ("memory_mb", mx.set_memory_limit)):
+        want = lim[key] * MB
+        prev = setter(want)
+        if isinstance(prev, int) and 0 < prev < want:
+            setter(prev)
+            want = prev
+        eff[key] = want // MB
     # the module itself: ``import mlx_lm.generate as gen`` would bind the package's ``generate`` function instead
     gen = importlib.import_module("mlx_lm.generate")
     gen.wired_limit = wired_limit_unchanged
     gen.maybe_set_recommended_wired_limit = no_recommended_wired_limit
-    STATE.update(lim, wired_mb=0, wired_before_mb=int(before or 0) // MB)
-    log.warning("MLX caps in this process: cache %d MB, memory %d MB, wired limit 0 (was %d MB)", lim["cache_mb"],
-                lim["memory_mb"], STATE["wired_before_mb"])
+    STATE.update(eff, wired_mb=0, wired_before_mb=int(before or 0) // MB)
+    log.warning("MLX caps in this process: cache %d MB, memory %d MB, wired limit 0 (was %d MB)", eff["cache_mb"],
+                eff["memory_mb"], STATE["wired_before_mb"])
     return dict(STATE)
 
 
