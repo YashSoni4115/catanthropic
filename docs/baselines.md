@@ -640,6 +640,8 @@ Not a gate: the integrator runs the VA8 latency and prefetch gates on the merged
 
 Accent tour: `runs/VA8/samples/accent_tour.mp3` (20 voices, 89.9 s, lines within 0.27 dB of each other) and `accent_tour.txt`.
 
+**VA8 default decision rerun (2026-12-15, integrator; pre-registered by the PM on 2026-12-13, run on d7a4a0a with every MLX process capped, accent set v2, the reply model loaded, games with deals on and VA6's rules):** kokoro-sidecar passes all three gates on the first try. Latency under the defined load (every line of prefetch games 301660-301662): synthesis p95 **0.383 s** (110 lines; Kokoro 0.383, Piper 0.152, MeloTTS 0.589 on 10 lines; max 0.775; gate 0.8). Queued lines ready **46 of 47** (0.979; gate 0.95). Lone lines' wait p95 **0.390 s** (63 lines; gate 0.8). The 200 v2 lines at idle app load: p95 0.280 s (reported). 110 of 110 lines with audio, 0 skipped, 0 fallbacks; load 2.7 to 4.0 (1-minute); free memory never under 32%; the reply model ready (MLX peak 2,203 MB, reply p95 0.64 s); 0 crash reports. Two earlier attempts that night were stopped by the PM for memory before the caps (no result). Action: voices on by default in `scripts/play.sh` (kokoro-sidecar). Smoke test with voices on: 3 of 3 (`runs/VA_final_smoke/`).
+
 ### VA8c: the accents Yash picked (accent set v2), test seeds 301700-301799
 
 Branch `voice/accents`, details in docs/voice.md (Spec VA8c, its gate definitions, results and deviations). Accent set v2 is the web server's set for new games; the library default stays v1. Voices: General American and British in Kokoro (as VA8), New York women Piper VCTK p297, Canadian men p302, Australian men p326, Australian women MeloTTS EN-AU (in its own process). Loads are 1-minute averages on the shared M4.
