@@ -35,11 +35,10 @@ test("U2 screenshots: board, port boats, terrain models", async ({ page }) => {
 test("U3: random seat by default, roll and steal effects render", async ({ page }) => {
   const errs: string[] = [];
   page.on("pageerror", (e) => errs.push(String(e)));
-  await page.goto("/?still&seed=300641");
+  await page.goto("/?still&seed=300641&opp=weighted_random");
   await page.evaluate(() => localStorage.clear());
-  await page.goto("/?still&seed=300641");
+  await page.goto("/?still&seed=300641&opp=weighted_random");
   await expect(page.getByTestId("seat")).toHaveValue("r");
-  for (const i of [0, 1, 2]) await page.getByTestId(`opp-${i}`).selectOption("weighted_random");
   await page.getByTestId("start").click();
   await expect(page.getByTestId("setup-modal")).toHaveCount(0);
   const human = await page.evaluate(() => (window as any).__catan.app.state.human as string);
@@ -52,13 +51,12 @@ test("U3: random seat by default, roll and steal effects render", async ({ page 
     app.banner2("Red stole a card from Blue", "", 1700);
   }, human);
   await expect(page.getByTestId("fx-dice")).toBeVisible();
-  await page.waitForTimeout(900);
-  await expect(page.locator(".fx-sum")).toHaveText("6");
+  // poll in the page: the overlay lives ~1.5 s, so a fixed sleep can miss it on a loaded machine
+  await page.waitForFunction(() => document.querySelector(".fx-sum.show")?.textContent === "6", undefined, { polling: 50 });
   await page.screenshot({ path: "/tmp/catan_u3_roll.png" });
   await expect(page.getByTestId("fx-dice")).toHaveCount(0, { timeout: 3000 });
   await page.evaluate(() => (window as any).__catan.app.showDice([3, 4], "BLUE"));
-  await page.waitForTimeout(900);
-  await expect(page.locator(".fx-sum")).toContainText("ROBBER");
+  await page.waitForFunction(() => /ROBBER/.test(document.querySelector(".fx-sum.show")?.textContent ?? ""), undefined, { polling: 50 });
   await page.screenshot({ path: "/tmp/catan_u3_seven.png" });
   expect(errs).toEqual([]);
 });

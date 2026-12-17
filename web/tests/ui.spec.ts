@@ -13,12 +13,13 @@ test.beforeEach(({ page }) => {
 test.afterEach(({ page }) => { expect(errors.get(page)).toEqual([]); });
 
 async function startGame(page: Page, seed: number, seat = 0, fast = true, opp = "weighted_random") {
-  await page.goto(`/?still${fast ? "&fast" : ""}&seed=${seed}`);
+  const url = `/?still${fast ? "&fast" : ""}&seed=${seed}${opp === "L2" ? "" : `&opp=${opp}`}`;
+  await page.goto(url);
   await page.evaluate(() => localStorage.clear());
-  await page.goto(`/?still${fast ? "&fast" : ""}&seed=${seed}`);
+  await page.goto(url);
   await expect(page.getByTestId("setup-modal")).toBeVisible();
+  await expect(page.getByTestId("opponents")).toContainText(`3 × ${opp}`);
   await page.getByTestId("seat").selectOption(String(seat));
-  for (const i of [0, 1, 2]) await page.getByTestId(`opp-${i}`).selectOption(opp);
   await page.getByTestId("start").click();
   await expect(page.getByTestId("setup-modal")).toHaveCount(0);
 }
@@ -190,7 +191,7 @@ async function playToEnd(request: APIRequestContext, seed: number) {
 
 test("game over screen with New game", async ({ page, request }) => {
   const s = await playToEnd(request, 300625);
-  await page.goto(`/?still&fast#g=${s.id}`);
+  await page.goto(`/?still&fast&opp=weighted_random#g=${s.id}`);
   await expect(page.getByTestId("gameover")).toBeVisible();
   await shot(page, "game_over");
   await expect(page.locator("#actionbar button[data-act]:not([data-act=new]):not([disabled])")).toHaveCount(0);
@@ -198,7 +199,6 @@ test("game over screen with New game", async ({ page, request }) => {
   await expect(page.getByTestId("setup-modal")).toBeVisible();
   await page.keyboard.press("Escape"); // not dismissable: the old game is over
   await expect(page.getByTestId("setup-modal")).toBeVisible();
-  for (const i of [0, 1, 2]) await page.getByTestId(`opp-${i}`).selectOption("weighted_random");
   await page.getByTestId("start").click();
   // the old game reports awaiting=over until the new one arrives: wait for the id to change first
   await expect.poll(async () => (await appState(page)).id, { timeout: 15_000 }).not.toBe(s.id);
@@ -246,9 +246,14 @@ test("a scripted human plays through the real UI (board clicks, menus, discard, 
       }
     } else if (g === "discard") {
       await page.getByTestId(`btn-discard-${a.target.id}`).click();
-    } else if (g === "play_dev" || g === "trade") {
-      await page.getByTestId(g === "trade" ? "btn-trade" : "btn-dev").click();
-      await page.getByTestId(`${g === "trade" ? "trade" : "dev"}-${a.index}`).click();
+    } else if (g === "trade") { // bank/port trade in the trade window: offer your cards at the best rate, ask for one
+      const n = Math.min(...s.legal.filter((x: any) => x.group === "trade" && x.target.give === a.target.give).map((x: any) => x.target.n));
+      for (let i = 0; i < n; i++) await page.getByTestId(`hand-${a.target.give}`).click();
+      await page.getByTestId(`want-${a.target.get}`).click();
+      await page.getByTestId("trade-bank").click();
+    } else if (g === "play_dev") {
+      await page.getByTestId("btn-dev").click();
+      await page.getByTestId(`dev-${a.index}`).click();
     } else {
       await page.getByTestId({ roll: "btn-roll", end: "btn-end", buy_dev: "btn-buy" }[g as "roll"]).click();
     }

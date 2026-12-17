@@ -20,6 +20,11 @@ const RES_COLORS: Record<string, string> = {
 const TILE_Y = 0.25;
 const PIECE_Y = TILE_Y + 0.06;
 const HEX_R = 0.78; // hologram footprint radius
+// Hologram boot (seconds): a scan front crosses the table and objects materialize as it passes them.
+const SCAN_R = 8.6, SCAN_T = 1.6, ITEM_T = 0.45, PIECES_AT = 1.0, POP_T = 0.35, BOOT_T = 1.9;
+type Reveal = "rise" | "grow" | "pop" | "show";
+type RevealItem = { o: THREE.Object3D; mode: Reveal; start: number; base: number };
+const backOut = (p: number) => { const q = p - 1; return 1 + 2.70158 * q * q * q + 1.70158 * q * q; };
 
 export interface MarkerSpec { key: string; kind: "node" | "edge" | "tile"; id: number | string; label: string }
 export interface SceneCallbacks {
@@ -402,6 +407,13 @@ export class HoloScene {
   private interacting = false;
   private lastInteract = 0;
   private downAt: { x: number; y: number } | null = null;
+  private bootT0 = 0;
+  private dolly = false;
+  private roomFade: { m: THREE.Material; op: number; at: number; span: number; flare: number }[] = [];
+  private scan!: THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>;
+  private wave: { t0: number; board: boolean; end: number } | null = null;
+  private waveItems: RevealItem[] = [];
+  private revealedId = "";
   private raycaster = new THREE.Raycaster();
   private ro: ResizeObserver;
   private raf = 0;
@@ -410,7 +422,7 @@ export class HoloScene {
   private pulses: { mesh: THREE.Mesh; t0: number; grow?: number }[] = [];
   enabled = true;
 
-  constructor(private container: HTMLElement, private cb: SceneCallbacks, private opts: { drift: boolean }) {
+  constructor(private container: HTMLElement, private cb: SceneCallbacks, private opts: { drift: boolean; intro: boolean }) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -430,7 +442,7 @@ export class HoloScene {
     this.controls.minPolarAngle = 0.12;
     this.controls.maxPolarAngle = 1.2;
     this.controls.autoRotateSpeed = 0.25;
-    this.controls.addEventListener("start", () => { this.interacting = true; this.controls.autoRotate = false; });
+    this.controls.addEventListener("start", () => { this.interacting = true; this.controls.autoRotate = false; this.dolly = false; });
     this.controls.addEventListener("end", () => { this.interacting = false; this.lastInteract = performance.now(); });
 
     this.composer = new EffectComposer(this.renderer);
@@ -452,6 +464,7 @@ export class HoloScene {
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(container);
     this.resize();
+    if (opts.intro) { this.bootT0 = performance.now(); this.dolly = true; this.startWave(false); }
     this.loop();
     loadModels().then((m) => {
       this.models = m;
@@ -482,16 +495,37 @@ export class HoloScene {
     const table = new THREE.Mesh(new THREE.CircleGeometry(8.5, 96),
       new THREE.MeshStandardMaterial({ color: "#04070e", metalness: 0.9, roughness: 0.25, transparent: true, opacity: 0.95 }));
     table.rotation.x = -Math.PI / 2;
+    table.renderOrder = -1; // floor first, else it paints over far-side depthWrite:false overlays (rings, beams)
     this.scene.add(table);
     for (const [r, col, op] of [[8.5, "#25e6ff", 0.45], [8.2, "#a24dff", 0.22], [6.2, "#25e6ff", 0.08]] as const) {
       const ring = new THREE.Mesh(new THREE.RingGeometry(r - 0.03, r, 128),
         new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: op, side: THREE.DoubleSide }));
       ring.rotation.x = -Math.PI / 2; ring.position.y = 0.01;
       this.scene.add(ring);
+      this.roomFade.push({ m: ring.material, op, at: (r / SCAN_R) * SCAN_T, span: 0.35, flare: 0.4 });
     }
     const grid = new THREE.PolarGridHelper(8.4, 12, 8, 64, "#103040", "#0a1a28");
     grid.position.y = 0.005;
+    (grid.material as THREE.LineBasicMaterial).transparent = true;
     this.scene.add(grid);
+    this.roomFade.push({ m: grid.material as THREE.Material, op: 1, at: 0, span: SCAN_T, flare: 0 });
+    this.scan = new THREE.Mesh(new THREE.CircleGeometry(SCAN_R, 128), new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { uR: { value: 0 }, uCore: { value: 0 }, uFade: { value: 0 }, uColor: { value: new THREE.Color("#25e6ff") } },
+      vertexShader: /* glsl */ `
+        varying vec2 vP;
+        void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: /* glsl */ `
+        uniform float uR, uCore, uFade; uniform vec3 uColor; varying vec2 vP;
+        void main() {
+          float d = length(vP);
+          float front = smoothstep(uR - 0.06, uR, d) * (1.0 - smoothstep(uR, uR + 0.02, d));
+          float wake = smoothstep(uR - 1.5, uR, d) * step(d, uR) * (0.08 + 0.05 * sin(d * 38.0));
+          gl_FragColor = vec4(uColor, (1.3 * front + wake + uCore * exp(-d * d * 4.0)) * uFade);
+        }`,
+    }));
+    this.scan.rotation.x = -Math.PI / 2; this.scan.position.y = 0.012; this.scan.visible = false;
+    this.scene.add(this.scan);
   }
 
   private makeRobber(): THREE.Group {
@@ -516,6 +550,8 @@ export class HoloScene {
     this.clearGroup(this.tokenGroup);
     this.tokens = []; this.tileRes.clear(); this.portLabels = []; this.boats = []; this.portPos = [];
     this.nodePos.clear(); this.tilePos.clear();
+    // reveal order: the scan front reaches an object at its distance from the centre, plus a per-part delay
+    const tag = (o: THREE.Object3D, mode: Reveal, at: THREE.Vector3, delay = 0) => { o.userData.reveal = { mode, d: Math.hypot(at.x, at.z), delay }; };
     for (const n of b.nodes) this.nodePos.set(n.id, new THREE.Vector3(n.x, PIECE_Y, n.y));
     for (const t of b.tiles) {
       const g = new THREE.Group();
@@ -539,9 +575,11 @@ export class HoloScene {
         }));
         sp.scale.setScalar(0.5);
         sp.position.set(t.x, 1.0, t.y);
+        tag(sp, "pop", g.position, 0.3);
         this.tokens.push({ sprite: sp, base: 1.0, phase: t.id * 0.7, tileId: t.id });
         this.tokenGroup.add(sp);
       }
+      tag(g, "rise", g.position);
       this.boardGroup.add(g);
     }
     for (const [i, p] of b.ports.entries()) {
@@ -558,21 +596,28 @@ export class HoloScene {
         ship.scale.setScalar(0.5);
         boat.add(ship);
       }
+      // not parented to the rocking boat: the tilt/bob used to dip it below the floor (y=0)
       const wake = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.33, 48), holoMat(col, 0.35, false));
-      wake.rotation.x = -Math.PI / 2; wake.position.y = -0.02;
-      boat.add(wake);
+      wake.rotation.x = -Math.PI / 2;
+      wake.position.set(pos.x, 0.02, pos.z);
+      tag(wake, "grow", pos, 0.1);
+      this.boardGroup.add(wake);
       this.boats.push({ obj: boat, phase: i * 1.3 });
+      tag(boat, "rise", pos);
       this.boardGroup.add(boat);
       // light beam from the deck up to the floating trade hologram
       const top = 0.5 * ((this.models?.ship.h ?? 0.8) + 0.25) + 0.75;
-      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.12, top - 0.35, 16, 1, true), holoMat(col, 0.16, false));
-      beam.position.set(pos.x, 0.35 + (top - 0.35) / 2, pos.z);
+      const bh = top - 0.35;
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.12, bh, 16, 1, true).translate(0, bh / 2, 0), holoMat(col, 0.16, false));
+      beam.position.set(pos.x, 0.35, pos.z);
+      tag(beam, "rise", pos, 0.25);
       this.boardGroup.add(beam);
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({
         map: portTexture(p.ratio === 3 ? null : p.resource, p.ratio), transparent: true, depthWrite: false, depthTest: false, toneMapped: false,
       }));
       sp.scale.setScalar(0.48);
       sp.position.set(pos.x, top, pos.z);
+      tag(sp, "pop", pos, 0.45);
       this.portLabels.push({ sprite: sp, base: top, phase: i * 0.9 });
       this.tokenGroup.add(sp);
       const pts: THREE.Vector3[] = [];
@@ -580,10 +625,17 @@ export class HoloScene {
         const np = this.nodePos.get(n);
         if (np) pts.push(new THREE.Vector3(pos.x, 0.1, pos.z), np.clone());
       }
-      this.boardGroup.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
-        new THREE.LineDashedMaterial({ color: col, transparent: true, opacity: 0.8, dashSize: 0.06, gapSize: 0.05 })).computeLineDistances());
+      const links = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
+        new THREE.LineDashedMaterial({ color: col, transparent: true, opacity: 0.8, dashSize: 0.06, gapSize: 0.05 }));
+      links.computeLineDistances();
+      tag(links, "show", pos, 0.3);
+      this.boardGroup.add(links);
     }
     this.fit();
+    if (this.opts.intro) {
+      if (id !== this.revealedId) { this.revealedId = id; this.startWave(true); }
+      if (this.wave) this.collectReveal(); // also re-collects when the models arrive mid-reveal
+    }
   }
 
   private clearGroup(g: THREE.Group) {
@@ -718,7 +770,7 @@ export class HoloScene {
   }
 
   private pick(e: PointerEvent): THREE.Mesh | null {
-    if (!this.enabled || this.markers.size === 0) return null;
+    if (!this.enabled || !this.markerGroup.visible || this.markers.size === 0) return null;
     const r = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
@@ -801,6 +853,8 @@ export class HoloScene {
       bt.obj.rotation.z = 0.05 * Math.sin(t * 1.3 + bt.phase);
       bt.obj.position.y = 0.03 + 0.015 * Math.sin(t * 1.7 + bt.phase);
     }
+    if (this.bootT0) this.tickBoot(now);
+    if (this.wave) this.tickWave(now);
     this.robber.position.lerp(this.robberTarget, 0.12);
     this.robber.rotation.y = t * 0.8;
     this.pulses = this.pulses.filter((p) => {
@@ -817,6 +871,93 @@ export class HoloScene {
     this.fpsFrames++;
     if (now - this.fpsT0 > 1000) { this.fps = (this.fpsFrames * 1000) / (now - this.fpsT0); this.fpsFrames = 0; this.fpsT0 = now; }
   };
+
+  /** Jump to the end of any running boot animation (the user pressed a key or clicked). */
+  skipIntro() {
+    if (this.bootT0) this.finishBoot();
+    if (this.wave) this.finishWave();
+  }
+
+  private startWave(board: boolean) {
+    const now = performance.now();
+    // a front that has barely left the centre is reused, so a quickly restored game joins the page-open scan
+    if (this.wave && now - this.wave.t0 < 350) this.wave.board = this.wave.board || board;
+    else this.wave = { t0: now, board, end: SCAN_T };
+    this.scan.visible = true;
+  }
+
+  private collectReveal() {
+    const w = this.wave!;
+    this.waveItems = [];
+    for (const o of [...this.boardGroup.children, ...this.tokenGroup.children]) {
+      const r = o.userData.reveal as { mode: Reveal; d: number; delay: number } | undefined;
+      if (!r) continue;
+      const start = (r.d / SCAN_R) * SCAN_T + r.delay;
+      this.waveItems.push({ o, mode: r.mode, start, base: o.scale.x });
+      w.end = Math.max(w.end, start + ITEM_T);
+    }
+    if (w.board) w.end = Math.max(w.end, PIECES_AT + POP_T);
+  }
+
+  private applyReveal(it: RevealItem, te: number) {
+    const p = Math.min(1, Math.max(0, (te - it.start) / ITEM_T));
+    const s = Math.max(1e-3, backOut(p));
+    it.o.visible = p > 0 && !(p > 0.1 && p < 0.18); // one hologram blink as it lands
+    if (it.mode === "rise") it.o.scale.y = s;
+    else if (it.mode === "grow") it.o.scale.setScalar(s);
+    else if (it.mode === "pop") it.o.scale.setScalar(it.base * s);
+  }
+
+  private tickWave(now: number) {
+    const w = this.wave!;
+    const te = (now - w.t0) / 1000;
+    const u = this.scan.material.uniforms;
+    u.uR.value = SCAN_R * Math.min(1, te / SCAN_T);
+    u.uFade.value = 1 - smooth(SCAN_T - 0.35, SCAN_T, te);
+    u.uCore.value = 1.2 * (1 - smooth(0, 0.5, te));
+    for (const it of this.waveItems) this.applyReveal(it, te);
+    if (w.board) {
+      const p = Math.min(1, Math.max(0, (te - PIECES_AT) / POP_T));
+      const s = Math.max(1e-3, backOut(p));
+      this.pieceGroup.visible = this.markerGroup.visible = p > 0;
+      this.pieceGroup.scale.y = s;
+      this.robber.scale.setScalar(s);
+      this.pieceGroup.position.y = PIECE_Y * (1 - s); // pieces grow up from the tile tops
+    }
+    if (te >= w.end) this.finishWave();
+  }
+
+  private finishWave() {
+    for (const it of this.waveItems) this.applyReveal(it, Infinity);
+    this.waveItems = [];
+    this.pieceGroup.visible = this.markerGroup.visible = true;
+    this.pieceGroup.scale.y = 1;
+    this.robber.scale.setScalar(1);
+    this.pieceGroup.position.y = 0;
+    this.scan.visible = false;
+    this.wave = null;
+  }
+
+  /** Page-open only: the floor grid and rings power on behind the front while the camera dollies in. */
+  private tickBoot(now: number) {
+    const te = (now - this.bootT0) / 1000;
+    for (const f of this.roomFade) {
+      const k = smooth(f.at, f.at + f.span, te);
+      f.m.opacity = f.op * k + f.flare * Math.sin(Math.PI * k);
+    }
+    if (this.dolly) {
+      const e = 1 - Math.pow(1 - Math.min(1, te / BOOT_T), 3);
+      const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+      this.camera.position.copy(this.controls.target).addScaledVector(dir, this.fitDist * (1 + 0.3 * (1 - e)));
+    }
+    if (te >= BOOT_T) this.finishBoot();
+  }
+
+  private finishBoot() {
+    for (const f of this.roomFade) f.m.opacity = f.op;
+    if (this.dolly) { this.dolly = false; this.fit(); }
+    this.bootT0 = 0;
+  }
 
   /** Camera close-up on a port boat (screenshots/tests). */
   focusPort(i = 0, dist = 2.2): boolean {
