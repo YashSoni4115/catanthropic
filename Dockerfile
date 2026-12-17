@@ -1,5 +1,5 @@
 # Catanthropic holo table: browser Catan vs L2 and the catanatron bots.
-# Build context needs the engine vendored first:  scripts/vendor_engine.sh  (git archive of the fork @ 4732786)
+# The catanatron engine (our fork, commit in engine/PINNED_COMMIT) lives in engine/.
 # Then:  docker compose up --build   ->  http://localhost:8765
 
 # ---- stage 1: frontend
@@ -18,8 +18,8 @@ WORKDIR /app
 RUN pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2"
 COPY requirements-web.txt ./
 RUN pip install -r requirements-web.txt
-COPY docker/vendor/catanatron /opt/catanatron
-RUN test "$(cut -c1-7 /opt/catanatron/.pinned_commit)" = "4732786" && pip install /opt/catanatron
+COPY engine /opt/catanatron
+RUN pip install /opt/catanatron
 COPY catan_rl ./catan_rl
 COPY --from=web /web/dist ./web/dist
 RUN useradd -m player && mkdir -p /app/runs/web_games && chown -R player /app/runs

@@ -39,4 +39,4 @@ web/dist/
 web/dist-test/
 web/test-results/
 web/playwright-report/
-docker/vendor/
+.codegraph/

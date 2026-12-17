@@ -102,7 +102,7 @@ def main(argv=None) -> dict:
     cfg = PPOConfig(epochs=a.epochs, minibatch=a.minibatch)
     args = {k: v for k, v in vars(a).items() if not (k == "phi" and v is None)}
     config = {**args, "phi_version": phi_version, **phi_meta, "git": _git("."),
-              "fork_git": _git(os.path.expanduser("~/Desktop/catanatron-fork")), "train_seed_base": TRAIN_SEED_BASE}
+              "fork_git": _git("engine"), "train_seed_base": TRAIN_SEED_BASE}
     json.dump(config, open(f"{a.out}/config.json", "w"), indent=1)
     dims = (net.ds, net.da, net.norm, net.db) if net.db else (net.ds, net.da, net.norm)
     past = [net.params()]  # league checkpoints; index 0 = BC init
