@@ -34,7 +34,7 @@ export interface GameState {
   roads: { edge: string; color: string }[]; bank: Record<string, number>; dev_deck: number;
   players: PlayerRow[]; legal: Legal[]; last: { color: string; type: string; dice?: number[]; target?: number | string;
     gains?: Record<string, Record<string, number>>; steal?: { thief: string; victim: string; card: string | null };
-    trade?: TradeDone } | null;
+    trade?: TradeDone; monopoly?: { res: string; total: number } } | null;
   log: LogLine[]; vp_to_win: number;
 }
 
@@ -63,3 +63,7 @@ export const api = {
   trade: (id: string, version: number, body: Record<string, unknown>) =>
     call<GameState>("POST", `/api/games/${id}/trade`, { version, ...body }),
 };
+
+/** Whose turn it is. The server's `current` flips to whoever is answering while a trade or a 7-time threat is open,
+ *  but the turn stays with the player who made the offer, so highlights follow the offerer. */
+export const turnOwner = (s: GameState): string => s.trade?.offerer ?? s.threat?.offerer ?? s.current;

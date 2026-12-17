@@ -36,7 +36,7 @@ fi
 export CATAN_TTS="${CATAN_TTS:-off}"  # TTS is off by default (2026-12-16); opt in with CATAN_TTS=kokoro-sidecar scripts/play.sh
 
 URL="http://127.0.0.1:$PORT/"
-echo "Catanthropic holo table: $URL   (Ctrl-C to stop)"
+echo "Catanthropic: $URL   (Ctrl-C to stop)"
 if [[ $OPEN == 1 ]]; then
   ( for _ in $(seq 1 50); do
       curl -sf "${URL}api/meta" >/dev/null 2>&1 && { open "$URL" 2>/dev/null || xdg-open "$URL" 2>/dev/null || true; break; }

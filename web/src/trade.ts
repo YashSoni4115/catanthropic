@@ -10,6 +10,7 @@ import "./trade.css";
 import type { GameState } from "./api";
 import { type DealPromise, cap, nextPromise, promiseText } from "./deal";
 import { PLAYER_COLORS } from "./scene";
+import { resIcon } from "./icons";
 
 const RES = ["wood", "brick", "sheep", "wheat", "ore"];
 const ICON: Record<string, string> = { wood: "🌲", brick: "🧱", sheep: "🐑", wheat: "🌾", ore: "⛰️" };
@@ -21,7 +22,7 @@ export const cardsText = (c: Record<string, number>) =>
 
 /** A resource card with an optional count badge. */
 export const resCard = (r: string, n: number, attrs: string, label: string) =>
-  `<button class="rcard res-${r}" ${attrs} aria-label="${label}" title="${label}"><span aria-hidden="true">${ICON[r]}</span>${n ? `<b>${n}</b>` : ""}</button>`;
+  `<button class="rcard res-${r}" ${attrs} aria-label="${label}" title="${label}"><span class="rico" aria-hidden="true">${resIcon(r)}</span>${n ? `<b>${n}</b>` : ""}</button>`;
 
 export interface TradeHost {
   send(body: Record<string, unknown>): Promise<void>;

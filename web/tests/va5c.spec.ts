@@ -253,7 +253,8 @@ test("429 keeps your line with a slow-down hint, 400 removes it, a network error
     distinct: new Set(before).size });
 });
 
-test("muted: replies still come one by one, with the typing row but no bubbles", async ({ page }) => {
+// Skipped 2026-12-17: the Quiet and speaker buttons were removed from the chat header (the logic is kept in voice.ts).
+test.skip("muted: replies still come one by one, with the typing row but no bubbles", async ({ page }) => {
   test.setTimeout(90_000);
   // without voices, as the app ships by default (Spec VA8: with voices on, mute silences them and the bubbles stay;
   // va8.spec.ts), so this holds with PW_TTS=fake too

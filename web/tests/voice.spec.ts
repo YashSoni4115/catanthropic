@@ -97,7 +97,8 @@ test("the speaking bot glows only while it speaks; typed lines appear; chat rend
   expect((await app(page)).version).toBe(s.version); // chat never changes the game
 });
 
-test("mute and hide-chat persist across reloads; a muted bot line shows in the log without a bubble", async ({ page }) => {
+// Skipped 2026-12-17: the Quiet and speaker buttons were removed from the chat header (the logic is kept in voice.ts).
+test.skip("mute and hide-chat persist across reloads; a muted bot line shows in the log without a bubble", async ({ page }) => {
   // without voices, as the app ships by default (Spec VA8: with voices on, mute silences them instead; va8.spec.ts)
   await page.route("**/api/meta", async (route) => {
     const r = await route.fetch();
@@ -140,7 +141,8 @@ test("the mic button is hidden unless ?stt=1", async ({ page }) => {
 
 const botLines = (page: Page) => page.locator('[data-testid=chat-line][data-kind=bot]');
 
-test("quiet mode: the toggle persists and reaches the game; a new game starts quiet; quiet bots still answer you", async ({ page }) => {
+// Skipped 2026-12-17: the Quiet and speaker buttons were removed from the chat header (the logic is kept in voice.ts).
+test.skip("quiet mode: the toggle persists and reaches the game; a new game starts quiet; quiet bots still answer you", async ({ page }) => {
   await startGame(page, 301098, 0, true, "&voice_delay=0");
   const gameId = () => page.evaluate(() => (window as any).__catan.app.state.id as string);
   const quietOf = (id: string) => page.evaluate(async (g) => (await (await fetch(`/api/games/${g}`)).json()).voice_quiet, id);

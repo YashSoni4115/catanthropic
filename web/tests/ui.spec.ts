@@ -18,7 +18,7 @@ async function startGame(page: Page, seed: number, seat = 0, fast = true, opp = 
   await page.evaluate(() => localStorage.clear());
   await page.goto(url);
   await expect(page.getByTestId("setup-modal")).toBeVisible();
-  await expect(page.getByTestId("opponents")).toContainText(`3 × ${opp}`);
+  await expect(page.getByTestId("opponents")).toContainText("3 × Catanthropic bots");
   await page.getByTestId("seat").selectOption(String(seat));
   await page.getByTestId("start").click();
   await expect(page.getByTestId("setup-modal")).toHaveCount(0);

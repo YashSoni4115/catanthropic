@@ -1,7 +1,8 @@
 import "./style.css";
-import { api, ApiError, type GameState, type Legal } from "./api";
+import { api, ApiError, turnOwner, type GameState, type Legal } from "./api";
 import { HoloScene, PLAYER_COLORS, type MarkerSpec } from "./scene";
 import { TradeUI, cardsText, resCard } from "./trade";
+import { resIcon, devIcon, uiIcon } from "./icons";
 import { VoiceUI } from "./voice";
 import type { DealPromise } from "./deal";
 import { DevPick, pickOptions, type PickKind } from "./devpick";
@@ -19,12 +20,13 @@ const TRADE_DELAY = FAST ? 10 : 700;
 // roll / steal effect durations (colonist-style: the game pauses for the show)
 const FX_ROLL = FAST ? 60 : 1500;
 const FX_STEAL = FAST ? 60 : 1700;
+const FX_MONO = FAST ? 60 : 3000;
+const RES_COLORS: Record<string, string> = { wood: "#3dffa2", brick: "#ff5a4a", sheep: "#a6ff6b", wheat: "#ffd84d", ore: "#9fd8ff" };
 const RES = ["wood", "brick", "sheep", "wheat", "ore"];
 const RES_ICON: Record<string, string> = { wood: "🌲", brick: "🧱", sheep: "🐑", wheat: "🌾", ore: "⛰️" };
 const DEV_NAME: Record<string, string> = {
   KNIGHT: "Knight", YEAR_OF_PLENTY: "Year of plenty", MONOPOLY: "Monopoly", ROAD_BUILDING: "Road building", VICTORY_POINT: "Victory point",
 };
-const DEV_ICON: Record<string, string> = { KNIGHT: "⚔", YEAR_OF_PLENTY: "✚", MONOPOLY: "◎", ROAD_BUILDING: "⟋", VICTORY_POINT: "★" };
 // Spec UX1: the Play dev menu has one entry per card type; Year of plenty and Monopoly open a picker, the others play at once
 const DEV_PLAYS: { type: string; card: string; id: string; pick?: PickKind }[] = [
   { type: "PLAY_KNIGHT_CARD", card: "KNIGHT", id: "knight" },
@@ -124,20 +126,25 @@ class App {
     this.scene.update(s);
     this.render();
     this.voice.update(s);
-    if (!newGame && prev && s.version > prev.version && s.last) this.playEffects(s);
+    // `last` stays the same action while trade or threat steps bump the version, so play an action's effects only once
+    const fxKey = `${s.id}|${s.turn}|${s.log.at(-1)?.n}|${JSON.stringify(s.last)}`;
+    const fresh = fxKey !== this.fxKey;
+    this.fxKey = fxKey;
+    if (!newGame && prev && fresh && s.version > prev.version && s.last) this.playEffects(s, prev);
     if (s.awaiting === "ai") void this.runAI();
     if (s.done) this.openOver();
   }
 
   // ------------------------------------------------------------------ roll / steal effects
   fxUntil = 0;
+  private fxKey = "";
   fxRoot(): HTMLElement {
     let r = document.getElementById("fx-root");
     if (!r) { r = document.createElement("div"); r.id = "fx-root"; document.body.appendChild(r); }
     return r;
   }
 
-  playEffects(s: GameState) {
+  playEffects(s: GameState, prev?: GameState) {
     const last = s.last!;
     if (last.type === "ROLL" && last.dice) {
       this.fxUntil = performance.now() + FX_ROLL;
@@ -148,25 +155,78 @@ class App {
         let k = 0;
         for (const [c, g] of Object.entries(last.gains || {}))
           for (const [r, n] of Object.entries(g))
-            for (let i = 0; i < n; i++) this.flyCard(RES_ICON[r], null, this.playerAnchor(c, r), k++ * 70, `res-${r}`);
+            for (let i = 0; i < n; i++) this.flyCard(resIcon(r, 24), null, this.playerAnchor(c, r), k++ * 70, `res-${r}`);
       }, FAST ? 0 : 650);
+    } else if (last.type === "PLAY_MONOPOLY" && last.monopoly) {
+      this.playMonopoly(s, prev, last.color, last.monopoly.res, last.monopoly.total);
     } else if (last.trade) {
       const t = last.trade;
       this.fxUntil = performance.now() + FX_STEAL;
       let k = 0;
       for (const [r, n] of Object.entries(t.give))
-        for (let i = 0; i < n; i++) this.flyCard(RES_ICON[r], this.playerAnchor(t.offerer, r), this.playerAnchor(t.partner, r), k++ * 90, `res-${r}`);
+        for (let i = 0; i < n; i++) this.flyCard(resIcon(r, 24), this.playerAnchor(t.offerer, r), this.playerAnchor(t.partner, r), k++ * 90, `res-${r}`);
       for (const [r, n] of Object.entries(t.get))
-        for (let i = 0; i < n; i++) this.flyCard(RES_ICON[r], this.playerAnchor(t.partner, r), this.playerAnchor(t.offerer, r), k++ * 90, `res-${r}`);
+        for (let i = 0; i < n; i++) this.flyCard(resIcon(r, 24), this.playerAnchor(t.partner, r), this.playerAnchor(t.offerer, r), k++ * 90, `res-${r}`);
       const mine = s.human === t.offerer || s.human === t.partner;
       this.banner2(`${this.pname(t.offerer)} traded ${cardsText(t.give)} for ${cardsText(t.get)} with ${this.pname(t.partner)}`, mine ? "good" : "", FX_STEAL);
     } else if (last.steal) {
       const st = last.steal;
       this.fxUntil = performance.now() + FX_STEAL;
       const icon = st.card ? RES_ICON[st.card] : "?";
-      this.flyCard(icon, this.playerAnchor(st.victim, st.card), this.playerAnchor(st.thief, st.card), 250, st.card ? `res-${st.card}` : "back", true);
+      this.flyCard(st.card ? resIcon(st.card, 28) : "?", this.playerAnchor(st.victim, st.card), this.playerAnchor(st.thief, st.card), 250, st.card ? `res-${st.card}` : "back", true);
       const txt = `${this.pname(st.thief)} stole ${st.card ? `${icon} ${st.card}` : "a card"} from ${this.pname(st.victim)}`;
       this.banner2(txt, st.victim === s.human ? "bad" : st.thief === s.human ? "good" : "", FX_STEAL);
+    }
+  }
+
+  /** Monopoly, made loud: the resource blazes in the middle, every victim's cards stream to the player who played it,
+   *  and each victim's row shows what it lost. Who lost how many comes from the public card counts before and after. */
+  playMonopoly(s: GameState, prev: GameState | undefined, thief: string, res: string, total: number) {
+    const dur = FAST ? 60 : FX_MONO;
+    this.fxUntil = performance.now() + dur;
+    const col = RES_COLORS[res] || "#b04dff";
+    const others = s.players.filter((p) => p.color !== thief);
+    let lost = others.map((p) => ({ color: p.color, n: Math.max(0, (prev?.players.find((q) => q.color === p.color)?.cards ?? p.cards) - p.cards) }));
+    if (lost.reduce((a, v) => a + v.n, 0) !== total) { // states skipped: spread the known total instead
+      const each = Math.floor(total / Math.max(1, others.length));
+      lost = others.map((p, i) => ({ color: p.color, n: each + (i < total - each * others.length ? 1 : 0) }));
+    }
+    const root = this.fxRoot();
+    const box = document.createElement("div");
+    box.className = "fx-mono";
+    box.dataset.testid = "fx-monopoly";
+    box.style.setProperty("--mc", col);
+    box.innerHTML = `<div class="mono-ring"></div><div class="mono-ring r2"></div><div class="mono-ico">${resIcon(res, 84)}</div>
+      <div class="mono-title">MONOPOLY</div><div class="mono-sub">${esc(this.pname(thief))} takes every ${esc(res)}: +${total}</div>`;
+    root.appendChild(box);
+    window.setTimeout(() => box.classList.add("out"), dur - (FAST ? 20 : 450));
+    window.setTimeout(() => box.remove(), dur);
+    let k = 0;
+    const dest = this.playerAnchor(thief, res);
+    for (const v of lost) {
+      if (v.n <= 0) continue;
+      const from = this.playerAnchor(v.color, null);
+      for (let i = 0; i < Math.min(v.n, 6); i++) this.flyCard(resIcon(res, 24), from, dest, (FAST ? 0 : 500) + k++ * 130, `res-${res}`);
+      if (from) {
+        const r = from.getBoundingClientRect();
+        const tag = document.createElement("div");
+        tag.className = "fx-tag loss";
+        tag.dataset.testid = "fx-monopoly-loss";
+        tag.textContent = `-${v.n}`;
+        tag.style.left = `${r.right - 64}px`; tag.style.top = `${r.top + r.height / 2}px`;
+        root.appendChild(tag);
+        from.animate([{ background: "rgba(255,59,79,.45)" }, { background: "transparent" }], { duration: FAST ? 40 : 1600, delay: FAST ? 0 : 450 });
+        window.setTimeout(() => tag.remove(), dur);
+      }
+    }
+    if (dest) {
+      const r = dest.getBoundingClientRect();
+      const tag = document.createElement("div");
+      tag.className = "fx-tag gain";
+      tag.textContent = `+${total}`;
+      tag.style.left = `${r.left + r.width / 2}px`; tag.style.top = `${r.top - 6}px`;
+      root.appendChild(tag);
+      window.setTimeout(() => tag.remove(), dur);
     }
   }
 
@@ -211,7 +271,7 @@ class App {
     const b = c(to, { x: innerWidth - 120, y: 120 });
     const card = document.createElement("div");
     card.className = `fx-card ${cls}${big ? " big" : ""}`;
-    card.textContent = icon;
+    card.innerHTML = icon;
     card.style.left = `${a.x}px`; card.style.top = `${a.y}px`;
     root.appendChild(card);
     const dx = b.x - a.x, dy = b.y - a.y, dur = FAST ? 40 : big ? 1100 : 750;
@@ -395,7 +455,7 @@ class App {
       return resCard(r, 0, `data-pick="card" data-r="${r}" data-testid="${pre}-card-${r}" ${ok ? "" : "disabled"}`, label);
     }).join("");
     const slots = p.slots.map((r, i) => r
-      ? `<button class="rcard res-${r} pick-slot" data-pick="slot" data-i="${i}" data-r="${r}" data-testid="${pre}-slot-${i}" aria-label="${r}: click to put it back" title="Put back"><span aria-hidden="true">${RES_ICON[r]}</span></button>`
+      ? `<button class="rcard res-${r} pick-slot" data-pick="slot" data-i="${i}" data-r="${r}" data-testid="${pre}-slot-${i}" aria-label="${r}: click to put it back" title="Put back"><span class="rico" aria-hidden="true">${resIcon(r)}</span></button>`
       : `<span class="pick-slot empty" data-r="" data-testid="${pre}-slot-${i}" role="img" aria-label="Empty slot ${i + 1}"></span>`).join("");
     const take = yop ? "Take" : choice ? `Take all ${choice.res[0]}` : "Take all";
     const pop = $("popover");
@@ -519,12 +579,11 @@ class App {
     this.closePopover();
     this.modalOpen = "setup";
     this.setupDismissable = dismissable && !!this.state && !this.state.done;
-    const opp = OPP === "L2" ? "L2, our best PPO agent" : `${OPP} (test override)`;
     $("modal-root").innerHTML = `<div class="modal" data-testid="setup-modal"><div class="modal-box">
-      <h1>CATANTHROPIC <span>holo table</span></h1>
+      <h1>CATANTHROPIC</h1>
       <p>You vs three AIs. After rolling, click your cards at the bottom to trade with the bank, your ports, or the players; the bots will offer you trades too.</p>
       <label>Your seat (turn order)<select id="seat" data-testid="seat"><option value="r" selected>Random</option>${[0, 1, 2, 3].map((s) => `<option value="${s}">${["1st", "2nd", "3rd", "4th"][s]}</option>`).join("")}</select></label>
-      <div class="modal-row" data-testid="opponents"><span>Opponents</span><b>3 × ${esc(opp)}</b></div>
+      <div class="modal-row" data-testid="opponents"><span>Opponents</span><b>3 × Catanthropic bots</b></div>
       <div class="modal-actions">${this.setupDismissable ? `<button data-modal="cancel" class="ghost">Cancel</button>` : ""}
       <button data-modal="start" data-testid="start" class="primary">Start game</button></div></div></div>`;
     this.render();
@@ -648,9 +707,9 @@ class App {
     this.scene.enabled = can;
     this.scene.setMarkers(this.markerSpecs());
     if (!s) { $("turn-banner").textContent = "No game"; $("actionbar").innerHTML = ""; $("panel").innerHTML = ""; this.trade.render(null); return; }
-    const cur = PLAYER_COLORS[s.current] || "#fff";
+    const cur = PLAYER_COLORS[turnOwner(s)] || "#fff";
     $("turn-banner").innerHTML = `<span class="dot" style="background:${cur};box-shadow:0 0 10px ${cur}"></span>${esc(this.banner())}`;
-    $("dice").innerHTML = this.lastDice ? this.lastDice.map((d) => `<span class="die">${d}</span>`).join("") + `<span class="sum">${this.lastDice[0] + this.lastDice[1]}</span>` : "";
+    $("dice").innerHTML = this.lastDice ? this.lastDice.map((d) => `<span class="die" role="img" aria-label="Die showing ${d}">${PIPS[d].map((on) => `<i class="${on ? "on" : ""}"></i>`).join("")}</span>`).join("") : "";
 
     const b = (act: string, label: string, enabled: boolean, extra = "") =>
       `<button data-act="${act}" data-testid="btn-${act}" ${enabled && can ? "" : "disabled"} ${extra}>${label}</button>`;
@@ -659,16 +718,16 @@ class App {
       const me = s.players.find((p) => p.is_human)!;
       bar = `<span class="bar-label">Discard:</span>` + RES.map((r) => {
         const ok = this.legal("discard").some((a) => a.target?.id === r);
-        return b("discard", `${RES_ICON[r]} ${r} (${me.hand?.[r] ?? 0})`, ok, `data-res="${r}"`).replace(`data-testid="btn-discard"`, `data-testid="btn-discard-${r}"`);
+        return b("discard", `${resIcon(r, 18)} ${r} (${me.hand?.[r] ?? 0})`, ok, `data-res="${r}"`).replace(`data-testid="btn-discard"`, `data-testid="btn-discard-${r}"`);
       }).join("");
     } else {
       const f = this.filter !== "all" ? ` <span class="pill">${this.filter}</span>` : "";
-      bar = b("roll", "🎲 Roll", this.legal("roll").length > 0)
-        + b("build", `⬡ Build${f} ▾`, ["road", "settlement", "city"].some((g) => this.legal(g).length > 0), `aria-haspopup="menu" aria-expanded="false"`)
-        + b("buy", "✦ Buy dev", this.legal("buy_dev").length > 0)
-        + b("dev", "◈ Play dev ▾", this.legal("play_dev").length > 0, `aria-haspopup="menu" aria-expanded="false"`)
-        + b("trade", "⇄ Trade", this.trade.canOpen(s))
-        + b("end", "⏭ End turn", this.legal("end").length > 0);
+      bar = b("roll", `${uiIcon("roll", 18)} Roll`, this.legal("roll").length > 0)
+        + b("build", `${uiIcon("build", 18)} Build${f} ▾`, ["road", "settlement", "city"].some((g) => this.legal(g).length > 0), `aria-haspopup="menu" aria-expanded="false"`)
+        + b("buy", `${uiIcon("buy", 18)} Buy dev`, this.legal("buy_dev").length > 0)
+        + b("dev", `${uiIcon("play", 18)} Play dev ▾`, this.legal("play_dev").length > 0, `aria-haspopup="menu" aria-expanded="false"`)
+        + b("trade", `${uiIcon("trade", 18)} Trade`, this.trade.canOpen(s))
+        + b("end", `${uiIcon("end", 18)} End turn`, this.legal("end").length > 0);
     }
     bar += `<span class="spacer"></span><button data-act="new" data-testid="btn-new" class="ghost" ${this.busy ? "disabled" : ""}>New game</button>`;
     const me = s.players.find((p) => p.is_human)!;
@@ -678,7 +737,7 @@ class App {
       .map(([r, n]) => resCard(r, n, `data-act="card" data-res="${r}" data-testid="hand-${r}" ${tradable ? "" : "disabled"}`,
         tradable ? `Offer 1 ${r} in a trade (you have ${n})` : `${n} ${r}`)).join("");
     const devs = Object.entries(me.dev_hand || {}).filter(([, n]) => n > 0).map(([k, n]) =>
-      `<span class="rcard dev" role="img" aria-label="${DEV_NAME[k] || k} × ${n}" title="${DEV_NAME[k] || k}"><span aria-hidden="true">${DEV_ICON[k] || "?"}</span><b>${n}</b></span>`).join("");
+      `<span class="rcard dev" role="img" aria-label="${DEV_NAME[k] || k} × ${n}" title="${DEV_NAME[k] || k}"><span class="rico" aria-hidden="true">${devIcon(k)}</span><b>${n}</b></span>`).join("");
     const hand = `<div class="dpanel dash-hand" data-testid="hand" aria-label="Your cards">${cards || `<span class="muted">No resource cards</span>`}${
       devs ? `<span class="dash-sep" aria-hidden="true"></span>${devs}` : ""}</div>`;
     // keep an open popover's anchor element alive: only re-render the bar when no popover is open
@@ -689,12 +748,12 @@ class App {
 
     const opps = s.players.map((p) => {
       const c = PLAYER_COLORS[p.color];
-      const badges = (p.longest_road ? `<span class="badge">Longest road</span>` : "") + (p.largest_army ? `<span class="badge">Largest army</span>` : "");
-      return `<li class="${p.color === s.current ? "active" : ""}" data-testid="player-${p.color}"><span class="dot" style="background:${c};box-shadow:0 0 8px ${c}"></span>
+      const badges = (p.longest_road || p.largest_army ? `<span class="awards">${p.longest_road ? `<span class="badge road" title="Longest road (${p.road_length}): +2 VP" data-testid="badge-road">${uiIcon("route", 14)}Longest road</span>` : ""}${p.largest_army ? `<span class="badge army" title="Largest army (${p.knights} knights): +2 VP" data-testid="badge-army">${uiIcon("army", 14)}Largest army</span>` : ""}</span>` : "");
+      return `<li class="${p.color === turnOwner(s) ? "active" : ""}" data-testid="player-${p.color}"><span class="dot" style="background:${c};box-shadow:0 0 8px ${c}"></span>
         <span class="pn">${esc(this.pname(p.color))}</span><span class="vp" title="visible VP">${p.is_human ? `${p.actual_vp}` : p.vp} VP</span>
-        <span class="stats">🂠 ${p.cards} · ✦ ${p.dev_cards} · ⚔ ${p.knights} · ⟋ ${p.road_length}</span>${badges}</li>`;
+        <span class="stats"><span class="st" title="Resource cards">${uiIcon("cards")}${p.cards}</span><span class="st" title="Development cards">${uiIcon("devcard")}${p.dev_cards}</span><span class="st" title="Knights played">${uiIcon("army")}${p.knights}</span><span class="st${p.longest_road ? " held" : ""}" title="Longest road: ${p.road_length} roads in a row">${uiIcon("route")}${p.road_length}</span></span>${badges}</li>`;
     }).join("");
-    const bank = RES.map((r) => `${RES_ICON[r]}${s.bank[r]}`).join(" ") + ` · dev deck ${s.dev_deck}`;
+    const bank = RES.map((r) => `<span class="bk">${resIcon(r, 16)}${s.bank[r]}</span>`).join(" ") + ` · dev deck ${s.dev_deck}`;
     const log = s.log.map((l) => `<li style="--c:${PLAYER_COLORS[l.color]}">${esc(l.text)}</li>`).join("");
     $("panel").innerHTML = `<section><h2>Players <span class="muted">(first to ${s.vp_to_win} VP)</span></h2><ul class="players">${opps}</ul><div class="bank muted">Bank ${bank}</div></section>
       <section class="logsec"><h2>Log</h2><ol class="log" data-testid="log">${log}</ol></section>`;

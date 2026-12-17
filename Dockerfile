@@ -1,4 +1,4 @@
-# Catanthropic holo table: browser Catan vs L2 and the catanatron bots.
+# Catanthropic: browser Catan vs L2 and the catanatron bots.
 # The catanatron engine (our fork, commit in engine/PINNED_COMMIT) lives in engine/.
 # Then:  docker compose up --build   ->  http://localhost:8765
 

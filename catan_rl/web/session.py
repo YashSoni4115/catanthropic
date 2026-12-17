@@ -698,6 +698,7 @@ class GameSession:
         elif t == ActionType.PLAY_MONOPOLY:
             m = next((e for e in events if isinstance(e, ev.MonopolyEvent)), None)
             lines.append(f"{who} played monopoly on {RES_NAME[a.value]}" + (f" and took {m.total}" if m else ""))
+            last["monopoly"] = {"res": RES_NAME[a.value], "total": int(m.total) if m else 0}  # already public in the log line above
         elif t == ActionType.MOVE_ROBBER:
             coord, victim = a.value
             tid = self._tile_ids[coord]

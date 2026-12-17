@@ -1,6 +1,6 @@
 # Catanthropic
 
-Reinforcement learning for Settlers of Catan, plus a browser "holo table" where you can play against the result.
+Reinforcement learning for Settlers of Catan, plus a browser game where you can play against the result.
 
 The final agent, **L2**, is a small PPO policy (per-action scorer, about 116k parameters) trained from a behaviour-cloning warm start with self-play and an alpha_beta league, on top of a deterministic fork of [catanatron](https://github.com/bcollazo/catanatron). It plays from its own per-viewer observation only: it never sees opponents' hands, dev cards or the deck.
 

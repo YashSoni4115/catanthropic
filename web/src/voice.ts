@@ -159,6 +159,9 @@ export class VoiceUI {
   hidden = localStorage.getItem(LS_HIDE) === "1";
   quiet = localStorage.getItem(LS_QUIET) === "1";
 
+  private quietBtn: HTMLButtonElement;
+  private muteBtn: HTMLButtonElement;
+
   constructor(private host: VoiceHost) {
     this.root = document.createElement("section");
     this.root.id = "voice-chat";
@@ -166,10 +169,11 @@ export class VoiceUI {
     const head = document.createElement("header");
     const title = document.createElement("span");
     title.textContent = "Table talk";
-    const quiet = this.button("chat-quiet", "Quiet", () => this.setQuiet(!this.quiet));
-    const mute = this.button("voice-mute", "", () => this.setMuted(!this.muted));
+    // The Quiet and speaker buttons are not shown (2026-12-17); the elements stay as detached state holders so quiet/mute still work from code.
+    this.quietBtn = this.button("chat-quiet", "Quiet", () => this.setQuiet(!this.quiet));
+    this.muteBtn = this.button("voice-mute", "", () => this.setMuted(!this.muted));
     const toggle = this.button("chat-toggle", "", () => this.setHidden(!this.hidden));
-    head.append(title, quiet, mute, this.audio.volumeInput(), toggle);
+    head.append(title, this.audio.volumeInput(), toggle);
     this.list = document.createElement("ol");
     this.list.className = "voice-log";
     this.list.dataset.testid = "chat-log";
@@ -233,7 +237,7 @@ export class VoiceUI {
   setMuted(m: boolean) {
     this.muted = m;
     localStorage.setItem(LS_MUTE, m ? "1" : "0");
-    const b = this.root.querySelector<HTMLButtonElement>("[data-testid=voice-mute]")!;
+    const b = this.muteBtn;
     b.textContent = m ? "🔇" : "🔊";
     b.title = m ? "Unmute bot voices" : "Mute bot voices";
     b.setAttribute("aria-pressed", String(m));
@@ -259,7 +263,7 @@ export class VoiceUI {
     this.quiet = q;
     localStorage.setItem(LS_QUIET, q ? "1" : "0");
     document.cookie = `${QUIET_COOKIE}=${q ? 1 : 0}; path=/; max-age=31536000; SameSite=Lax`;
-    const b = this.root.querySelector<HTMLButtonElement>("[data-testid=chat-quiet]")!;
+    const b = this.quietBtn;
     b.setAttribute("aria-pressed", String(q));
     b.title = q ? "Quiet mode on: bots talk only when you talk to them, about trades with you, nudges and game over"
       : "Quiet mode: bots talk way less";

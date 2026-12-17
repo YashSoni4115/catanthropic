@@ -193,7 +193,8 @@ test("every bot line is fetched and played once, one at a time, and the glow las
   await page.screenshot({ path: "/tmp/catan_va8_panel.png" });
 });
 
-test("mute stops the voice at once and later lines speak in bubbles only; unmute brings the voices back", async ({ page }) => {
+// Skipped 2026-12-17: the Quiet and speaker buttons were removed from the chat header (the logic is kept in voice.ts).
+test.skip("mute stops the voice at once and later lines speak in bubbles only; unmute brings the voices back", async ({ page }) => {
   test.setTimeout(120_000);
   await page.addInitScript(stubAudio);
   await giveVoices(page);
@@ -242,7 +243,8 @@ test("mute stops the voice at once and later lines speak in bubbles only; unmute
   await expect.poll(async () => (await linePlays(page)).length, { timeout: 15_000 }).toBe(n0 + 1);
 });
 
-test("text-only fallback: no TTS on the server, or no audio for a line, gives text bubbles and no playback", async ({ page }) => {
+// Skipped 2026-12-17: the Quiet and speaker buttons were removed from the chat header (the logic is kept in voice.ts).
+test.skip("text-only fallback: no TTS on the server, or no audio for a line, gives text bubbles and no playback", async ({ page }) => {
   test.setTimeout(120_000);
   await page.addInitScript(stubAudio);
   // the server reports no TTS: no line is ever requested

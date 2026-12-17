@@ -10,6 +10,18 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Board, GameState } from "./api";
+import { resIconImageSrc } from "./icons";
+import { turnOwner } from "./api";
+
+// Pieces of the player whose turn it is glow and pulse. Set to false (or open with ?noglow) to switch it off.
+const GLOW_CURRENT_PLAYER = !new URLSearchParams(location.search).has("noglow");
+
+/** How strongly a colour may glow: bright colours (white) blow out under bloom, so they get a gentler glow. */
+function glowK(color: string): number {
+  const c = new THREE.Color(PLAYER_COLORS[color] || "#fff");
+  const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; // linear luminance
+  return Math.min(1, Math.max(0.2, 1.2 - 1.05 * lum));
+}
 
 export const PLAYER_COLORS: Record<string, string> = {
   RED: "#ff3b5c", BLUE: "#3d8bff", ORANGE: "#ff9a2e", WHITE: "#e9f6ff",
@@ -281,24 +293,35 @@ function makeHologram(res: string, seed: number, M: Models | null): THREE.Object
     }
     scatter(["treeA", "treeB"], 9, 0.64, [0.13, 0.2], h, surf("wood", { contour: 0.3 }));
   } else if (res === "wheat") {
-    const ang = R() * Math.PI;
-    const ca = Math.cos(ang), sa = Math.sin(ang);
-    const h = (x: number, z: number) => {
-      const u = x * ca + z * sa;
-      return 0.03 + 0.035 * Math.max(0, Math.sin(u * 42)) ** 0.6 + 0.012 * Math.sin(z * 3 + x * 2);
-    };
-    g.add(new THREE.Mesh(hexField(120, h), surf("wheatfield", { contour: 0.1, opacity: 0.75, wave: 0.004 })));
+    // Smooth, low-frequency swells under a dense stand of real 3D stalks. (The old field had 42-cycle furrows
+    // across a 120-segment grid, which aliased and shimmered under the scanline and contour shading.)
+    const ph = R() * 6;
+    const h = (x: number, z: number) => 0.03 + 0.012 * Math.sin(x * 3 + ph) * Math.cos(z * 2.6 - ph);
+    g.add(new THREE.Mesh(hexField(48, h), surf("wheatfield", { contour: 0, opacity: 0.6, shade: 0.7 })));
+    const tuft = cached(GEO, "wheatTuft", () => {
+      const parts: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < 3; i++) {
+        const a = i * 2.1, lean = 0.1 + 0.05 * i;
+        const stalk = new THREE.CylinderGeometry(0.0035, 0.007, 0.16, 4, 1).translate(0, 0.08, 0);
+        const ear = new THREE.ConeGeometry(0.013, 0.06, 5).translate(0, 0.19, 0);
+        const one = mergeGeometries([stalk, ear])!;
+        one.rotateZ(lean); one.rotateY(a); one.translate(Math.cos(a) * 0.014, 0, Math.sin(a) * 0.014);
+        parts.push(one);
+      }
+      return mergeGeometries(parts)!;
+    });
     const st: THREE.Matrix4[] = [];
-    for (let row = -8; row <= 8; row += 2) {
-      const u = (Math.PI / 2 + row * 2 * Math.PI) / 42;
-      for (let v = -0.65; v <= 0.65; v += 0.075) {
-        const x = u * ca - v * sa, z = u * sa + v * ca;
-        const [cx, cz] = clampToHex(x, z, 0.66);
-        if (cx !== x || cz !== z) continue;
-        st.push(trs(x + (R() - 0.5) * 0.02, h(x, z) - 0.01, z, R() * 6, 0.05 + R() * 0.015));
+    const step = 0.078;
+    let row = 0;
+    for (let z = -0.7; z <= 0.7; z += step, row++) {
+      for (let x = -0.7; x <= 0.7; x += step) {
+        const px = x + (row % 2 ? step / 2 : 0) + (R() - 0.5) * 0.03, pz = z + (R() - 0.5) * 0.03;
+        const [cx, cz] = clampToHex(px, pz, 0.64);
+        if (cx !== px || cz !== pz) continue;
+        st.push(trs(px, h(px, pz) - 0.005, pz, R() * 6, 1, 0.85 + R() * 0.3, 1, (R() - 0.5) * 0.15));
       }
     }
-    if (M) g.add(modelMesh(M, "wheatB", surf("wheat", { contour: 0, wave: 0.02 }), st));
+    g.add(instanced(tuft, surf("wheat", { contour: 0, wave: 0.01, shade: 0.6, opacity: 0.9 }), st));
   } else if (res === "sheep") {
     const ph = R() * 6;
     const h = (x: number, z: number) => 0.06 + 0.06 * Math.sin(x * 4.2 + ph) * Math.cos(z * 3.6 - ph) + 0.025 * Math.sin(x * 9 + z * 7);
@@ -351,7 +374,6 @@ function tokenTexture(n: number): THREE.CanvasTexture {
 
 function pips(n: number) { return 6 - Math.abs(7 - n); }
 
-const RES_ICON: Record<string, string> = { wood: "🌲", brick: "🧱", sheep: "🐑", wheat: "🌾", ore: "⛰️" };
 /** Port hologram: resource icon over the trade ratio, on a dark disc with a resource-coloured rim. */
 function portTexture(resource: string | null, ratio: number): THREE.CanvasTexture {
   const S = 512, cv = document.createElement("canvas");
@@ -362,13 +384,18 @@ function portTexture(resource: string | null, ratio: number): THREE.CanvasTextur
   ctx.fillStyle = "rgba(4,8,16,0.9)"; ctx.fill();
   ctx.lineWidth = S * 0.025; ctx.strokeStyle = col; ctx.stroke();
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.font = `${S * 0.3}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
-  if (resource) ctx.fillText(RES_ICON[resource] || "?", S / 2, S * 0.36);
-  else { ctx.fillStyle = col; ctx.font = `800 ${S * 0.17}px "Helvetica Neue", Arial, sans-serif`; ctx.fillText("ANY", S / 2, S * 0.37); }
+  const iconBox = { x: S * 0.3, y: S * 0.12, w: S * 0.4, h: S * 0.4 };
+  if (!resource) { ctx.fillStyle = col; ctx.font = `800 ${S * 0.17}px "Helvetica Neue", Arial, sans-serif`; ctx.fillText("ANY", S / 2, S * 0.37); }
   ctx.fillStyle = col;
   ctx.font = `800 ${S * 0.22}px "Helvetica Neue", Arial, system-ui, sans-serif`;
   ctx.fillText(`${ratio}:1`, S / 2, S * 0.68);
-  return crispTexture(cv);
+  const tex = crispTexture(cv);
+  if (resource) { // the line icon loads as an image, then is drawn onto the badge
+    const img = new Image();
+    img.onload = () => { ctx.drawImage(img, iconBox.x, iconBox.y, iconBox.w, iconBox.h); tex.needsUpdate = true; };
+    img.src = resIconImageSrc(resource, RES_COLORS[resource] || "#ffffff");
+  }
+  return tex;
 }
 
 export class HoloScene {
@@ -658,11 +685,19 @@ export class HoloScene {
    *  outlined in black so they read clearly against the translucent terrain. */
   update(s: GameState) {
     this.clearGroup(this.pieceGroup);
+    const owner = turnOwner(s); // answering a trade does not move the glow off the player whose turn it is
     const solid = (geo: THREE.BufferGeometry, color: string, parent: THREE.Object3D, pos: THREE.Vector3, rotY = 0) => {
-      const m = new THREE.Mesh(geo, this.pieceMat(color));
+      const active = GLOW_CURRENT_PLAYER && color === owner && !s.done;
+      const m = new THREE.Mesh(geo, this.pieceMat(color, active));
       const o = new THREE.Mesh(geo, this.outlineMat);
       o.scale.setScalar(1.12);
-      for (const x of [m, o]) { x.position.copy(pos); x.rotation.y = rotY; x.renderOrder = 2; parent.add(x); }
+      const parts = [m, o];
+      if (active) { // additive shell around the piece that breathes in the loop
+        const gl = new THREE.Mesh(geo, this.glowMat(color));
+        gl.scale.setScalar(1.5);
+        parts.push(gl);
+      }
+      for (const x of parts) { x.position.copy(pos); x.rotation.y = rotY; x.renderOrder = x === parts[2] ? 3 : 2; parent.add(x); }
     };
     for (const r of s.roads) {
       const [a, b] = r.edge.split("-").map(Number);
@@ -675,7 +710,9 @@ export class HoloScene {
       const g = new THREE.Group();
       g.position.copy(p);
       // ground halo in the owner's colour
-      const halo = new THREE.Mesh(cached(GEO, "halo", () => new THREE.CircleGeometry(0.26, 32)), cached(MAT, `halo:${bd.color}`, () => holoMat(PLAYER_COLORS[bd.color] || "#fff", 0.5, false)));
+      const lit = GLOW_CURRENT_PLAYER && bd.color === owner && !s.done;
+      const halo = new THREE.Mesh(cached(GEO, lit ? "haloLit" : "halo", () => new THREE.CircleGeometry(lit ? 0.42 : 0.26, 32)),
+        lit ? this.glowMat(bd.color, "halo") : cached(MAT, `halo:${bd.color}`, () => holoMat(PLAYER_COLORS[bd.color] || "#fff", 0.5, false)));
       halo.rotation.x = -Math.PI / 2; halo.position.y = 0.01;
       g.add(halo);
       if (bd.kind === "city") {
@@ -698,9 +735,13 @@ export class HoloScene {
   }
 
   private outlineMat = cached(MAT, "outline", () => new THREE.MeshBasicMaterial({ color: "#000000", side: THREE.BackSide }));
-  private pieceMat(color: string) {
+  private pieceMat(color: string, active = false) {
     const c = PLAYER_COLORS[color] || "#fff";
-    return cached(MAT, `piece:${color}`, () => new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.85, metalness: 0.1, roughness: 0.35 }));
+    return cached(MAT, `piece${active ? "Lit" : ""}:${color}`, () => new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: active ? 0.85 + 0.55 * glowK(color) : 0.85, metalness: 0.1, roughness: 0.35 }));
+  }
+  /** Additive glow material for the current player's pieces ("halo" = the ground disc); pulsed in loop(). */
+  private glowMat(color: string, kind = "shell") {
+    return cached(MAT, `glow-${kind}:${color}`, () => holoMat(PLAYER_COLORS[color] || "#fff", (kind === "halo" ? 0.8 : 0.3) * glowK(color), false));
   }
 
   /** Bright expanding rings on every tile that just produced (roll animation). */
@@ -847,6 +888,15 @@ export class HoloScene {
     this.controls.update();
     HOLO_U.uTime.value = t;
     HOLO_U.uFlick.value = 0.94 + 0.06 * Math.sin(t * 37) * Math.sin(t * 3.1) - (Math.sin(t * 0.7) > 0.995 ? 0.15 : 0);
+    if (GLOW_CURRENT_PLAYER) { // the turn glow breathes
+      const br = 0.5 + 0.5 * Math.sin(t * 3.2);
+      for (const [k, m] of Object.entries(MAT)) {
+        const kk = glowK(k.split(":")[1] ?? "");
+        if (k.startsWith("glow-shell:")) (m as THREE.MeshBasicMaterial).opacity = kk * (0.2 + 0.25 * br);
+        else if (k.startsWith("glow-halo:")) (m as THREE.MeshBasicMaterial).opacity = kk * (0.55 + 0.35 * br);
+        else if (k.startsWith("pieceLit:")) (m as THREE.MeshStandardMaterial).emissiveIntensity = 0.85 + kk * (0.35 + 0.5 * br);
+      }
+    }
     for (const k of this.tokens) k.sprite.position.y = k.base + 0.05 * Math.sin(t * 1.4 + k.phase);
     for (const k of this.portLabels) k.sprite.position.y = k.base + 0.04 * Math.sin(t * 1.1 + k.phase);
     for (const bt of this.boats) {
