@@ -4,7 +4,7 @@ Passion project: reinforcement learning for Catan, ending in an LLM post-trained
 
 ## Hard rules (never break)
 - `v1/` is archived and read-only. Never modify it. Before finishing any task, `git status` must show nothing under `v1/`.
-- The engine fork at `~/Desktop/catanatron-fork` (branch `rng-streams`) is untouched except for planned, explicitly requested patches.
+- The engine fork at `engine/` (vendored fork) is untouched except for planned, explicitly requested patches.
 - Never reuse reserved seed ranges: eval 0-124 (training evals 0-62); BC dataset 200000-202999; PPO training from 1,000,000; fresh final eval 5000-5249 (already used to pick checkpoints); B2 validation 6000-6249 and 7000-7099. New experiments need a NEW range, recorded in `docs/baselines.md` before use.
 - Confidence intervals: seed-clustered bootstrap only. Never Wilson (ignores within-seed correlation).
 - Eval protocol: seed x 4 cyclic rotations, each agent plays each seat once per seed, paired dice/board/deck.

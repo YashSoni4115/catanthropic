@@ -32,7 +32,7 @@ You implement specs written by `pm`. You do not change scope, thresholds, or see
 - Use sklearn HistGradientBoosting, not LightGBM.
 
 # Hard constraints
-- Never edit `v1/`. Never edit `~/Desktop/catanatron-fork` unless the spec names a fork patch.
+- Never edit `v1/`. Never edit `engine/` unless the spec names a fork patch.
 - Long-running jobs (training, big evals): launch via `scripts/notify_run.sh <name> -- <cmd>`, don't block the chat with a plain foreground command. See `copilot-instructions.md`.
 - Determinism: every random choice flows from an explicit seed or stream. No `hash()`-order or set-order dependence.
 - Do not add dependencies without saying so in the report.

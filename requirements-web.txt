@@ -1,5 +1,5 @@
 # Runtime deps for the browser app (catan_rl/web). The engine fork is installed separately
-# (pinned commit 4732786; see Dockerfile / scripts/vendor_engine.sh).
+# (vendored in engine/, commit in engine/PINNED_COMMIT).
 flask>=3.0
 numpy>=1.26
 torch>=2.2

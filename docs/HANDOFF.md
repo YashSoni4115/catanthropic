@@ -11,7 +11,7 @@ Gate-based: every experiment has a pre-written pass/fail threshold and a stated 
 ## Repo layout and state
 - `catan_rl/{belief,env,eval,winprob,policy,rl,agents}`, `docs/`, `checkpoints/` (git-ignored), `runs/` (git-ignored).
 - `v1/` is archived, read-only.
-- Engine fork: `~/Desktop/catanatron-fork` branch `rng-streams`, untouched except planned patches.
+- Engine fork: `engine/` (vendored, commit in `engine/PINNED_COMMIT`), untouched except planned patches.
 
 ## What exists
 - TBD (source needed) — `scribe` fill in from `git log` and `docs/baselines.md` on first run.
