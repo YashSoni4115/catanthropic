@@ -33,7 +33,7 @@ fi
 # Voices (Spec VA8): on by default since the VA8 default decision rerun of 2026-12-15 (docs/voice.md, "VA8 status"),
 # where kokoro-sidecar passed the latency and prefetch gates with every MLX process capped. They need the TTS packages
 # (requirements-tts.txt); without them, or with CATAN_TTS=off scripts/play.sh, the chat is text-only.
-export CATAN_TTS="${CATAN_TTS:-kokoro-sidecar}"
+export CATAN_TTS="${CATAN_TTS:-off}"  # TTS is off by default (2026-12-16); opt in with CATAN_TTS=kokoro-sidecar scripts/play.sh
 
 URL="http://127.0.0.1:$PORT/"
 echo "Catanthropic holo table: $URL   (Ctrl-C to stop)"
