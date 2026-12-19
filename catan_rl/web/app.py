@@ -291,7 +291,7 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=os.environ.get("CATAN_WEB_HOST", "127.0.0.1"))
-    ap.add_argument("--port", type=int, default=int(os.environ.get("CATAN_WEB_PORT", "8765")))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("CATAN_WEB_PORT") or os.environ.get("PORT") or "8765"))
     ap.add_argument("--store", default=None)
     ap.add_argument("--dist", default=None, help="built frontend dir (default env CATAN_WEB_DIST or web/dist)")
     ap.add_argument("--deals", default=os.environ.get("CATAN_DEALS", SERVER_DEALS),

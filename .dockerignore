@@ -7,7 +7,8 @@
 .benchmarks
 .pytest_cache
 runs
-checkpoints
+checkpoints/*
+!checkpoints/ppo_FINAL.pt
 v1
 docs
 web/node_modules

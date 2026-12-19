@@ -22,7 +22,7 @@ Full history, gates and every number: [docs/baselines.md](docs/baselines.md).
 scripts/play.sh
 ```
 
-This builds the frontend if it is missing or stale (needs Node.js/npm the first time), starts the server at http://127.0.0.1:8765/ and opens your browser. Requirements: a Python 3.12 venv at `.venv-rl` (`python3.12 -m venv .venv-rl && .venv-rl/bin/pip install ./engine -r requirements-web.txt torch`; the engine fork is vendored in `engine/`), and the L2 weights at `checkpoints/ppo_FINAL.pt` (git-ignored; every UI opponent is L2, so the UI needs them). Options: `--port N`, `--no-open`.
+This builds the frontend if it is missing or stale (needs Node.js/npm the first time), starts the server at http://127.0.0.1:8765/ and opens your browser. Requirements: a Python 3.12 venv at `.venv-rl` (`python3.12 -m venv .venv-rl && .venv-rl/bin/pip install ./engine -r requirements-web.txt torch`; the engine fork is vendored in `engine/`), and the L2 weights at `checkpoints/ppo_FINAL.pt` (included in the repo). Options: `--port N`, `--no-open`.
 
 Pick your seat (turn order). All three opponents are L2, our best agent (the JSON API still accepts value_function, alpha_beta and weighted_random). Games are saved in `runs/web_games/`, so refreshing the page or restarting the server resumes them. UI games use random seeds and are not evaluations.
 
@@ -42,7 +42,7 @@ Not implemented: accounts, human-vs-human.
 docker compose up --build       # http://localhost:8765
 ```
 
-Multi-stage build: Node builds the frontend, then a slim Python image installs CPU torch, Flask and the pinned engine. `./checkpoints` is mounted read-only at runtime (the weights are not in the image or the repo); saved games live in a named volume.
+Multi-stage build: Node builds the frontend, then a slim Python image installs CPU torch, Flask and the pinned engine. The L2 weights are baked into the image; saved games live in a named volume. To put it online, see [docs/deploy.md](docs/deploy.md).
 
 ## Development
 

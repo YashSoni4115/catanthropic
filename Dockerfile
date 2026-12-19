@@ -21,9 +21,11 @@ RUN pip install -r requirements-web.txt
 COPY engine /opt/catanatron
 RUN pip install /opt/catanatron
 COPY catan_rl ./catan_rl
+COPY checkpoints/ppo_FINAL.pt ./checkpoints/ppo_FINAL.pt
 COPY --from=web /web/dist ./web/dist
 RUN useradd -m player && mkdir -p /app/runs/web_games && chown -R player /app/runs
 USER player
-ENV CATAN_WEB_HOST=0.0.0.0 CATAN_WEB_PORT=8765 CATAN_WEB_CHECKPOINT=checkpoints/ppo_FINAL.pt
+# hosts that pick the port set PORT; the spoken voices and the MLX reply model are Mac-only, so both are off here
+ENV CATAN_WEB_HOST=0.0.0.0 CATAN_WEB_CHECKPOINT=checkpoints/ppo_FINAL.pt CATAN_TTS=off CATAN_REPLY_MODEL=off
 EXPOSE 8765
 CMD ["python", "-m", "catan_rl.web.app"]

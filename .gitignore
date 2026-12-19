@@ -31,7 +31,9 @@ __pycache__/
 runs/
 .scratch/
 
-checkpoints/
+checkpoints/*
+# the L2 weights ship with the repo so a fresh clone or a deploy can play
+!checkpoints/ppo_FINAL.pt
 
 # web app (Spec U0)
 web/node_modules/
