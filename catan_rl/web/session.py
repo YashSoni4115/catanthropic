@@ -815,7 +815,8 @@ class GameSession:
 class Store:
     """In-memory sessions plus one JSON file per game (resume across server restarts)."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, max_games: int = 0):
+        self.max_games = max_games  # 0: keep every game; else the least recently played are deleted
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.games: Dict[str, GameSession] = {}
@@ -828,6 +829,17 @@ class Store:
         with self.lock:
             self.games[s.gid] = s
         self.save(s)
+        self._prune()
+
+    def _prune(self) -> None:
+        """Keeps the ``max_games`` most recently saved games, on disk and in memory."""
+        if not self.max_games:
+            return
+        with self.lock:
+            saved = sorted(self.root.glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+            for path in saved[self.max_games:]:
+                path.unlink(missing_ok=True)
+                self.games.pop(path.stem, None)
 
     def save(self, s: GameSession) -> None:
         tmp = self._path(s.gid).with_suffix(".tmp")

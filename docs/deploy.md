@@ -37,4 +37,13 @@ The compose file binds to 127.0.0.1. Put a reverse proxy (Caddy, nginx) or a tun
 
 ## Before sharing a public link
 
-There are no accounts and no limit on how many games a visitor can start.
+There are no accounts. The Docker image sets these guards (change them with env variables, 0 turns one off):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CATAN_NEW_GAMES_PER_HOUR` | 10 | new games per visitor address per hour |
+| `CATAN_NEW_GAMES_PER_DAY` | 500 | new games in total per day |
+| `CATAN_MAX_GAMES` | 300 | games kept; the least recently played are deleted |
+
+The counts reset when the server restarts. The daily limit caps abuse; it does not keep you inside a free tier.
+Responses are gzipped.

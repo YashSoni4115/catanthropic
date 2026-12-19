@@ -16,6 +16,7 @@ from catan_rl.voice import chat_text
 from catan_rl.voice.reply import get_replier, start_replier
 from catan_rl.voice.profile import ACCENT_SETS
 from catan_rl.voice.tts import get_tts, start_tts
+from catan_rl.web.limits import NewGameLimiter, env_int, gzip_response, visitor_of
 from catan_rl.web.session import (CHAT_MAX_CHARS, OPPONENTS, TEST_SEEDS, UX1_DEV_SEEDS, ChatRateLimited, GameSession,
                                   Store, is_test_seed)
 
@@ -36,7 +37,9 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents
     ``accents``: the accent set of new games that don't ask for one (Spec VA8c; None: v1, the library's default).
     ``deal_rules``: Spec VA6b, the deal rules of new games that don't ask for them (None: ``CATAN_DEAL_RULES``, else
     va6)."""
-    store = Store(Path(store_dir or os.environ.get("CATAN_WEB_STORE", ROOT / "runs" / "web_games")))
+    store = Store(Path(store_dir or os.environ.get("CATAN_WEB_STORE", ROOT / "runs" / "web_games")),
+                  max_games=env_int("CATAN_MAX_GAMES"))
+    limiter = NewGameLimiter(env_int("CATAN_NEW_GAMES_PER_HOUR"), env_int("CATAN_NEW_GAMES_PER_DAY"))
     dist = Path(dist_dir or os.environ.get("CATAN_WEB_DIST", ROOT / "web" / "dist")).resolve()  # Flask needs it absolute
     tts = get_tts() if tts == "default" else tts  # Spec VA8: the process's TTS service (None: text-only chat)
     app = Flask(__name__, static_folder=None)
@@ -44,6 +47,8 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents
     app.config["deals"] = deals
     app.config["accents"] = accents
     app.config["deal_rules"] = deal_rules
+    app.config["MAX_CONTENT_LENGTH"] = 64 * 1024  # every request body here is a few hundred bytes
+    app.after_request(lambda r: gzip_response(request, r))
 
     def err(code: int, msg: str):
         r = jsonify({"error": msg})
@@ -112,6 +117,9 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents
                             test_devs=test_devs, deal_rules=deal_rules)
         except (ValueError, TypeError) as e:
             return err(400, str(e))
+        refused = limiter.refuse(visitor_of(request))  # only a valid request counts
+        if refused:
+            return err(429, refused)
         store.put(s)
         attach(s, new=True)  # VA8: the greetings too
         return jsonify(s.payload())
