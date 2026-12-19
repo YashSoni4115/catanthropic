@@ -75,6 +75,3 @@ body[data-voice-fade~="WHITE"]:not([data-speaking~="WHITE"]) [data-testid="playe
   body[data-voice-fade] [data-testid^="player-"] { animation: none !important; }
   .voice-bubble { animation: none; }
 }
-@media (max-width: 820px) {
-  #voice-chat { left: 0; width: auto; }
-}

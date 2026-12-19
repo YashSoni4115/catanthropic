@@ -14,6 +14,7 @@ import { resIconImageSrc } from "./icons";
 import { turnOwner } from "./api";
 
 // Pieces of the player whose turn it is glow and pulse. Set to false (or open with ?noglow) to switch it off.
+const TOUCH_SLOP = 26; // px
 const GLOW_CURRENT_PLAYER = !new URLSearchParams(location.search).has("noglow");
 
 /** How strongly a colour may glow: bright colours (white) blow out under bloom, so they get a gentler glow. */
@@ -816,7 +817,15 @@ export class HoloScene {
     const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
     const hit = this.raycaster.intersectObjects(this.markerGroup.children, false)[0];
-    return (hit?.object as THREE.Mesh) || null;
+    if (hit || e.pointerType !== "touch") return (hit?.object as THREE.Mesh) || null;
+    let best: THREE.Mesh | null = null, bestD = TOUCH_SLOP;
+    const v = new THREE.Vector3();
+    for (const m of this.markerGroup.children as THREE.Mesh[]) {
+      m.getWorldPosition(v).project(this.camera);
+      const d = Math.hypot(r.left + ((v.x + 1) / 2) * r.width - e.clientX, r.top + ((1 - v.y) / 2) * r.height - e.clientY);
+      if (d < bestD) { best = m; bestD = d; }
+    }
+    return best;
   }
 
   private onMove = (e: PointerEvent) => {
@@ -856,7 +865,7 @@ export class HoloScene {
   }
 
   private fit() {
-    const R = 5.6; // board incl. ports
+    const R = this.camera.aspect < 1 ? 4.9 : 5.6; // board incl. ports; a tall screen can crop the margin
     const vf = (this.camera.fov * Math.PI) / 180;
     const hf = 2 * Math.atan(Math.tan(vf / 2) * this.camera.aspect);
     this.fitDist = R / Math.sin(Math.min(vf, hf) / 2);

@@ -140,14 +140,6 @@ select { font: inherit; color: var(--text); background: #08121f; border: 1px sol
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .final li { padding: 3px 0; font-weight: 600; }
 body.ai-turn #actionbar .dash-side button[data-act]:not([data-act="new"]) { filter: grayscale(0.6); }
-@media (max-width: 820px) {
-  #app { grid-template-columns: 1fr; grid-template-rows: 1fr auto 40vh; }
-  #stage { grid-row: 1; }
-  #actionbar { grid-row: 2; }
-  #panel { grid-column: 1; grid-row: 3; }
-  #hud-top { right: 18px; }
-}
-
 /* ---------------------------------------------------------------- boot: HUD scans in on page open (main.ts bootIntro) */
 body.booting #panel { --bd: .25s; --bt: .7s; }
 body.booting #hud-top { --bd: .5s; --bt: .45s; }

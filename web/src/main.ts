@@ -6,6 +6,7 @@ import { resIcon, devIcon, uiIcon } from "./icons";
 import { VoiceUI } from "./voice";
 import type { DealPromise } from "./deal";
 import { DevPick, pickOptions, type PickKind } from "./devpick";
+import { initMobile } from "./mobile";
 
 const params = new URLSearchParams(location.search);
 const FAST = params.has("fast");
@@ -764,4 +765,5 @@ class App {
 }
 
 const app = new App();
+initMobile();
 void app.boot();

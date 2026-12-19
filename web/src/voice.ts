@@ -7,6 +7,7 @@
 // one by one through the same speech queue as event lines. VA8 (voice_audio.ts): with the server's voices on, each line
 // plays its local audio through that queue (fetched when the line is queued), and mute silences the audio only.
 import "./voice.css";
+import { PHONE } from "./mobile";
 import type { GameState } from "./api";
 import { dots, normalize, postChat, SpeechQueue, storedKey, type ChatResult, type Pending, type Typing } from "./chatflow";
 import { AudioSpeechOutput } from "./voice_audio";
@@ -712,8 +713,15 @@ export class VoiceUI {
         if (!box) { b.style.display = "none"; continue; }
         const r = box.getBoundingClientRect();
         b.style.display = "";
-        b.style.right = `${Math.max(8, innerWidth - r.left + 12)}px`;
-        b.style.top = `${r.top + r.height / 2}px`;
+        if (PHONE.matches) { // the players are a strip along the top: the bubble hangs below its chip
+          b.style.right = "auto";
+          b.style.left = `${Math.max(8, Math.min(r.left, innerWidth - b.offsetWidth - 8))}px`;
+          b.style.top = `${r.bottom + 48}px`;
+        } else {
+          b.style.left = "";
+          b.style.right = `${Math.max(8, innerWidth - r.left + 12)}px`;
+          b.style.top = `${r.top + r.height / 2}px`;
+        }
       }
     });
   }
