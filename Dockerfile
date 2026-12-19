@@ -27,7 +27,7 @@ RUN useradd -m player && mkdir -p /app/runs/web_games && chown -R player /app/ru
 USER player
 # hosts that pick the port set PORT; the spoken voices and the MLX reply model are Mac-only, so both are off here
 ENV CATAN_WEB_HOST=0.0.0.0 CATAN_WEB_CHECKPOINT=checkpoints/ppo_FINAL.pt CATAN_TTS=off CATAN_REPLY_MODEL=off
-# public-server guards (catan_rl/web/limits.py); 0 turns one off
-ENV CATAN_NEW_GAMES_PER_HOUR=10 CATAN_NEW_GAMES_PER_DAY=500 CATAN_MAX_GAMES=300
+# no limit on who can play; only old saved games are cleaned up, since a host's disk may count against memory
+ENV CATAN_MAX_GAMES=300
 EXPOSE 8765
 CMD ["python", "-m", "catan_rl.web.app"]

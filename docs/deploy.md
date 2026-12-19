@@ -37,13 +37,13 @@ The compose file binds to 127.0.0.1. Put a reverse proxy (Caddy, nginx) or a tun
 
 ## Before sharing a public link
 
-There are no accounts. The Docker image sets these guards (change them with env variables, 0 turns one off):
+There are no accounts. Nobody is limited by default. These env variables control the guards (0 or unset turns one off):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CATAN_NEW_GAMES_PER_HOUR` | 10 | new games per visitor address per hour |
-| `CATAN_NEW_GAMES_PER_DAY` | 500 | new games in total per day |
-| `CATAN_MAX_GAMES` | 300 | games kept; the least recently played are deleted |
+| `CATAN_NEW_GAMES_PER_HOUR` | off | new games per visitor address per hour |
+| `CATAN_NEW_GAMES_PER_DAY` | off | new games in total per day |
+| `CATAN_MAX_GAMES` | 300 (in the image) | games kept; the least recently played are deleted |
 
-The counts reset when the server restarts. The daily limit caps abuse; it does not keep you inside a free tier.
+The counts reset when the server restarts. Set a budget alert with your host; none of these keep you inside a free tier.
 Responses are gzipped.
