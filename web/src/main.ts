@@ -1,8 +1,8 @@
 import "./style.css";
 import { api, ApiError, turnOwner, type GameState, type Legal } from "./api";
 import { HoloScene, PLAYER_COLORS, type MarkerSpec } from "./scene";
-import { TradeUI, cardsText, resCard } from "./trade";
-import { resIcon, devIcon, uiIcon } from "./icons";
+import { TradeUI, cardsText, resCard, stackClass } from "./trade";
+import { resIcon, resTag, devIcon, uiIcon } from "./icons";
 import { VoiceUI } from "./voice";
 import type { DealPromise } from "./deal";
 import { DevPick, pickOptions, type PickKind } from "./devpick";
@@ -24,11 +24,10 @@ const FX_STEAL = FAST ? 60 : 1700;
 const FX_MONO = FAST ? 60 : 3000;
 const RES_COLORS: Record<string, string> = { wood: "#3dffa2", brick: "#ff5a4a", sheep: "#a6ff6b", wheat: "#ffd84d", ore: "#9fd8ff" };
 const RES = ["wood", "brick", "sheep", "wheat", "ore"];
-const RES_ICON: Record<string, string> = { wood: "🌲", brick: "🧱", sheep: "🐑", wheat: "🌾", ore: "⛰️" };
 const DEV_NAME: Record<string, string> = {
   KNIGHT: "Knight", YEAR_OF_PLENTY: "Year of plenty", MONOPOLY: "Monopoly", ROAD_BUILDING: "Road building", VICTORY_POINT: "Victory point",
 };
-// Spec UX1: the Play dev menu has one entry per card type; Year of plenty and Monopoly open a picker, the others play at once
+// Spec UX1: a development card in your hand is played by clicking it; Year of plenty and Monopoly open a picker, the others play at once
 const DEV_PLAYS: { type: string; card: string; id: string; pick?: PickKind }[] = [
   { type: "PLAY_KNIGHT_CARD", card: "KNIGHT", id: "knight" },
   { type: "PLAY_ROAD_BUILDING", card: "ROAD_BUILDING", id: "road" },
@@ -45,13 +44,11 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface MenuItem { label: string; testid?: string; disabled?: boolean; onSelect: () => void }
-type Filter = "all" | "road" | "settlement" | "city";
 
 class App {
   state: GameState | null = null;
   busy = false; // a request is in flight: every control is locked
   aiLoop = 0; // token of the running AI loop (0 = none)
-  filter: Filter = "all";
   popAnchor: HTMLElement | null = null;
   lastDice: number[] | null = null;
   scene: HoloScene;
@@ -119,26 +116,64 @@ class App {
     localStorage.setItem(LS_KEY, s.id);
     if (location.hash !== `#g=${s.id}`) history.replaceState(null, "", `${location.pathname}${location.search}#g=${s.id}`);
     if (newGame) this.lastDice = null;
+    // `last` stays the same action while trade or threat steps bump the version, so play an action's effects only once
+    const fxKey = `${s.id}|${s.turn}|${s.log.at(-1)?.n}|${JSON.stringify(s.last)}`;
+    const fresh = fxKey !== this.fxKey;
+    this.fxKey = fxKey;
+    const effects = !newGame && !!prev && fresh && s.version > prev.version && !!s.last;
+    // a roll that pays out: keep showing the cards from before it until the dice have landed and the cards flown in
+    clearTimeout(this.holdTimer);
+    this.held = null;
+    const paid = effects && s.last!.type === "ROLL" ? Object.values(s.last!.gains || {}).flatMap((g) => Object.values(g)).reduce((a, n) => a + n, 0) : 0;
+    if (paid) {
+      this.held = prev;
+      const landed = FAST ? 60 : 650 + 750 + (paid - 1) * 70; // dice settle, then the last card's flight (see playEffects)
+      this.holdTimer = window.setTimeout(() => this.release(), landed);
+      this.fxUntil = performance.now() + landed; // the next bot move waits for it too
+    }
     if (s.last?.dice) this.lastDice = s.last.dice;
-    this.filter = "all";
     this.closePopover();
     this.tooltip(null, 0, 0);
     this.scene.setBoard(s.id, s.board);
     this.scene.update(s);
     this.render();
     this.voice.update(s);
-    // `last` stays the same action while trade or threat steps bump the version, so play an action's effects only once
-    const fxKey = `${s.id}|${s.turn}|${s.log.at(-1)?.n}|${JSON.stringify(s.last)}`;
-    const fresh = fxKey !== this.fxKey;
-    this.fxKey = fxKey;
-    if (!newGame && prev && fresh && s.version > prev.version && s.last) this.playEffects(s, prev);
+    if (effects) this.playEffects(s, prev!);
     if (s.awaiting === "ai") void this.runAI();
     if (s.done) this.openOver();
+  }
+
+  /** The dice are done: show the new hand. A card you didn't hold yet slides from where it flew to into its place. */
+  private release() {
+    const s = this.state!, gains = s.last?.gains?.[s.human] || {};
+    const fresh = Object.keys(gains).filter((r) => !document.querySelector(`[data-testid=hand-${r}]`));
+    this.held = null;
+    this.render();
+    const spot = this.newCardSpot();
+    for (const r of fresh) {
+      const el = document.querySelector<HTMLElement>(`[data-testid=hand-${r}]`);
+      if (!el || !spot) continue;
+      const b = el.getBoundingClientRect();
+      el.animate([{ transform: `translate(${spot.x - b.left - b.width / 2}px, ${spot.y - b.top - b.height / 2}px) scale(.65)` }, { transform: "none" }],
+        { duration: FAST ? 40 : 420, easing: "cubic-bezier(.3,.7,.3,1)" });
+    }
+  }
+
+  /** Where a card new to your hand flies first: just left of the Roll button (on a phone, where the buttons sit under
+   * the hand, the hand's right end). */
+  private newCardSpot(): { x: number; y: number } | null {
+    const hand = document.querySelector("[data-testid=hand]")?.getBoundingClientRect();
+    if (!hand) return null;
+    const roll = document.querySelector("[data-testid=btn-roll]")?.getBoundingClientRect();
+    const beside = roll && roll.top < hand.bottom && roll.bottom > hand.top;
+    return { x: (beside ? roll.left : hand.right) - 32, y: hand.top + hand.height / 2 };
   }
 
   // ------------------------------------------------------------------ roll / steal effects
   fxUntil = 0;
   private fxKey = "";
+  private held: GameState | null = null; // the state before a roll, shown while its dice are still in the air
+  private holdTimer = 0;
   fxRoot(): HTMLElement {
     let r = document.getElementById("fx-root");
     if (!r) { r = document.createElement("div"); r.id = "fx-root"; document.body.appendChild(r); }
@@ -148,7 +183,7 @@ class App {
   playEffects(s: GameState, prev?: GameState) {
     const last = s.last!;
     if (last.type === "ROLL" && last.dice) {
-      this.fxUntil = performance.now() + FX_ROLL;
+      this.fxUntil = Math.max(this.fxUntil, performance.now() + FX_ROLL);
       this.showDice(last.dice, last.color);
       const sum = last.dice[0] + last.dice[1];
       window.setTimeout(() => {
@@ -156,7 +191,10 @@ class App {
         let k = 0;
         for (const [c, g] of Object.entries(last.gains || {}))
           for (const [r, n] of Object.entries(g))
-            for (let i = 0; i < n; i++) this.flyCard(resIcon(r, 24), null, this.playerAnchor(c, r), k++ * 70, `res-${r}`);
+            for (let i = 0; i < n; i++) {
+              const fresh = c === s.human && !document.querySelector(`[data-testid=hand-${r}]`);
+              this.flyCard(resIcon(r, 24), null, fresh ? this.newCardSpot() : this.playerAnchor(c, r), k++ * 70, `res-${r}`);
+            }
       }, FAST ? 0 : 650);
     } else if (last.type === "PLAY_MONOPOLY" && last.monopoly) {
       this.playMonopoly(s, prev, last.color, last.monopoly.res, last.monopoly.total);
@@ -169,13 +207,12 @@ class App {
       for (const [r, n] of Object.entries(t.get))
         for (let i = 0; i < n; i++) this.flyCard(resIcon(r, 24), this.playerAnchor(t.partner, r), this.playerAnchor(t.offerer, r), k++ * 90, `res-${r}`);
       const mine = s.human === t.offerer || s.human === t.partner;
-      this.banner2(`${this.pname(t.offerer)} traded ${cardsText(t.give)} for ${cardsText(t.get)} with ${this.pname(t.partner)}`, mine ? "good" : "", FX_STEAL);
+      this.banner2(`${esc(this.pname(t.offerer))} traded ${cardsText(t.give)} for ${cardsText(t.get)} with ${esc(this.pname(t.partner))}`, mine ? "good" : "", FX_STEAL);
     } else if (last.steal) {
       const st = last.steal;
       this.fxUntil = performance.now() + FX_STEAL;
-      const icon = st.card ? RES_ICON[st.card] : "?";
       this.flyCard(st.card ? resIcon(st.card, 28) : "?", this.playerAnchor(st.victim, st.card), this.playerAnchor(st.thief, st.card), 250, st.card ? `res-${st.card}` : "back", true);
-      const txt = `${this.pname(st.thief)} stole ${st.card ? `${icon} ${st.card}` : "a card"} from ${this.pname(st.victim)}`;
+      const txt = `${esc(this.pname(st.thief))} stole ${st.card ? `${resTag(st.card, 26)} ${st.card}` : "a card"} from ${esc(this.pname(st.victim))}`;
       this.banner2(txt, st.victim === s.human ? "bad" : st.thief === s.human ? "good" : "", FX_STEAL);
     }
   }
@@ -260,7 +297,7 @@ class App {
     window.setTimeout(() => { clearInterval(spin); box.remove(); }, FX_ROLL);
   }
 
-  flyCard(icon: string, from: HTMLElement | null, to: HTMLElement | null, delay: number, cls: string, big = false) {
+  flyCard(icon: string, from: HTMLElement | null, to: HTMLElement | { x: number; y: number } | null, delay: number, cls: string, big = false) {
     const root = this.fxRoot();
     const st = $("stage").getBoundingClientRect();
     const c = (el: HTMLElement | null, fb: { x: number; y: number }) => {
@@ -269,7 +306,7 @@ class App {
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     };
     const a = c(from, { x: st.left + st.width / 2, y: st.top + st.height / 2 });
-    const b = c(to, { x: innerWidth - 120, y: 120 });
+    const b = to && !(to instanceof HTMLElement) ? to : c(to, { x: innerWidth - 120, y: 120 });
     const card = document.createElement("div");
     card.className = `fx-card ${cls}${big ? " big" : ""}`;
     card.innerHTML = icon;
@@ -281,14 +318,14 @@ class App {
       { transform: `translate(-50%,-50%) translate(0px,-40px) scale(${big ? 2.2 : 1.5})`, opacity: 1, offset: 0.3 },
       { transform: `translate(-50%,-50%) translate(${dx}px,${dy}px) scale(0.8)`, opacity: 0.9 },
     ], { duration: dur, delay, easing: "cubic-bezier(.3,.7,.3,1)", fill: "both" });
-    anim.onfinish = () => { card.remove(); to?.animate([{ transform: "scale(1.12)", filter: "brightness(1.8)" }, { transform: "scale(1)", filter: "none" }], { duration: 300 }); };
+    anim.onfinish = () => { card.remove(); if (to instanceof HTMLElement) to.animate([{ transform: "scale(1.12)", filter: "brightness(1.8)" }, { transform: "scale(1)", filter: "none" }], { duration: 300 }); };
   }
 
-  banner2(text: string, kind: string, ms: number) {
+  banner2(html: string, kind: string, ms: number) {
     const el = document.createElement("div");
     el.className = `fx-banner ${kind}`;
     el.dataset.testid = "fx-banner";
-    el.textContent = text;
+    el.innerHTML = html;
     this.fxRoot().appendChild(el);
     window.setTimeout(() => el.remove(), ms);
   }
@@ -354,7 +391,6 @@ class App {
     for (const a of this.legal()) {
       const t = a.target;
       if (!t || !["node", "edge", "tile"].includes(t.kind)) continue;
-      if (this.filter !== "all" && a.group !== this.filter) continue;
       const key = `${t.kind}:${t.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -527,7 +563,6 @@ class App {
     if (!$("popover").hidden) { this.closePopover(); return; }
     if (this.trade.building) { this.trade.close(); return; }
     if (this.modalOpen === "setup" && this.setupDismissable) { this.closeModal(); return; }
-    if (this.filter !== "all") { this.filter = "all"; this.render(); }
   }
 
   // ------------------------------------------------------------------ action bar
@@ -549,26 +584,12 @@ class App {
       case "end": one("end"); break;
       case "buy": one("buy_dev"); break;
       case "discard": { const a = this.legal("discard").find((x) => x.target?.id === btn.dataset.res); if (a) void this.submit(a.index); break; }
-      case "build": {
-        const items: MenuItem[] = (["road", "settlement", "city"] as Filter[]).map((g) => ({
-          label: `${g[0].toUpperCase()}${g.slice(1)} (${new Set(this.legal(g).map((a) => a.target?.id)).size} spots)`,
-          testid: `build-${g}`, disabled: this.legal(g).length === 0,
-          onSelect: () => { this.filter = g; this.render(); },
-        }));
-        items.push({ label: "Show all", testid: "build-all", onSelect: () => { this.filter = "all"; this.render(); } });
-        this.openPopover(btn, "Build: legal spots glow on the board", items, btn);
-        break;
-      }
       case "dev": {
-        const plays = this.legal("play_dev");
-        this.openPopover(btn, "Play a development card", DEV_PLAYS.filter((d) => plays.some((a) => a.type === d.type)).map((d) => ({
-          label: DEV_NAME[d.card], testid: `dev-${d.id}`,
-          onSelect: () => {
-            if (d.pick) { this.openPicker(d.pick, btn); return; }
-            const a = this.legal("play_dev").find((x) => x.type === d.type);
-            if (a) void this.submit(a.index);
-          },
-        })), btn);
+        const d = DEV_PLAYS.find((x) => x.card === btn.dataset.card);
+        if (!d || !this.canAct()) return;
+        if (d.pick) { this.openPicker(d.pick, btn); break; }
+        const a = this.legal("play_dev").find((x) => x.type === d.type);
+        if (a) void this.submit(a.index);
         break;
       }
       case "trade": this.trade.open(); break;
@@ -710,7 +731,8 @@ class App {
     if (!s) { $("turn-banner").textContent = "No game"; $("actionbar").innerHTML = ""; $("panel").innerHTML = ""; this.trade.render(null); return; }
     const cur = PLAYER_COLORS[turnOwner(s)] || "#fff";
     $("turn-banner").innerHTML = `<span class="dot" style="background:${cur};box-shadow:0 0 10px ${cur}"></span>${esc(this.banner())}`;
-    $("dice").innerHTML = this.lastDice ? this.lastDice.map((d) => `<span class="die" role="img" aria-label="Die showing ${d}">${PIPS[d].map((on) => `<i class="${on ? "on" : ""}"></i>`).join("")}</span>`).join("") : "";
+    const shown = this.held ?? s; // cards, counts, bank and log
+    if (!this.held) $("dice").innerHTML = this.lastDice ? this.lastDice.map((d) => `<span class="die" role="img" aria-label="Die showing ${d}">${PIPS[d].map((on) => `<i class="${on ? "on" : ""}"></i>`).join("")}</span>`).join("") : "";
 
     const b = (act: string, label: string, enabled: boolean, extra = "") =>
       `<button data-act="${act}" data-testid="btn-${act}" ${enabled && can ? "" : "disabled"} ${extra}>${label}</button>`;
@@ -722,42 +744,45 @@ class App {
         return b("discard", `${resIcon(r, 18)} ${r} (${me.hand?.[r] ?? 0})`, ok, `data-res="${r}"`).replace(`data-testid="btn-discard"`, `data-testid="btn-discard-${r}"`);
       }).join("");
     } else {
-      const f = this.filter !== "all" ? ` <span class="pill">${this.filter}</span>` : "";
       bar = b("roll", `${uiIcon("roll", 18)} Roll`, this.legal("roll").length > 0)
-        + b("build", `${uiIcon("build", 18)} Build${f} ▾`, ["road", "settlement", "city"].some((g) => this.legal(g).length > 0), `aria-haspopup="menu" aria-expanded="false"`)
         + b("buy", `${uiIcon("buy", 18)} Buy dev`, this.legal("buy_dev").length > 0)
-        + b("dev", `${uiIcon("play", 18)} Play dev ▾`, this.legal("play_dev").length > 0, `aria-haspopup="menu" aria-expanded="false"`)
         + b("trade", `${uiIcon("trade", 18)} Trade`, this.trade.canOpen(s))
         + b("end", `${uiIcon("end", 18)} End turn`, this.legal("end").length > 0);
     }
-    bar += `<span class="spacer"></span><button data-act="new" data-testid="btn-new" class="ghost" ${this.busy ? "disabled" : ""}>New game</button>`;
-    const me = s.players.find((p) => p.is_human)!;
+    const me = shown.players.find((p) => p.is_human)!;
     const trading = this.trade.sync(this.modalOpen ? null : s);
     const tradable = can && this.trade.canOpen(s);
     const cards = RES.map((r) => [r, (me.hand?.[r] ?? 0) - (trading ? this.trade.give[r] : 0)] as const).filter(([, n]) => n > 0)
       .map(([r, n]) => resCard(r, n, `data-act="card" data-res="${r}" data-testid="hand-${r}" ${tradable ? "" : "disabled"}`,
         tradable ? `Offer 1 ${r} in a trade (you have ${n})` : `${n} ${r}`)).join("");
-    const devs = Object.entries(me.dev_hand || {}).filter(([, n]) => n > 0).map(([k, n]) =>
-      `<span class="rcard dev" role="img" aria-label="${DEV_NAME[k] || k} × ${n}" title="${DEV_NAME[k] || k}"><span class="rico" aria-hidden="true">${devIcon(k)}</span><b>${n}</b></span>`).join("");
-    const hand = `<div class="dpanel dash-hand" data-testid="hand" aria-label="Your cards">${cards || `<span class="muted">No resource cards</span>`}${
-      devs ? `<span class="dash-sep" aria-hidden="true"></span>${devs}` : ""}</div>`;
+    const devs = Object.entries(me.dev_hand || {}).filter(([, n]) => n > 0).map(([k, n]) => {
+      const d = DEV_PLAYS.find((x) => x.card === k), name = DEV_NAME[k] || k;
+      const face = `<span class="rico" aria-hidden="true">${devIcon(k)}</span><b>${n}</b>`;
+      if (!d) return `<span class="rcard dev${stackClass(n)}" role="img" aria-label="${name} × ${n}" title="${name}">${face}</span>`;
+      const ok = can && this.legal("play_dev").some((a) => a.type === d.type);
+      const tip = ok ? `Play ${name} (you have ${n})` : `${name} × ${n}: can't be played right now`;
+      return `<button class="rcard dev${stackClass(n)}${ok ? " playable" : ""}" data-act="dev" data-card="${k}" data-testid="dev-${d.id}" aria-label="${tip}" title="${tip}" ${ok ? "" : "disabled"}>${face}</button>`;
+    }).join("");
+    const hand = `<div class="dpanel dash-hand" data-testid="hand" aria-label="Your cards">${cards}${
+      devs && cards ? `<span class="dash-sep" aria-hidden="true"></span>` : ""}${devs}</div>`;
     // keep an open popover's anchor element alive: only re-render the bar when no popover is open
     const focused = document.activeElement instanceof HTMLElement && document.activeElement.closest("#actionbar") ? document.activeElement.dataset.testid : undefined;
     if ($("popover").hidden) $("actionbar").innerHTML = `<div class="dash-stack">${trading ? this.trade.panels(s) : ""}${hand}</div>`
       + (trading ? this.trade.column(s) : `<div class="dash-side">${bar}</div>`);
     if (focused) $("actionbar").querySelector<HTMLElement>(`[data-testid="${focused}"]`)?.focus({ preventScroll: true }); // keyboard users keep their place
 
-    const opps = s.players.map((p) => {
+    const opps = shown.players.map((p) => {
       const c = PLAYER_COLORS[p.color];
       const badges = (p.longest_road || p.largest_army ? `<span class="awards">${p.longest_road ? `<span class="badge road" title="Longest road (${p.road_length}): +2 VP" data-testid="badge-road">${uiIcon("route", 14)}Longest road</span>` : ""}${p.largest_army ? `<span class="badge army" title="Largest army (${p.knights} knights): +2 VP" data-testid="badge-army">${uiIcon("army", 14)}Largest army</span>` : ""}</span>` : "");
       return `<li class="${p.color === turnOwner(s) ? "active" : ""}" data-testid="player-${p.color}"><span class="dot" style="background:${c};box-shadow:0 0 8px ${c}"></span>
         <span class="pn">${esc(this.pname(p.color))}</span><span class="vp" title="visible VP">${p.is_human ? `${p.actual_vp}` : p.vp} VP</span>
         <span class="stats"><span class="st" title="Resource cards">${uiIcon("cards")}${p.cards}</span><span class="st" title="Development cards">${uiIcon("devcard")}${p.dev_cards}</span><span class="st" title="Knights played">${uiIcon("army")}${p.knights}</span><span class="st${p.longest_road ? " held" : ""}" title="Longest road: ${p.road_length} roads in a row">${uiIcon("route")}${p.road_length}</span></span>${badges}</li>`;
     }).join("");
-    const bank = RES.map((r) => `<span class="bk">${resIcon(r, 16)}${s.bank[r]}</span>`).join(" ") + ` · dev deck ${s.dev_deck}`;
-    const log = s.log.map((l) => `<li style="--c:${PLAYER_COLORS[l.color]}">${esc(l.text)}</li>`).join("");
+    const bank = RES.map((r) => `<span class="bk">${resIcon(r, 16)}${shown.bank[r]}</span>`).join(" ") + ` · dev deck ${shown.dev_deck}`;
+    const log = shown.log.map((l) => `<li style="--c:${PLAYER_COLORS[l.color]}">${esc(l.text)}</li>`).join("");
     $("panel").innerHTML = `<section><h2>Players <span class="muted">(first to ${s.vp_to_win} VP)</span></h2><ul class="players">${opps}</ul><div class="bank muted">Bank ${bank}</div></section>
-      <section class="logsec"><h2>Log</h2><ol class="log" data-testid="log">${log}</ol></section>`;
+      <section class="logsec"><h2>Log</h2><ol class="log" data-testid="log">${log}</ol></section>
+      <button data-act="new" data-testid="btn-new" class="ghost new-game" ${this.busy ? "disabled" : ""}>New game</button>`;
     const lg = $("panel").querySelector(".log");
     if (lg) lg.scrollTop = lg.scrollHeight;
     this.trade.render(this.modalOpen ? null : s);

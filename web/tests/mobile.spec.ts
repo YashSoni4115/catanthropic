@@ -8,8 +8,9 @@ for (const [name, viewport] of [["portrait", { width: 360, height: 640 }], ["lan
     test("start by touch, controls on screen, chat opens and closes", async ({ page }) => {
       await page.goto("/?fast&noboot");
       await page.getByTestId("start").tap();
-      await expect(page.getByTestId("btn-new")).toBeVisible();
-      for (const id of ["turn-banner", "btn-new", "m-chat", "m-info"]) await expect(page.getByTestId(id)).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId("btn-roll")).toBeVisible();
+      await expect(page.getByTestId("btn-new")).toBeHidden(); // New game is tucked away in the Log sheet
+      for (const id of ["turn-banner", "m-chat", "m-info"]) await expect(page.getByTestId(id)).toBeInViewport({ ratio: 1 });
       await expect(page.locator(".players li")).toHaveCount(4);
       for (const li of await page.locator(".players li").all()) await expect(li).toBeInViewport({ ratio: 1 });
       await expect(page.getByTestId("chat-input")).toBeHidden();
@@ -27,6 +28,7 @@ for (const [name, viewport] of [["portrait", { width: 360, height: 640 }], ["lan
       await page.getByTestId("m-info").tap();
       await expect(page.getByTestId("chat-input")).toBeHidden();
       await expect(page.getByTestId("log")).toBeVisible();
+      await expect(page.getByTestId("btn-new")).toBeVisible();
     });
   });
 }

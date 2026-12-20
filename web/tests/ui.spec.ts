@@ -86,31 +86,9 @@ test("double click on a board spot submits exactly once", async ({ page }) => {
   expect(posts.length).toBe(before + 1);
 });
 
-test("menus close on outside click, Esc and toggle; no stuck open state", async ({ page }) => {
+test("the new-game dialog closes on outside click and Esc", async ({ page }) => {
   await startGame(page, 300622, 0);
   await waitHuman(page);
-  const build = page.getByTestId("btn-build");
-  await expect(build).toBeEnabled();
-  await build.click();
-  await expect(page.getByTestId("popover")).toBeVisible();
-  await expect(build).toHaveClass(/open/);
-  await shot(page, "build_menu");
-  await page.mouse.click(400, 300); // board click outside the menu
-  await expect(page.getByTestId("popover")).toBeHidden();
-  await expect(page.locator("#actionbar button.open")).toHaveCount(0);
-  await build.click();
-  await expect(page.getByTestId("popover")).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByTestId("popover")).toBeHidden();
-  await build.click();
-  await build.click(); // toggle
-  await expect(page.getByTestId("popover")).toBeHidden();
-  await build.click();
-  await page.getByTestId("build-settlement").click();
-  await expect(page.getByTestId("popover")).toBeHidden();
-  await expect(page.locator(".pill")).toHaveText("settlement");
-  await page.keyboard.press("Escape"); // clears the build filter
-  await expect(page.locator(".pill")).toHaveCount(0);
   // the new-game dialog closes on outside click and Esc
   await page.getByTestId("btn-new").click();
   await expect(page.getByTestId("setup-modal")).toBeVisible();
@@ -131,7 +109,6 @@ test("controls are disabled during AI turns and re-enabled after", async ({ page
   await waitHuman(page);
   await expect(page.locator("body")).not.toHaveClass(/ai-turn/);
   expect((await markers(page)).length).toBeGreaterThan(0);
-  await expect(page.getByTestId("btn-build")).toBeEnabled();
   await expect(page.getByTestId("tooltip")).toBeHidden();
   await expect(page.getByTestId("popover")).toBeHidden();
 });
@@ -252,7 +229,6 @@ test("a scripted human plays through the real UI (board clicks, menus, discard, 
       await page.getByTestId(`want-${a.target.get}`).click();
       await page.getByTestId("trade-bank").click();
     } else if (g === "play_dev") {
-      await page.getByTestId("btn-dev").click();
       const kind = a.target?.kind; // UX1: Year of plenty and Monopoly open a picker: pick the cards, then Take
       if (kind === "yop" || kind === "monopoly") {
         const pre = kind === "yop" ? "yop" : "mono";

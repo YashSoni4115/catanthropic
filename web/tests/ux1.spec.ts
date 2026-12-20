@@ -35,7 +35,7 @@ async function rolledTurn(request: APIRequestContext, seed: number) {
 /** Opens the game and returns the indices of every action POST the page makes from then on. */
 async function open(page: Page, id: string): Promise<number[]> {
   await page.goto(`/?still&fast&opp=weighted_random#g=${id}`);
-  await expect(page.getByTestId("btn-dev")).toBeEnabled();
+  await expect(page.getByTestId("dev-yop")).toBeEnabled();
   const posts: number[] = [];
   page.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith("/action")) posts.push(r.postDataJSON().index); });
   return posts;
@@ -46,12 +46,11 @@ const handOf = (page: Page) => page.evaluate(() =>
 const version = (page: Page) => page.evaluate(() => (window as any).__catan.app.state.version as number);
 const yopIndex = (s: any, cards: string) => s.legal.find((a: any) => a.target?.kind === "yop" && a.target.res.join("+") === cards).index;
 
-test("Play dev lists one entry per card; Year of plenty: pick ore then wood, Take, the hand gains exactly them", async ({ page, request }) => {
+test("Each dev card in the hand plays on click; Year of plenty: pick ore then wood, Take, the hand gains exactly them", async ({ page, request }) => {
   const s = await rolledTurn(request, 301910);
   expect(s.legal.filter((a: any) => a.target?.kind === "yop").length).toBe(15);
   const posts = await open(page, s.id);
-  await page.getByTestId("btn-dev").click();
-  await expect(page.locator("#popover .pop-item")).toHaveText(["Knight", "Road building", "Year of plenty", "Monopoly"]);
+  for (const id of ["knight", "road", "yop", "mono"]) await expect(page.getByTestId(`dev-${id}`)).toBeEnabled();
   await page.getByTestId("dev-yop").click();
   await expect(page.getByTestId("yop-picker")).toBeVisible();
   await expect(page.getByTestId("yop-take")).toBeDisabled();
@@ -87,7 +86,7 @@ test("Year of plenty by keyboard, the same resource twice; Escape, Cancel and a 
   const s = await rolledTurn(request, 301911);
   const posts = await open(page, s.id);
   const v0 = await version(page);
-  const pickerOpen = async (item: string) => { await page.getByTestId("btn-dev").click(); await page.getByTestId(item).click(); };
+  const pickerOpen = async (item: string) => { await page.getByTestId(item).click(); };
   await pickerOpen("dev-yop");
   await page.getByTestId("yop-card-brick").click();
   await page.keyboard.press("Escape");
@@ -109,13 +108,8 @@ test("Year of plenty by keyboard, the same resource twice; Escape, Cancel and a 
   expect(posts).toEqual([]);
   expect(await version(page)).toBe(v0);
 
-  // keyboard only: Enter opens the menu, Tab to Year of plenty, Enter; Tab to brick, Enter picks it
-  await page.getByTestId("btn-dev").focus();
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("dev-knight")).toBeFocused();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  await expect(page.getByTestId("dev-yop")).toBeFocused();
+  // keyboard only: Enter on the Year of plenty card opens its picker; Tab to brick, Enter picks it
+  await page.getByTestId("dev-yop").focus();
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("yop-card-wood")).toBeFocused();
   await page.keyboard.press("Tab");
@@ -128,12 +122,9 @@ test("Year of plenty by keyboard, the same resource twice; Escape, Cancel and a 
   await page.keyboard.press("Enter"); // the slot empties and focus goes back to the cards
   await expect(page.getByTestId("yop-slot-0")).toHaveAttribute("data-r", "");
   await expect(page.getByTestId("yop-card-wood")).toBeFocused();
-  await page.keyboard.press("Escape"); // closes without sending, and focus lands back on Play dev
+  await page.keyboard.press("Escape"); // closes without sending, and focus lands back on the card
   await expect(page.getByTestId("popover")).toBeHidden();
-  await expect(page.getByTestId("btn-dev")).toBeFocused();
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("dev-yop")).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("yop-card-wood")).toBeFocused();
   await page.keyboard.press("Tab");
@@ -166,8 +157,6 @@ test("Monopoly: pick a resource, Take all; the log shows the take and the hand g
   const res = RES.filter((r) => held[r]).sort((a, b) => held[b] - held[a])[0];
   expect(held[res]).toBeGreaterThan(0);
   const posts = await open(page, s.id);
-  await page.getByTestId("btn-dev").click();
-  await expect(page.locator("#popover .pop-item")).toHaveText(["Knight", "Road building", "Year of plenty", "Monopoly"]);
   await page.getByTestId("dev-mono").click();
   await expect(page.getByTestId("mono-picker")).toBeVisible();
   await expect(page.getByTestId("mono-take")).toBeDisabled();

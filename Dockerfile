@@ -9,6 +9,8 @@ COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/index.html web/tsconfig.json web/vite.config.ts ./
 COPY web/src ./src
+# the 3D models (mountains, trees, alpacas, ships): without them the deployed board is bare
+COPY web/public ./public
 RUN npm run build
 
 # ---- stage 2: python runtime

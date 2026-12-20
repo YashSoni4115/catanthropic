@@ -43,10 +43,16 @@ const UI_BODY: Record<string, string> = {
   build: `<path d="M3.5 11.2 12 4l8.5 7.2V20h-17z" ${F}/><path d="M10 20v-5.5h4V20"/>`,
   buy: `<rect x="4.5" y="3" width="12.5" height="17" rx="2.3" ${F}/><path d="M20 12v6M17 15h6" transform="translate(-1.5 1.5)"/>`,
   play: `<rect x="4.5" y="3" width="15" height="18" rx="2.5" ${F}/><path d="M10.2 8.5v7l5.6-3.5z"/>`,
+  bank: `<path d="M3 9.5 12 4l9 5.5z" ${F}/><path d="M6 12v5M10 12v5M14 12v5M18 12v5M3.5 20h17"/>`,
+  players: `<circle cx="9" cy="8" r="3.3" ${F}/><path d="M3 20a6 6 0 0 1 12 0z" ${F}/><path d="M15.5 5.2a3.3 3.3 0 0 1 0 5.8M17.5 14.5A6 6 0 0 1 21 20"/>`,
+  deal: `<path d="M6 3h9l4 4v14H6z" ${F}/><path d="m9 14 2.2 2.2L16 11.5"/>`,
   trade: `<path d="M4 8.5h14.5L15 5M20 15.5H5.5L9 19"/>`,
   end: `<path d="M5 5.5 14 12 5 18.5zM18 5v14" ${F}/>`,
 };
 export const uiIcon = (k: string, size = 16) => svg(UI_BODY[k] ?? `<circle cx="12" cy="12" r="6"/>`, size);
+
+/** A resource icon in its own colour, for use inside a line of text. */
+export const resTag = (r: string, size = 18) => `<span class="ri res-${r}" role="img" aria-label="${r}" title="${r}">${resIcon(r, size)}</span>`;
 
 /** A standalone SVG document of a resource icon in a fixed colour, for drawing onto a canvas (the 3D port badges). */
 export const resIconImageSrc = (r: string, color: string) =>

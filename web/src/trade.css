@@ -10,7 +10,7 @@
 /* colonist-style trade window: bank row and offer stack above your hand; bank / players / close column */
 .tw { display: flex; flex-direction: column; gap: 6px; }
 .tw.enter { animation: tradeIn .22s cubic-bezier(.2, 1.4, .4, 1); }
-.tw-bankico { margin-left: auto; font-size: 22px; opacity: .75; }
+.tw-bankico { margin-left: auto; display: grid; place-items: center; opacity: .75; }
 .tw-offer { flex-direction: column; align-items: stretch; gap: 6px; }
 .tw-line { display: flex; align-items: center; gap: 8px; min-height: 58px; }
 .tw-line + .tw-line { border-top: 1px solid rgba(37, 230, 255, .12); padding-top: 6px; }

@@ -240,26 +240,50 @@ function makeHologram(res: string, seed: number, M: Models | null): THREE.Object
     for (const [nm, mats] of by) g.add(modelMesh(M, nm, mat, mats));
   };
   if (res === "brick") {
-    // Terraced clay canyon: meandering axis, narrow floor, 4 steep steps up to a plateau.
-    const ph = R() * 6, ang = R() * Math.PI;
-    const ca = Math.cos(ang), sa = Math.sin(ang);
-    const h = (x0: number, z0: number) => {
-      const x = x0 * ca - z0 * sa, z = x0 * sa + z0 * ca;
-      const d = Math.abs(x - 0.12 * Math.sin(z * 4.2 + ph));
-      const u = Math.min(1, Math.max(0, (d - 0.06) / 0.4));
-      const steps = 4, s = u * steps, k = Math.floor(s);
-      const terr = (k + smooth(0.55, 0.85, s - k)) / steps;
-      const n = 0.012 * Math.sin(x * 23 + z * 17 + ph) * Math.sin(z * 31);
-      return 0.02 + 0.36 * Math.min(1, terr) + (u > 0.02 ? n : 0);
+    // A brickyard: stepped stacks of bricks and a kiln with a chimney on a low clay floor.
+    const ph = R() * 6;
+    const h = (x: number, z: number) => 0.025 + 0.012 * Math.sin(x * 6 + ph) * Math.cos(z * 5 - ph);
+    g.add(new THREE.Mesh(hexField(40, h), surf("brickground", { contour: 0.3, opacity: 0.45, shade: 1 })));
+    const BW = 0.175, BH = 0.085, BD = 0.095, GAP = 0.012;
+    const brick = cached(GEO, "brick", () => new THREE.BoxGeometry(BW, BH, BD).translate(0, BH / 2, 0));
+    const bricks: THREE.Matrix4[] = [];
+    const a0 = R() * Math.PI * 2;
+    /** A stepped wall of bricks in running bond, centred at (cx, cz) and running along ry. */
+    const wall = (cx: number, cz: number, ry: number, base: number, rows: number) => {
+      for (let row = 0; row < rows; row++) {
+        for (let i = 0; i < base - row; i++) {
+          const u = (i - (base - row - 1) / 2) * (BW + GAP); // each row is half a brick off the one below
+          bricks.push(trs(cx + Math.cos(ry) * u, 0.035 + row * (BH + GAP), cz - Math.sin(ry) * u, ry, 1));
+        }
+      }
     };
-    g.add(new THREE.Mesh(hexField(110, h), surf("brick", { strata: 1, contour: 0.15, opacity: 0.9 })));
-    const axisD = (x0: number, z0: number) => {
-      const x = x0 * ca - z0 * sa, z = x0 * sa + z0 * ca;
-      return Math.abs(x - 0.12 * Math.sin(z * 4.2 + ph));
-    };
-    // boulders on the canyon floor, clay hills on the plateau rims
-    scatter(["rockA", "rockB", "rockC", "rockE"], 9, 0.6, [0.07, 0.13], h, surf("brickrock", { strata: 0.5, contour: 0 }), (x, z) => axisD(x, z) < 0.09);
-    scatter(["hillA", "hillB"], 3, 0.6, [0.22, 0.3], h, surf("brickhill", { strata: 1, contour: 0.2 }), (x, z) => axisD(x, z) > 0.5);
+    [[0, 4, 3], [2.3, 3, 3]].forEach(([da, base, rows]) => {
+      const a = a0 + da;
+      wall(Math.cos(a) * 0.38, Math.sin(a) * 0.38, Math.PI / 2 - a, base, rows);
+    });
+    const brickMat = cached(MAT, "brickface", () => holoSurface("#ff7a52", { contour: 0, opacity: 0.95 }));
+    g.add(instanced(brick, brickMat, bricks));
+    const kiln = cached(GEO, "kiln", () => {
+      const drum = new THREE.CylinderGeometry(0.14, 0.16, 0.12, 14).translate(0, 0.06, 0);
+      const dome = new THREE.SphereGeometry(0.14, 14, 6, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, 0.12, 0);
+      const chimney = new THREE.CylinderGeometry(0.035, 0.05, 0.26, 8).translate(0.085, 0.27, 0);
+      return mergeGeometries([drum, dome, chimney])!;
+    });
+    const ka = a0 + 4.2;
+    g.add(instanced(kiln, surf("brickkiln", { strata: 0.8, contour: 0.2, opacity: 0.9 }), [trs(Math.cos(ka) * 0.37, 0.03, Math.sin(ka) * 0.37, -ka, 1.25)]));
+    // loose bricks lying about
+    const loose: THREE.Matrix4[] = [];
+    for (let i = 0; i < 5; i++) {
+      const [x, z] = inHex(R, 0.6);
+      if (Math.hypot(x, z) > 0.18) continue;
+      loose.push(trs(x, h(x, z), z, R() * 6, 0.8));
+    }
+    // bright outlines, so each brick reads on its own from the default camera
+    const edges = new THREE.EdgesGeometry(brick);
+    const outline = mergeGeometries([...bricks, ...loose].map((m) => edges.clone().applyMatrix4(m)))!;
+    edges.dispose();
+    g.add(new THREE.LineSegments(outline, cached(MAT, "brickedge", () => new THREE.LineBasicMaterial({ color: "#ffd2bd", transparent: true, opacity: 0.85 }))));
+    if (loose.length) g.add(instanced(brick, brickMat, loose));
   } else if (res === "ore") {
     // Real mountain models: one tall massif in the middle, two smaller peaks, scree around them.
     const h = (x: number, z: number) => 0.02 + 0.015 * Math.abs(Math.sin(x * 13 + seed) * Math.sin(z * 11));

@@ -70,22 +70,37 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 .log li { padding: 2px 0 2px 8px; border-left: 2px solid var(--c, var(--cyan)); margin-bottom: 2px; white-space: pre-wrap; }
 #actionbar { grid-column: 1; grid-row: 2; z-index: 6; display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin: 0 16px 14px; }
 #actionbar:empty { display: none; }
-#actionbar .spacer { flex: 1; }
 .dash-stack { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.dpanel, .dash-side { min-height: 74px; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; backdrop-filter: blur(6px); }
-.dpanel { display: flex; align-items: center; gap: 8px; }
-.dash-hand { flex-wrap: wrap; }
-.dash-sep { width: 1px; align-self: stretch; margin: 2px 4px; background: var(--line); }
-.dash-side { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.dpanel { min-height: 74px; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; backdrop-filter: blur(6px);
+  display: flex; align-items: center; gap: 8px; }
+/* your hand and the action buttons sit straight on the table, with no box behind them */
+.dash-hand { flex-wrap: wrap; min-height: 96px; align-items: flex-end; justify-content: flex-end; gap: 10px; padding: 10px 8px 0 0; background: none; border: 0; backdrop-filter: none; }
+.dash-sep { width: 1px; height: 70px; align-self: flex-end; margin: 0 4px 6px; background: var(--line); }
+.dash-side:not(.tw-col) { display: flex; flex: 0 1 460px; gap: 8px; align-items: stretch; flex-wrap: wrap; min-height: 74px; }
+.dash-side:not(.tw-col) button { flex: 1 1 0; min-width: 92px; min-height: 74px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  font-size: 14px; background: var(--panel); border-radius: 8px; }
+.dash-side:not(.tw-col) button .ico { width: 26px; height: 26px; }
+.dash-side:not(.tw-col) .bar-label { flex-basis: 100%; }
+.tw-col { display: flex; align-items: center; gap: 8px; }
+/* only the cards and buttons catch the pointer: the empty table around them still drags the board */
+#actionbar, .dash-stack, .dash-hand, .dash-side { pointer-events: none; }
+#actionbar button, .dash-hand > *, .tw { pointer-events: auto; }
 /* resource and dev cards (dashboard hand, trade window): colour per resource, count badge top-right */
 .rcard {
   --rc: var(--cyan); --rbg: linear-gradient(165deg, color-mix(in srgb, var(--rc) 42%, #0b1626), #0b1626 78%);
-  position: relative; flex: none; width: 40px; height: 56px; padding: 0; display: grid; place-items: center; font-size: 22px; line-height: 1;
+  --stack: 0 0 transparent; --edge: color-mix(in srgb, var(--rc) 75%, #0b1626);
+  position: relative; flex: none; width: 46px; height: 66px; padding: 0 0 14px; display: grid; place-items: center; font-size: 22px; line-height: 1;
   color: #fff; background: var(--rbg); border: 1px solid var(--rc); border-radius: 6px;
-  box-shadow: 0 0 10px color-mix(in srgb, var(--rc) 30%, transparent); transition: transform .12s, box-shadow .12s;
+  box-shadow: var(--stack), 0 0 10px color-mix(in srgb, var(--rc) 30%, transparent); transition: transform .12s, box-shadow .12s;
 }
-.rcard b { position: absolute; top: -7px; right: -7px; min-width: 19px; height: 19px; padding: 0 4px; border-radius: 10px;
-  font: 700 11px/17px var(--font-body); font-variant-numeric: tabular-nums; color: #fff; background: #06101e; border: 1px solid var(--rc); }
+/* the edges of the cards behind: a dark gap, then an outline, up and to the right */
+.rcard.stack2 { --stack: 4px -4px 0 -1px #0b1626, 4px -4px 0 0 var(--edge); margin-right: 4px; }
+.rcard.stack3 { --stack: 4px -4px 0 -1px #0b1626, 4px -4px 0 0 var(--edge), 8px -8px 0 -1px #0b1626, 8px -8px 0 0 var(--edge); margin-right: 8px; }
+.rcard b { position: absolute; left: 0; right: 0; bottom: 5px; font: 700 13px/1 var(--font-body); font-variant-numeric: tabular-nums; color: #fff; }
+.rcard:not(:has(b)) { padding-bottom: 0; }
+.dash-hand .rcard { width: 60px; height: 86px; padding-bottom: 18px; border-radius: 8px; }
+.dash-hand .rcard .rico .ico { width: 36px; height: 36px; }
+.dash-hand .rcard b { font-size: 16px; bottom: 7px; }
 .rcard.res-wood { --rc: #3dffa2; } .rcard.res-brick { --rc: #ff5a4a; } .rcard.res-sheep { --rc: #a6ff6b; }
 .rcard.res-wheat { --rc: #ffd84d; } .rcard.res-ore { --rc: #9fd8ff; } .rcard.dev { --rc: #8b5cf6; font: 400 20px var(--font-display); }
 .rcard .rico { display: grid; color: var(--rc); filter: drop-shadow(0 0 4px color-mix(in srgb, var(--rc) 70%, transparent)); }
@@ -94,8 +109,17 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 .bank .ico { color: var(--text); opacity: .85; }
 .fx-card .ico { display: block; }
 button .ico { vertical-align: -4px; }
-button.rcard:hover:not([disabled]) { transform: translateY(-4px); background: var(--rbg); box-shadow: 0 0 18px var(--rc); }
+button.rcard:hover:not([disabled]) { transform: translateY(-4px); background: var(--rbg); box-shadow: var(--stack), 0 0 18px var(--rc); }
 .rcard[disabled] { opacity: 1; cursor: default; }
+.rcard.dev.playable { background: var(--rbg); box-shadow: var(--stack), 0 0 14px var(--rc); cursor: pointer; }
+.rcard.dev .ico { color: #fff; }
+/* resource icons inside a line of text (trade offers, banners), centred on the line */
+.ri { display: inline-flex; vertical-align: middle; position: relative; top: -0.08em; color: var(--rc); }
+.ri .ico, .tw-btn .ico, .tw-who .ico, .tw-bankico .ico { display: block; }
+.ri.res-wood { --rc: #3dffa2; } .ri.res-brick { --rc: #ff5a4a; } .ri.res-sheep { --rc: #a6ff6b; } .ri.res-wheat { --rc: #ffd84d; } .ri.res-ore { --rc: #9fd8ff; }
+.rq { display: inline-block; white-space: nowrap; } .rq .ri { margin-left: 3px; }
+.deal-promise .ico { vertical-align: middle; }
+#panel .new-game { flex: none; align-self: flex-end; font-size: 11px; padding: 3px 10px; color: var(--muted); }
 .bar-label { color: var(--cyan); text-transform: uppercase; font-size: 12px; letter-spacing: 0.12em; }
 button {
   font: inherit; color: var(--text); background: rgba(37, 230, 255, 0.08); border: 1px solid var(--line);
@@ -107,7 +131,6 @@ button[disabled] { opacity: 0.35; cursor: not-allowed; }
 button.open { background: rgba(176, 77, 255, 0.25); border-color: var(--violet); }
 button.primary { border-color: var(--cyan); background: rgba(37, 230, 255, 0.2); }
 button.ghost { background: transparent; }
-.pill { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: var(--violet); color: #06101e; font-weight: 700; }
 #popover {
   position: fixed; z-index: 20; min-width: 220px; max-height: 60vh; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 8px;
   background: rgba(8, 16, 32, 0.95); border: 1px solid var(--violet); border-radius: 6px; box-shadow: 0 0 24px rgba(176, 77, 255, 0.35);
@@ -121,7 +144,7 @@ button.ghost { background: transparent; }
 .pick-cards, .pick-slots { display: flex; gap: 8px; }
 .pick-slots { padding: 6px; border: 1px solid rgba(176, 77, 255, 0.45); border-radius: 8px; background: rgba(176, 77, 255, 0.08); box-shadow: inset 0 0 12px rgba(176, 77, 255, 0.18); }
 .pick-arrow { color: var(--violet); font-size: 18px; text-shadow: 0 0 8px var(--violet); }
-.pick-slot.empty { flex: none; width: 40px; height: 56px; border: 1px dashed var(--line); border-radius: 6px; background: rgba(37, 230, 255, 0.04); }
+.pick-slot.empty { flex: none; width: 46px; height: 66px; border: 1px dashed var(--line); border-radius: 6px; background: rgba(37, 230, 255, 0.04); }
 .picker .rcard[disabled] { opacity: 0.25; filter: grayscale(1); box-shadow: none; cursor: not-allowed; }
 .pick-actions { display: flex; justify-content: flex-end; gap: 8px; }
 #tooltip {
@@ -139,7 +162,7 @@ button.ghost { background: transparent; }
 select { font: inherit; color: var(--text); background: #08121f; border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .final li { padding: 3px 0; font-weight: 600; }
-body.ai-turn #actionbar .dash-side button[data-act]:not([data-act="new"]) { filter: grayscale(0.6); }
+body.ai-turn #actionbar .dash-side button[data-act] { filter: grayscale(0.6); }
 /* ---------------------------------------------------------------- boot: HUD scans in on page open (main.ts bootIntro) */
 body.booting #panel { --bd: .25s; --bt: .7s; }
 body.booting #hud-top { --bd: .5s; --bt: .45s; }

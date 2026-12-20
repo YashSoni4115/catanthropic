@@ -11,7 +11,7 @@
   /* players: a strip of four chips along the top; "Log" drops the rest of the panel below it */
   #panel { position: fixed; top: var(--safe-t); left: 0; right: 0; max-height: var(--m-top); overflow: hidden; z-index: 8;
     padding: 4px; gap: 6px; border-left: 0; border-bottom: 1px solid var(--line); background: rgba(4, 10, 22, 0.94); }
-  #panel h2, #panel .bank, #panel .logsec { display: none; }
+  #panel h2, #panel .bank, #panel .logsec, #panel .new-game { display: none; }
   .players { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
   .players li { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; column-gap: 4px; height: 65px;
     overflow: hidden; padding: 3px 4px; font-size: 11px; border: 1px solid rgba(37, 230, 255, 0.18); border-radius: 6px; }
@@ -28,6 +28,7 @@
   body.m-info #panel { max-height: calc(100dvh - var(--safe-t) - 60px); overflow-y: auto; }
   body.m-info #panel .bank { display: block; }
   body.m-info #panel .logsec { display: flex; flex: none; }
+  body.m-info #panel .new-game { display: block; min-height: 36px; }
   body.m-info .log { max-height: 45dvh; }
 
   /* banner and dice under the strip, the two sheet buttons at the right */
@@ -58,13 +59,15 @@
   #actionbar { grid-column: 1; grid-row: 2; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 6px;
     margin: 0 6px calc(6px + var(--safe-b)); max-height: 62dvh; overflow-y: auto; }
   .dash-stack { flex: none; }
-  .dpanel, .dash-side { min-height: 0; padding: 6px; }
-  .dpanel { overflow-x: auto; padding-top: 10px; gap: 9px; scrollbar-width: none; }
-  .dash-hand { flex-wrap: nowrap; min-height: 72px; }
+  .dpanel { min-height: 0; padding: 10px 6px 6px; overflow-x: auto; gap: 9px; scrollbar-width: none; }
+  .dash-hand { flex-wrap: nowrap; justify-content: safe center; min-height: 92px; padding: 11px 10px 3px 2px; pointer-events: auto; } /* room for the stacked edges; it scrolls */
+  .dash-side:not(.tw-col) { flex: none; min-height: 0; }
+  .dash-hand .rcard { width: 52px; height: 76px; }
+  .dash-hand .rcard .rico .ico { width: 30px; height: 30px; }
   .dash-side:not(.tw-col) { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
-  .dash-side button { min-height: 44px; padding: 4px; font-size: 12px; }
-  .dash-side .spacer { display: none; }
-  .dash-side .bar-label { grid-column: 1 / -1; }
+  .dash-side:not(.tw-col) button { min-width: 0; min-height: 56px; padding: 4px; gap: 4px; font-size: 12px; }
+  .dash-side:not(.tw-col) button .ico { width: 20px; height: 20px; }
+  .dash-side:not(.tw-col) .bar-label { grid-column: 1 / -1; }
   .tw-col { flex-direction: row; justify-content: center; }
   .tw-btn { width: 72px; height: 44px; font-size: 22px; }
   .tw .rcard { width: 38px; }
@@ -90,8 +93,8 @@
 }
 
 @media (max-width: 380px) {
-  .dash-side button { font-size: 11px; }
-  .dash-side button .ico { display: none; }
+  .dash-side:not(.tw-col) button { font-size: 11px; }
+  .dash-side:not(.tw-col) button .ico { display: none; }
 }
 
 /* held sideways: board on the left, controls in a right-hand column */
@@ -105,7 +108,7 @@
   body.m-chat #voice-chat, body.m-chat #voice-chat.collapsed { right: var(--m-side); height: auto; bottom: 0; }
   body.m-info #panel { max-height: 100dvh; }
   .dash-side:not(.tw-col) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .dash-side button { min-height: 38px; }
+  .dash-side:not(.tw-col) button { min-height: 38px; }
   .fx-dice, .fx-banner, .fx-mono { left: calc((100vw - var(--m-side)) / 2); }
   #trade-root { left: calc((100vw - var(--m-side)) / 2); bottom: 8px; }
   .trade-box { width: min(620px, calc(100vw - var(--m-side) - 16px)); }

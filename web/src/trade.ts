@@ -10,19 +10,21 @@ import "./trade.css";
 import type { GameState } from "./api";
 import { type DealPromise, cap, nextPromise, promiseText } from "./deal";
 import { PLAYER_COLORS } from "./scene";
-import { resIcon } from "./icons";
+import { resIcon, resTag, uiIcon } from "./icons";
 
 const RES = ["wood", "brick", "sheep", "wheat", "ore"];
-const ICON: Record<string, string> = { wood: "🌲", brick: "🧱", sheep: "🐑", wheat: "🌾", ore: "⛰️" };
 export const RESPOND_MS = Number(new URLSearchParams(location.search).get("respond_ms")) || 15000;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 export const cardsText = (c: Record<string, number>) =>
-  RES.filter((r) => c[r]).map((r) => `${c[r]} ${ICON[r]}`).join(" + ");
+  RES.filter((r) => c[r]).map((r) => `<span class="rq">${c[r]}${resTag(r)}</span>`).join(" + "); // HTML
 
-/** A resource card with an optional count badge. */
+/** More than one card of a kind shows the edges of the cards stacked behind it (two at most). */
+export const stackClass = (n: number) => (n >= 3 ? " stack3" : n === 2 ? " stack2" : "");
+
+/** A resource card with an optional count. */
 export const resCard = (r: string, n: number, attrs: string, label: string) =>
-  `<button class="rcard res-${r}" ${attrs} aria-label="${label}" title="${label}"><span class="rico" aria-hidden="true">${resIcon(r)}</span>${n ? `<b>${n}</b>` : ""}</button>`;
+  `<button class="rcard res-${r}${stackClass(n)}" ${attrs} aria-label="${label}" title="${label}"><span class="rico" aria-hidden="true">${resIcon(r)}</span>${n ? `<b>${n}</b>` : ""}</button>`;
 
 export interface TradeHost {
   send(body: Record<string, unknown>): Promise<void>;
@@ -83,7 +85,7 @@ export class TradeUI {
   /** Cards the offer gives that you don't hold (a typed offer you can't afford). */
   private short(s: GameState): string[] {
     const h = this.hand(s);
-    return RES.filter((r) => this.give[r] > (h[r] ?? 0)).map((r) => `${this.give[r] - (h[r] ?? 0)} ${ICON[r]}`);
+    return RES.filter((r) => this.give[r] > (h[r] ?? 0)).map((r) => `<span class="rq">${this.give[r] - (h[r] ?? 0)}${resTag(r)}</span>`);
   }
 
   /** Your turn, no offer in flight, and the players or the bank will trade with you. */
@@ -168,9 +170,9 @@ export class TradeUI {
       <div class="dpanel tw-bankrow">${RES.map((r) => resCard(r, 0, `data-t="want" data-r="${r}" data-testid="want-${r}" ${this.get[r] >= 9 ? "disabled" : ""}`,
         `Ask for 1 ${r} (bank has ${s.bank[r] ?? 0})`)).join("")}
         <button class="rcard dev" disabled aria-label="Development cards can't be traded" title="Development cards can't be traded"><span aria-hidden="true">?</span></button>
-        <span class="tw-bankico" aria-hidden="true" title="Bank">🏛</span></div>
+        <span class="tw-bankico" aria-hidden="true" title="Bank">${uiIcon("bank", 24)}</span></div>
       <div class="dpanel tw-offer">
-        <div class="tw-line" role="group" aria-label="You get"><span class="tw-who" aria-hidden="true">👥</span><span class="tw-arrow in" aria-hidden="true">▼</span>${line("get")}</div>
+        <div class="tw-line" role="group" aria-label="You get"><span class="tw-who" aria-hidden="true">${uiIcon("players", 20)}</span><span class="tw-arrow in" aria-hidden="true">▼</span>${line("get")}</div>
         <div class="tw-line" role="group" aria-label="You give"><span class="tw-who me" style="--pc:${PLAYER_COLORS[s.human] || "#fff"}" aria-hidden="true"></span><span class="tw-arrow out" aria-hidden="true">▲</span>${line("give")}</div>
       </div>${note}</div>`;
   }
@@ -179,7 +181,7 @@ export class TradeUI {
   private dealRow(s: GameState): string {
     if (!(s as { deals?: unknown }).deals) return "";
     const name = (c: string) => c.charAt(0) + c.slice(1).toLowerCase();
-    const text = this.promise ? `🤝 ${esc(promiseText(this.promise, this.to, name))}` : "No promise: a plain trade";
+    const text = this.promise ? `${uiIcon("deal")} ${esc(promiseText(this.promise, this.to, name))}` : "No promise: a plain trade";
     return `<div class="tw-deal${this.promise ? "" : " none"}" data-testid="trade-promise"><span>${text}</span>
       <button data-t="promise" data-testid="promise-cycle" title="Attach a promise to this trade">${this.promise ? "Change" : "Add promise"}</button></div>`;
   }
@@ -190,12 +192,12 @@ export class TradeUI {
     const bankOk = !!this.bankPlan(s);
     const playersOk = s.can_offer && sum(this.give) > 0 && sum(this.get) > 0 && !this.short(s).length;
     const who = (this.promise ? "Offer deal" : "Offer") + (this.to ? ` to ${esc(this.host.pname(this.to))}` : " to all players");
-    const rates = RES.filter((r) => isFinite(this.rate(s, r))).map((r) => `${this.rate(s, r)} ${ICON[r]}`).join(", ");
+    const rates = RES.filter((r) => isFinite(this.rate(s, r))).map((r) => `${this.rate(s, r)} ${r}`).join(", ");
     const bankTip = rates ? `Trade with the bank: ${rates} for 1 card` : "Trade with the bank: needs 4 of a kind (3 or 2 at your ports)";
     const ok = `<i class="ok" aria-hidden="true">✓</i>`;
     return `<div class="dash-side tw-col">
-      <button class="tw-btn" data-t="bank" data-testid="trade-bank" ${bankOk ? "" : "disabled"} aria-label="Trade with the bank" title="${esc(bankTip)}"><span aria-hidden="true">🏛</span>${bankOk ? ok : ""}</button>
-      <button class="tw-btn" data-t="players" data-testid="trade-players" ${playersOk ? "" : "disabled"} aria-label="${who}" title="${s.can_offer ? who : "Players only trade after you roll"}"><span aria-hidden="true">👥</span>${playersOk ? ok : ""}</button>
+      <button class="tw-btn" data-t="bank" data-testid="trade-bank" ${bankOk ? "" : "disabled"} aria-label="Trade with the bank" title="${esc(bankTip)}">${uiIcon("bank", 34)}${bankOk ? ok : ""}</button>
+      <button class="tw-btn" data-t="players" data-testid="trade-players" ${playersOk ? "" : "disabled"} aria-label="${who}" title="${s.can_offer ? who : "Players only trade after you roll"}">${uiIcon("players", 34)}${playersOk ? ok : ""}</button>
       <button class="tw-btn close" data-t="close" data-testid="trade-close" aria-label="Close trade" title="Close (Esc)">✕</button></div>`;
   }
 
@@ -229,7 +231,7 @@ export class TradeUI {
     const t = s.threat!;
     return `<div class="trade-box incoming" data-testid="threat-offer"><h3>${esc(this.host.pname(t.offerer))} rolled a 7</h3>
       <div class="deal"><div>You get <b>${cardsText(t.give)}</b></div><div>You give <b>${cardsText(t.get)}</b></div></div>
-      <div class="deal-promise" data-testid="threat-promise">🤝 ${esc(cap(t.text))}</div>
+      <div class="deal-promise" data-testid="threat-promise">${uiIcon("deal")} ${esc(cap(t.text))}</div>
       <div class="deal-or" data-testid="threat-or">${esc(cap(t.or))}</div>
       <div class="countdown"><i style="animation-duration:${RESPOND_MS}ms"></i></div>
       <div class="trade-actions"><button data-t="decline" class="ghost" data-testid="threat-decline">Decline</button>
@@ -241,7 +243,7 @@ export class TradeUI {
   private promiseLine(t: NonNullable<GameState["trade"]>): string {
     if (!t.promise) return "";
     const or = t.promise.or ? `<div class="deal-or" data-testid="offer-or">${esc(cap(t.promise.or))}</div>` : "";
-    return `<div class="deal-promise" data-testid="offer-promise">🤝 ${esc(cap(t.promise.text))}</div>${or}`;
+    return `<div class="deal-promise" data-testid="offer-promise">${uiIcon("deal")} ${esc(cap(t.promise.text))}</div>${or}`;
   }
 
   /** Auto-decline an incoming offer after RESPOND_MS (one timer per game version). */
