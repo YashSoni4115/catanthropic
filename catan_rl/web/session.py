@@ -54,8 +54,9 @@ from catan_rl.voice.backends import get_backend
 from catan_rl.voice.director import VoiceDirector
 from catan_rl.voice.profile import DEFAULT_ACCENTS
 from catan_rl.voice.reply import get_replier
+from catan_rl.voice import reading as chat_reading, tabletalk
 from catan_rl.voice.shared import StaticBoard, public_action, public_state, shared_events
-from catan_rl.voice import chat_text, trade_parse
+from catan_rl.voice import chat_text, haggle, trade_parse
 from catan_rl.voice.signals import SignalSource
 from catan_rl.web.board import RES_NAME, describe_action, static_board
 
@@ -101,6 +102,8 @@ def seat_order(seed: int) -> List[str]:
 def _make_agent(kind: str, color):
     from catan_rl.eval import agents as reg
     key = OPPONENTS[kind] or f"ppo:{DEFAULT_CHECKPOINT}"
+    if kind == "L2" and os.environ.get("CATAN_ROBBER", "") == "threat":  # opt-in: the robber hits the leader (eval/threat_robber.py)
+        key = f"ppo_rob:{DEFAULT_CHECKPOINT}"
     return reg.get(key).factory(color)
 
 
@@ -207,6 +210,8 @@ class GameSession:
         self._values = None  # L2's value head for the signals, loaded on first use
         self._sig: Optional[SignalSource] = None  # the current state's signals (live only)
         self._vpub = public_state(self.env.game.state, Color(self.human))
+        self._tt_last = 0  # the action count at the last unprompted chat-model line
+        self._moves: List[str] = []  # plain-text public moves, for the chat model's prompt (tabletalk.py)
         self._last_chat_t = float("-inf")
         self._replaying = True
         for a in actions or []:
@@ -244,9 +249,17 @@ class GameSession:
                 and not st.is_road_building and not st.is_resolving_trade and self._current() == c
                 and player_has_rolled(st, Color(c)))
 
+    # haggling: a bot's open question about your offer. Not saved: a restarted server asks again.
+    challenges = False  # the web server turns it on; library games and their tests never wait for an answer
+    question: Optional[Dict[str, Any]] = None
+    _asked: Tuple = ()  # (turn, bot) pairs already questioned: one question a turn
+    _promised: Tuple = ()  # (bot, marks seen) for every promise it took your word on
+
     def awaiting(self) -> str:
         if self.env.done:
             return "over"
+        if self.question is not None:
+            return "human"
         st, cur = self.env.game.state, self._current()
         if self._book is not None and deal_web.threat_for_you(self) is not None:
             return "human"  # VA6b: a bot's threat at its 7 waits for your answer (before its robber moves)
@@ -386,11 +399,16 @@ class GameSession:
         why, self._why = self._why, {}
         deal_step = bool(self.trade and self.trade.get("promise")) and rec.action.action_type in (
             ActionType.OFFER_TRADE, ActionType.ACCEPT_TRADE, ActionType.REJECT_TRADE)
-        self.voice.observe(len(self.actions), self._vpub, post, public_action(rec, None if deal_step else self.trade),
+        act = public_action(rec, None if deal_step else self.trade)
+        self._moves.append(tabletalk.move_text(act, self.voice.extractor.board))
+        del self._moves[:-tabletalk.MOVES_KEPT]
+        said = self.voice.observe(len(self.actions), self._vpub, post, act,
                            shared_events(self._pending, self.human), None if w is None else w.value, live=live,
                            sig=self._sig.get if live and self._sig is not None else None,
                            pre_sig=pre.get if live and pre is not None else None, why=why.get if live else None)
         self._vpub = post
+        if live and not said and w is None:
+            self._table_talk()
         if self._book is not None:  # VA6: deal lines (pitches, answers, follow-throughs, broken promises)
             events = self._book.take_events()
             if live:
@@ -414,6 +432,9 @@ class GameSession:
         self._last_chat_t = now
         self.offer_draft = None
         self.chat_note = None
+        haggled = self._haggle(text)
+        if haggled is not None:
+            return haggled
         dealt = deal_web.chat(self, text) if self._book is not None and self.parse_offers else None
         if dealt is not None:  # VA6: a deal draft (with its promise) or a gift request's answer
             if len(dealt) == 1 and self.offer_draft is None:  # VA5d: a gift request nobody answered: say so
@@ -421,6 +442,9 @@ class GameSession:
             return dealt
         offer = self.parse_offer(text) if self.parse_offers else None
         if offer is None:  # VA5b: the bots that answer take their stances from their own signals
+            talked = self._talk_reply(text)  # the chat model, with the code deciding yes/no; None: the template path below
+            if talked is not None:
+                return talked
             out = self.voice.human(self.version, text, self._vpub, sig=self._chat_signals())
             if len(out) == 1:  # VA5d: nobody could answer: say so, never a silent failure
                 self.chat_note = NO_REPLY_OFF if getattr(self.voice.backend, "name", None) == "off" else NO_REPLY
@@ -430,6 +454,122 @@ class GameSession:
                        "turn": int(self.env.game.state.num_turns)}  # a draft belongs to the turn it was typed in
         self.offer_draft = offer
         return self.voice.human(self.version, text, self._vpub, reply=False)
+
+    TABLE_TALK_EVERY = 12  # actions between unprompted chat-model lines
+
+    def _table_talk(self) -> None:
+        """An unprompted table-talk line from the chat model (opt-in: tabletalk.start_talker), only when the usual voice said
+        nothing at this action. Every colour is treated alike: the bots that apply a situation (from public facts) and have
+        not spoken lately are candidates, one is picked by the action count. The model writes the line to code's focus
+        note and a checker vets it; no line is better than a bad one."""
+        t = tabletalk.get_talker()
+        n = len(self.actions)
+        if t is None or not self._moves or not self._talks() or self.voice.quiet or n - self._tt_last < self.TABLE_TALK_EVERY:
+            return
+        try:
+            recent = {x["color"] for x in self.voice.chat[-6:]}
+            recs = [r for r in tabletalk.records(self, self._moves, step=self.version) if r["eligible"] and r["speaker"] not in recent]
+            if not recs:
+                return
+            rec = recs[n % len(recs)]
+            sid = rec["eligible"][n % len(rec["eligible"])]
+            line = t.table_line(rec, sid, [x["text"] for x in self.voice.chat if x["kind"] == "bot"])
+        except Exception:  # noqa: BLE001 - chat only: a failed line is no line, never a broken game
+            log.exception("chat model table talk failed")
+            return
+        if line:
+            self._tt_last = n
+            self.voice._add(self.version, rec["speaker"], "bot", line, intent=sid, src="chat_model")
+
+    def _talk_reply(self, text: str) -> Optional[List[Dict[str, Any]]]:
+        """The chat model's answer to a typed message (opt-in: tabletalk.start_talker). It reads the message, the code
+        decides yes/no from public facts (reading.decide), the model writes a line that must match, and a checker vets
+        it. Any miss (model not ready, an offer, an unreadable message, a failed check) returns None and the usual
+        template reply is served. The bot is picked the same way for every colour: the one the message names, else a
+        seeded pick; the human is just a colour."""
+        t = tabletalk.get_talker()
+        if t is None or not self._moves or not self._talks():
+            return None
+        try:
+            recs = {r["speaker"]: r for r in tabletalk.records(self, self._moves, step=self.version)}
+            low = chat_text.fold(text).lower()
+            named = [b for b in self._order if b != self.human and b.lower() in low.split()]
+            bot = named[0] if named else sorted(recs)[(self.version + len(self.voice.chat)) % len(recs)]
+            rec = recs[bot]
+            reading = t.read(rec, bot, self.human, None, text)
+            if reading["act"] in ("counter_offer", "other"):
+                return None  # offers are the trade window's job; an unreadable message gets the template reply
+            vps = rec["vps"]
+            target_lead = None
+            if reading["act"] == "recruit":
+                tg = reading["targets"][0].upper()
+                if tg not in vps or tg in (bot, self.human):
+                    return None
+                top = max(vps.values())
+                target_lead = vps[tg] >= 7 or (vps[tg] == top and top >= 5)  # an early tie is no threat
+            robbed = any(m["kind"] == "rob" and m["actor"] == self.human and m["victim"] == bot for m in self.voice.marks)
+            ahead = vps[self.human] > max(v for c, v in vps.items() if c != self.human)  # strictly: a tie is not "ahead"
+            dec, why = chat_reading.decide(reading, you_lead=ahead,
+                                           your_cards=rec["cards"][self.human], trusted=not robbed,
+                                           target_lead=target_lead)
+            seen = [x["text"] for x in self.voice.chat if x["kind"] == "bot"]
+            line = t.reply(rec, bot, self.human, None, text, reading, dec, why, seen)
+        except Exception:  # noqa: BLE001 - chat only: a failed model reply is the template reply, never a broken game
+            log.exception("chat model reply failed")
+            return None
+        if line is None:
+            return None
+        mine = self.voice._add(self.version, self.human, "human", text, reading=reading)
+        return [mine, self.voice._add(self.version, bot, "bot", line, intent="reply", src="chat_model", to_human=mine["id"])]
+
+    def _haggle(self, text: str) -> Optional[List[Dict[str, Any]]]:
+        """Your line as an answer to a bot's question, or a "why" about the offer in front of you; None: neither."""
+        if self.question is not None:
+            return self._settle(text)
+        tr = self.trade
+        if not (self._talks() and tr and tr["offerer"] != self.human and self.awaiting() == "human"
+                and self.env.game.state.current_prompt == ActionPrompt.DECIDE_TRADE and haggle.asks_why(text)):
+            return None
+        c = tr["offerer"]
+        mine = self.voice._add(self.version, self.human, "human", text)
+        line = haggle.why(_res(tr["get"]), _res(tr["give"]), self._chat_signals()(c).needs, mine["id"])
+        return [mine, self.voice._add(self.version, c, "bot", line, intent="why_offer", src="haggle")]
+
+    def _questions(self, c: str, tr: Dict[str, Any]) -> bool:
+        """Bot ``c``, about to refuse your offer, asks you to make your case: only when it gains but thinks you gain
+        more, and at most once a turn."""
+        turn = int(self.env.game.state.num_turns)
+        if not (self.challenges and self.seat_kind[c] == "L2" and self._talks() and (turn, c) not in self._asked):
+            return False
+        why = self._answer_why(c, tr, False, True)
+        if why["reason"] != "helps_you" or why["d_self"] <= 0:
+            return False
+        self._asked = self._asked + ((turn, c),)
+        line = self.voice._add(self.version, c, "bot", haggle.pick(haggle.QUESTIONS, self.version + len(self._asked)),
+                               intent="question_offer", src="haggle")
+        self.question = {"bot": c, "line": line["id"]}
+        return True
+
+    def _settle(self, text: Optional[str]) -> List[Dict[str, Any]]:
+        """Your answer (None: none, the popup ran out) decides the bot's yes or no."""
+        c, st = self.question["bot"], self.env.game.state
+        out = [] if text is None else [self.voice._add(self.version, self.human, "human", text)]
+        vp = {p.value: TR.visible_vp(st, p) for p in st.colors}
+        robbed = lambda since: any(m["kind"] == "rob" and m["actor"] == self.human and m["victim"] == c
+                                   for m in self.voice.marks[since:])
+        trusted = not any(robbed(since) for bot, since in self._promised if bot == c)
+        yes, reason = (False, "weak") if text is None else haggle.judge(
+            text, vp[self.human] >= max(vp.values()), TR.card_count(st, Color(self.human)), trusted)
+        if reason == "promise":
+            self._promised = self._promised + ((c, len(self.voice.marks)),)
+        if text is not None:
+            out.append(self.voice._add(self.version, c, "bot",
+                                       haggle.pick((haggle.YES if yes else haggle.NO)[reason], out[0]["id"]),
+                                       intent="settle_offer", src="haggle"))
+        self.question = None
+        self._why = {}
+        self._apply(["accept" if yes else "reject"])
+        return out
 
     def _chat_signals(self):
         """Each bot's own signals for the current state (VA5b: the stances of replies), or None when the voice is off."""
@@ -507,6 +647,9 @@ class GameSession:
         self._apply(["offer", list(g), list(r), to] + ([bp] if bp else []))
 
     def respond_human(self, accept: bool) -> None:
+        if self.question is not None:  # the web's timer: you never answered the bot's question
+            self._settle(None)
+            return
         if self.awaiting() != "human" or self.env.game.state.current_prompt != ActionPrompt.DECIDE_TRADE:
             raise PermissionError("no offer to answer")
         if accept and not any(a.action_type == ActionType.ACCEPT_TRADE for a in self.env.game.playable_actions):
@@ -561,6 +704,8 @@ class GameSession:
                 self._apply(["accept" if yes else "reject"])
                 return True
             yes = asked and can and self._trader(c).respond(self.env, Color(tr["offerer"]), tr["give"], tr["get"])
+            if asked and can and not yes and tr["offerer"] == self.human and self._questions(c, tr):
+                return True
             if asked and tr["offerer"] == self.human and self._talks():
                 try:
                     self._why = {c: self._answer_why(c, tr, yes, can)}
@@ -792,6 +937,7 @@ class GameSession:
             "turn": obs["turn"], "initial_phase": obs["is_initial_build_phase"],
             "done": self.env.done, "winner": None if winner is None else winner.value,
             "trade": trade,
+            **({"question": self.question} if self.question is not None else {}),
             "can_offer": aw == "human" and self._main_phase(self.human),
             "board": self.board,
             "robber": self._tile_ids[obs["robber"]],

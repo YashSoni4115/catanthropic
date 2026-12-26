@@ -1,0 +1,61 @@
+{
+ "games": 800,
+ "robber_regret": {
+  "mean": 0.2117,
+  "sd": 0.1707,
+  "n": 3176
+ },
+ "robber_best_rate": {
+  "mean": 0.4487,
+  "sd": 0.3302,
+  "n": 3176
+ },
+ "obvious_taken_rate": {
+  "mean": 0.5232,
+  "sd": 0.4474,
+  "n": 2120
+ },
+ "steal_on_leader_rate": {
+  "mean": 0.281,
+  "sd": 0.282,
+  "n": 3176
+ },
+ "robber_on_leader_hex_rate": {
+  "mean": 0.7086,
+  "sd": 0.3698,
+  "n": 2608
+ },
+ "placement_skill": {
+  "mean": 0.9533,
+  "sd": 0.0484,
+  "n": 3200
+ },
+ "discarded": {
+  "mean": 6.7438,
+  "sd": 6.3905,
+  "n": 3200
+ },
+ "dice_luck": {
+  "mean": 0.0014,
+  "sd": 8.935,
+  "n": 3200
+ },
+ "dev_vp_luck": {
+  "mean": 0.0145,
+  "sd": 0.7371,
+  "n": 3200
+ },
+ "robber_exposure": {
+  "mean": 6.4525,
+  "sd": 5.0584,
+  "n": 3200
+ },
+ "seat_setup_edge": {
+  "mean": 0.0,
+  "sd": 0.6929,
+  "n": 3200
+ },
+ "roll_chi2": {
+  "mean": 10.01
+ }
+}

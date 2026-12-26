@@ -35,6 +35,7 @@ from catan_rl.voice.intents import EXCHANGE_TRIGGERS, NEAR_WIN, Intent, IntentEx
 from catan_rl.voice.profile import (NUDGE_STREAM, RATE_STREAM, REPLY_STREAM, VoiceProfile, bluff_index, game_profiles,
                                     voice_rng)
 from catan_rl.voice.profile import ACCENT_SETS, DEFAULT_ACCENTS  # Spec VA8c
+from catan_rl.voice.notice import DevHistory
 from catan_rl.voice.shared import StaticBoard
 from catan_rl.voice.template_pools import MARKER_WORDS
 from catan_rl.voice.templates import ENTRY_BY_TID
@@ -92,6 +93,11 @@ def echoes(text: str, recent: List[str]) -> bool:
         if (len(w) >= 2 and w[:2] == v[:2]) or grams & {tuple(v[i:i + 3]) for i in range(len(v) - 2)}:
             return True
     return False
+
+
+def reply_plan_colours(text: str) -> List[str]:
+    """The player colours a line names."""
+    return [w for w in re.findall(r"[a-z]+", text.lower()) if w in understand.COLOURS]
 
 
 def names_self(text: str, colour: str) -> bool:
@@ -170,12 +176,14 @@ class VoiceDirector:
         self.memory = Memory(self.chat)
         self.extractor = IntentExtractor(self.order, listener, board)
         self.replier = replier
+        self.events: List[Dict[str, Any]] = []  # recent public events, for the model's free replies
         self._pub: Optional[Dict[str, Any]] = None
         self.last_candidates: List[Intent] = []
         self._stated: Optional[Intent] = None  # the last realized intent as said (VA4: after any bluff)
         self.sources: Dict[str, int] = {}
         # VA5b: public actions that put a player in focus or count as targeting you, rebuilt by every replay
         self.marks: List[Dict[str, Any]] = []
+        self.devs = DevHistory()  # public dev-card counts over time (notice.py)
         self.robbed_you: Set[str] = set()  # every bot that did you a "why did u rob me" can mean (a denial must be true)
         self.last_reply_s: Optional[float] = None  # wall time of the last reply (latency gate)
         self.on_line: Optional[Callable[[Dict[str, Any]], None]] = None  # VA8: each new bot line (TTS prefetch, output only)
@@ -431,6 +439,8 @@ class VoiceDirector:
         cands = self.extractor.step(pre, post, act, events, winner, sig if live else None, pre_sig if live else None,
                                     why if live else None)
         self._mark(n, act, post)
+        self.devs.observe(post)
+        self.events = (self.events + list(events))[-20:]
         self.last_candidates = cands
         self._pub = post
         return self._speak(cands, n, game_over=winner is not None) if live else []
@@ -561,7 +571,8 @@ class VoiceDirector:
             self.last_candidates = []
             return [self._add(n, self.listener, "human", text)]
         shown, text = text, chat_text.fold(text)
-        deadline = t0 + REPLY_BUDGET_S
+        free = getattr(self.replier, "mode", None) == "free"
+        deadline = t0 + (self.replier.budget_s if free else REPLY_BUDGET_S)
         bots = [c.lower() for c in self.bots]
         focus = self._focus(n, text)
         rd = understand.read(text, bots, focus.lower() if focus else None, llm=self._reader(deadline))
@@ -652,7 +663,18 @@ class VoiceDirector:
             return None
         line_text, src = r.text, r.source
         about = reply_plan.named(cond, role, st.about, said, self.listener)
-        rp = getattr(self.replier, "rephrase", None) if self.replier is not None else None
+        free = getattr(self.replier, "mode", None) == "free"
+        if free and deadline - time.monotonic() >= MIN_MODEL_S:  # the model writes the reply; the template is the backup
+            recent = [x["text"] for x in self.chat if x["kind"] == "bot"][-ECHO_LINES:]
+            # a colour the model may name: one the planned line or your message names (it can't pick a new target)
+            allowed = set(reply_plan_colours(r.text)) | set(reply_plan_colours(text))
+            m = self.replier(intent, prof, self.events, self.context(), seed=line_seed(seed_ints), deadline=deadline,
+                             note=r.text if cond else None,
+                             accept=lambda tid, t: self.memory.ok(c, None, t) and not echoes(t, recent)
+                             and not names_self(t, c) and set(reply_plan_colours(t)) <= allowed)
+            if m is not None:
+                line_text, src = m.text, m.source
+        rp = None if free else getattr(self.replier, "rephrase", None)
         if rp is not None and deadline - time.monotonic() >= MIN_MODEL_S and role not in ("small", "other"):
             recent = [x["text"] for x in self.chat if x["kind"] == "bot"][-ECHO_LINES:]
             m = rp(intent, prof, r.text, text, deadline=deadline, seed=line_seed(seed_ints),

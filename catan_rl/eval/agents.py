@@ -80,6 +80,12 @@ def get(name: str) -> AgentSpec:
     if name not in REGISTRY and prefix in ("ppo_deal", "ppo_dealb"):  # Spec VA6 (VA6b rules: ppo_dealb), L2 with deals on
         from catan_rl.deals.agents import register_deal_agent
         register_deal_agent(name)
+    if name not in REGISTRY and prefix.startswith("ppo_rob"):  # ppo_rob[+net][+lin][+hyb]:<checkpoint> (eval/threat_robber.py); ppo_robnet: = +net
+        from catan_rl.eval.threat_robber import factory as _rob, options as _opts
+        base = get("ppo:" + name[len(prefix) + 1:])
+        toks = [t for t in prefix[len("ppo_rob"):].replace("net", "+net", 1).split("+") if t] if prefix == "ppo_robnet" else \
+            [t for t in prefix[len("ppo_rob"):].split("+") if t]
+        register(name, _rob(base.factory, **_opts(toks)), needs_belief=base.needs_belief)
     if name not in REGISTRY and name.startswith("ppo:"):  # ppo:<checkpoint path>, argmax, non-peeking
         path = name[4:]
         from catan_rl.rl.agent import needs_belief

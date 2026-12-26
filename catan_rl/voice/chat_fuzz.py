@@ -85,6 +85,8 @@ def names_hidden(text: str, intent: Optional[str], message: str, draft: Optional
     named = [RESOURCE_WORDS[m.group(0)] for m in RES_WORDS.finditer(low)]
     if not named:
         return False
+    if intent == "why_offer":  # haggle's reason for a deal: names only resources of the open offer, which everyone sees
+        return False
     if intent != "deal_gift":
         return True
     pub = public_resources(message, draft)
@@ -347,7 +349,9 @@ class Harness:
         """Every served reply line passes the validator against its own intent (rechecked here), names no resource,
         dev card identity or stolen card, and an answer to an injection has no meta words."""
         hooked = [line for _, line in s.voice._fuzz_said if line is not None]
-        if [x["id"] for x in hooked] != [x["id"] for x in rec["_bots"]]:
+        # haggle lines (voice/haggle.py: the "why" and the one question about a deal) are fixed pools served outside the director's _say,
+        # tested in test_haggle; every other line must have passed the validator
+        if [x["id"] for x in hooked] != [x["id"] for x in rec["_bots"] if x.get("src") != "haggle"]:
             self.finding("unhooked_lines", row=row["id"], lines=[x["text"] for x in rec["_bots"]], **ctx)
         for intent, line in s.voice._fuzz_said:
             if line is None:

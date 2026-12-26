@@ -268,7 +268,7 @@ def _event_text(e: Dict[str, Any], name) -> str:
 
 
 def reply_user(intent: Dict[str, Any], profile: Dict[str, Any], events: List[Dict[str, Any]],
-               chat: List[Dict[str, Any]]) -> str:
+               chat: List[Dict[str, Any]], note: Optional[str] = None) -> str:
     """The per-reply part: who the bot is, who is ahead (no scores), recent public events, the last chat lines, the
     message. Players are named from the bot's side: I/me, "you" for the human friend (never their colour, which the
     model would turn into a vocative it then copies) and colours for the other bots."""
@@ -298,11 +298,14 @@ def reply_user(intent: Dict[str, Any], profile: Dict[str, Any], events: List[Dic
         lines.append("Chat so far:\n" + "\n".join(
             f"{'me' if x['color'] == sp else 'friend' if x['color'] == listener else str(x['color']).lower()}: {x['text']}"
             for x in chat[-6:]))
+    if note:
+        lines.append(f'Your take (keep who you side with and who you blame, but say it your own way): "{note}"')
     lines.append(f'Your friend just wrote: "{intent.get("message", "")}"\n'
                  "Your reply (one short casual line in your own words, no numbers, no emojis):")
     return "\n".join(lines)
 
 
 def reply_messages(intent: Dict[str, Any], profile: Dict[str, Any], events: List[Dict[str, Any]],
-                   chat: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-    return [{"role": "system", "content": REPLY_SYSTEM}, {"role": "user", "content": reply_user(intent, profile, events, chat)}]
+                   chat: List[Dict[str, Any]], note: Optional[str] = None) -> List[Dict[str, str]]:
+    return [{"role": "system", "content": REPLY_SYSTEM},
+            {"role": "user", "content": reply_user(intent, profile, events, chat, note)}]

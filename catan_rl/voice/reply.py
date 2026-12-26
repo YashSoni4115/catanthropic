@@ -23,6 +23,7 @@ from catan_rl.voice.validator import clean_line, validate
 log = logging.getLogger(__name__)
 DEFAULT_MODEL = "mlx-community/Qwen2.5-3B-Instruct-4bit"  # chosen by the VA2 benchmark (docs/voice.md)
 MAX_TOKENS, TEMP, TOP_P = 32, 0.7, 0.95
+FREE_BUDGET_S = 5.0  # free mode: a whole reply may take this long (the chat shows a typing indicator)
 OFFER_TOKENS = 64  # VA5: one line of JSON for a typed offer (greedy)
 PHRASE_TOKENS = 32  # VA5b: one rephrased reply line
 MIN_GEN_S = 0.1  # VA5b: a reading or a rewrite starts only with this much of the reply's budget left after the lock
@@ -58,8 +59,9 @@ def clone_prefix(cache) -> list:
 
 
 class ReplyModel:
-    def __init__(self, name: str, budget_s: Optional[float] = None):
+    def __init__(self, name: str, budget_s: Optional[float] = None, mode: str = "rephrase"):
         self.name = name
+        self.mode = mode  # "free": the model writes the reply itself; "rephrase": it rewords the planned template line
         self.budget_s = float(budget_s if budget_s is not None else os.environ.get("CATAN_REPLY_BUDGET", "2.5"))
         self.ready = threading.Event()
         self.error: Optional[str] = None
@@ -142,20 +144,26 @@ class ReplyModel:
 
     # ------------------------------------------------------------------ serving
     def __call__(self, intent, profile: VoiceProfile, events: List[Dict[str, Any]], chat: List[Dict[str, Any]],
-                 accept: Accept = None, seed: int = 0) -> Optional[Realized]:
+                 accept: Accept = None, seed: int = 0, note: Optional[str] = None,
+                 deadline: Optional[float] = None) -> Optional[Realized]:
         """A validated, new reply line, or None (the director then serves a template reply)."""
         if not self.ready.is_set():
             self._count("not_ready")
             return None
         t0 = time.monotonic()
+        deadline = deadline if deadline is not None else t0 + self.budget_s
+        if not self.lock.acquire(timeout=max(0.0, deadline - t0)):
+            self._count("busy")
+            return None
         try:
-            with self.lock:
-                msgs = reply_messages(intent.to_dict(), profile.to_dict(), events, chat)
-                raw = self._generate(msgs, seed, t0 + self.budget_s)
+            msgs = reply_messages(intent.to_dict(), profile.to_dict(), events, chat, note)
+            raw = self._generate(msgs, seed, deadline)
         except Exception:  # noqa: BLE001
             log.exception("reply model failed; template reply")
             self._count("error")
             return None
+        finally:
+            self.lock.release()
         with self._stats_lock:
             self.latency.append(time.monotonic() - t0)
             del self.latency[:-1000]
@@ -283,7 +291,11 @@ def start_replier(name: Optional[str] = None) -> Optional[ReplyModel]:
         log.warning("MLX not installed: template replies")
         return None
     if _REPLIER is None or _REPLIER.name != name:
-        _REPLIER = ReplyModel(name).start()
+        mode = os.environ.get("CATAN_REPLY_MODE", "rephrase").strip().lower()
+        if mode != "free":
+            mode = "rephrase"
+        budget = float(os.environ.get("CATAN_REPLY_BUDGET", FREE_BUDGET_S if mode == "free" else 2.5))
+        _REPLIER = ReplyModel(name, budget_s=budget, mode=mode).start()
     return _REPLIER
 
 

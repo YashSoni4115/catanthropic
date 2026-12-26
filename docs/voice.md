@@ -2398,3 +2398,20 @@ Pre-registered action, taken 2026-12-12: G7 FAIL -> templates stay the default; 
   - Each bot extorts at most twice a game, 4 of its turns apart, and only with a credible threat: for the robber, at least an even chance it can move it in time (a 7, or a knight among its dev cards, so it needs a dev card in hand); for blocking, a spot of yours it can reach. In test games about 1 game in 4 had one aimed at you; the rest go to the other bots in the chat. More, fewer, or right? **Answered by Yash after the play-test (PM, 2026-12-13 23:36):** bot threats aimed at him: "aim them wherever seems natural for the game" (so the targeting stays as it is: leverage and value decide, no bias toward or away from him); nothing felt off.
   - A bot that took your deal keeps its promise unless it decided at the deal to break it, which a bot does with a chance of half its bluff index. Broken promises get called out ("u said u wouldnt rob me"), and every promise you break makes the bots ask a bit more from you.
   - To play without deals: `CATAN_DEALS=off scripts/play.sh` (or `CATAN_DEALS=talk`: typed deals go out as trades with the promise as talk, and bots never extort).
+
+## Chat model v3 (opt-in; fine-tuned Qwen2.5-1.5B, code decides every fact)
+
+`catan_rl/voice/tabletalk.py` wraps the adapter trained from `data/chat_train` (Kaggle; `notebooks/chat_train_kaggle.ipynb`).
+For a typed message the model **reads** it into a small structured reading (`reading.py`), **code decides** yes/no from
+public facts (`reading.decide`), and the model only **writes the line**: the focus note (what happened, who leads, the
+decision) is computed by code and given to the model as the start of its answer. Every line then passes
+`chat_filter.check` and a yes/no check (`decision_ok`); any miss, an offer, an unreadable message or a slow model serves the
+usual template reply. Bots treat the human as just another colour. Chat still never changes the playing agent's moves.
+
+Turn it on (Mac, MLX): convert once, then start the server with the adapter folder:
+
+    python scripts/convert_adapter_mlx.py models/chat_adapter_v3.zip models/chat_adapter_v3_mlx
+    CATAN_TALKER_ADAPTER=models/chat_adapter_v3_mlx python -m catan_rl.web.app
+
+`CATAN_TALKER_MODEL` overrides the base (default `mlx-community/Qwen2.5-1.5B-Instruct-bf16`). Off when the variable is unset.
+The prompts live in `tabletalk.py` and `scripts/chat_data/*` imports them, so training and play cannot drift apart.

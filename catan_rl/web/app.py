@@ -14,6 +14,7 @@ from flask import Flask, Response, abort, jsonify, request, send_from_directory
 
 from catan_rl.voice import chat_text
 from catan_rl.voice.reply import get_replier, start_replier
+from catan_rl.voice.tabletalk import start_talker
 from catan_rl.voice.profile import ACCENT_SETS
 from catan_rl.voice.tts import get_tts, start_tts
 from catan_rl.web.limits import NewGameLimiter, env_int, gzip_response, visitor_of
@@ -31,7 +32,7 @@ def _no_tts(line) -> None:
     """VA8: the hook of a game whose TTS hook-up failed (it stays text-only)."""
 
 
-def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents=None, deal_rules=None) -> Flask:
+def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents=None, deal_rules=None, challenges=False) -> Flask:
     """``deals``: the deals mode of new games that don't ask for one (None: ``CATAN_DEALS``, else off). ``tts``: the
     TTS service (Spec VA8; "default": the process's own, None while it was never started: text-only chat).
     ``accents``: the accent set of new games that don't ask for one (Spec VA8c; None: v1, the library's default).
@@ -47,6 +48,7 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents
     app.config["deals"] = deals
     app.config["accents"] = accents
     app.config["deal_rules"] = deal_rules
+    app.config["challenges"] = challenges
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024  # every request body here is a few hundred bytes
     app.after_request(lambda r: gzip_response(request, r))
 
@@ -157,6 +159,7 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents
         with s.lock:
             if not _check_version(s, body):
                 return err(409, "stale version")
+            s.challenges = app.config["challenges"]
             if s.awaiting() != "ai":
                 return err(409, "no AI move pending")
             for _ in range(n):
@@ -316,11 +319,13 @@ def main() -> None:
         ap.error("--accents (or CATAN_ACCENTS) must be v1 or v2")
     if a.deal_rules not in ("va6", "va6b"):
         ap.error("--deal-rules (or CATAN_DEAL_RULES) must be va6 or va6b")
+    start_talker()  # opt-in chat model (env CATAN_TALKER_ADAPTER=<converted adapter folder>); off otherwise
     replier = start_replier()  # background load of the local reply model (env CATAN_REPLY_MODEL; off disables)
     # VA8: the local voices, after the reply model loads (env CATAN_TTS=kokoro; off by default); VA8c: with set v2,
     # also the engines of its accent voices
     start_tts(after=replier, accents=a.accents)
-    create_app(a.store, a.dist, deals=a.deals, accents=a.accents, deal_rules=a.deal_rules).run(
+    create_app(a.store, a.dist, deals=a.deals, accents=a.accents, deal_rules=a.deal_rules,
+               challenges=os.environ.get("CATAN_CHALLENGES", "on") != "off").run(
         host=a.host, port=a.port, threaded=True, debug=False)
 
 

@@ -179,7 +179,9 @@ def test_real_offers_still_draft(api, text, draft):
 def test_a_message_the_bots_cannot_answer_gets_a_notice(api):
     """With the reply pools used up (no sentence repeats in a game), the response says so instead of nothing."""
     notes = 0
-    for k in range(14):
+    for k in range(120):  # the pools are wide (about 20 lines per kind and bot): keep sending until they run out
+        if notes:
+            break
         j = api(f"zzz {k}").get_json()
         i = max(i for i, x in enumerate(j["chat"]) if x["kind"] == "human" and x["text"] == f"zzz {k}")
         answered = any(x["kind"] == "bot" for x in j["chat"][i + 1:])
