@@ -13,6 +13,7 @@ import { PLAYER_COLORS } from "./scene";
 import { resIcon, resTag, uiIcon } from "./icons";
 
 const RES = ["wood", "brick", "sheep", "wheat", "ore"];
+const ANSWER_MS = 45000; // time to type an answer to a bot's question, or to read its reason
 export const RESPOND_MS = Number(new URLSearchParams(location.search).get("respond_ms")) || 15000;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -211,7 +212,7 @@ export class TradeUI {
     const actions = confirming
       ? yes.map((c) => `<button data-t="confirm" data-c="${c}" data-testid="confirm-${c}" class="primary">Trade with ${esc(this.host.pname(c))}</button>`).join("")
         + `<button data-t="cancel" data-testid="offer-cancel" class="ghost">Cancel</button>`
-      : `<span class="muted">Waiting for answers…</span>`;
+      : `<span class="muted" data-testid="offer-wait">${s.question ? `${esc(this.host.pname(s.question.bot))} asked you something: answer in chat` : "Waiting for answers…"}</span>`;
     return `<div class="trade-box" data-testid="offer-status"><h3>Your offer: ${cardsText(t.give)} for ${cardsText(t.get)}${
       t.to ? ` <span class="muted">to ${esc(this.host.pname(t.to))}</span>` : ""}</h3>${this.promiseLine(t)}
       <ul class="resps">${rows}</ul><div class="trade-actions">${actions}</div></div>`;
@@ -221,7 +222,8 @@ export class TradeUI {
     const t = s.trade!;
     return `<div class="trade-box incoming" data-testid="trade-offer"><h3>${esc(this.host.pname(t.offerer))} offers you a trade</h3>
       <div class="deal"><div>You get <b>${cardsText(t.give)}</b></div><div>You give <b>${cardsText(t.get)}</b></div></div>${this.promiseLine(t)}
-      <div class="countdown"><i style="animation-duration:${RESPOND_MS}ms"></i></div>
+      <div class="countdown"><i style="animation-duration:${this.chatted(s) ? ANSWER_MS : RESPOND_MS}ms"></i></div>
+      ${t.can_accept ? "" : `<div class="cant" data-testid="cant-pay">You don't have the cards it asks for, so you can only decline.</div>`}
       <div class="trade-actions"><button data-t="decline" class="ghost" data-testid="offer-decline">Decline</button>
       <button data-t="accept" class="primary" data-testid="offer-accept" ${t.can_accept ? "" : "disabled"}>Accept</button></div></div>`;
   }
@@ -234,6 +236,7 @@ export class TradeUI {
       <div class="deal-promise" data-testid="threat-promise">${uiIcon("deal")} ${esc(cap(t.text))}</div>
       <div class="deal-or" data-testid="threat-or">${esc(cap(t.or))}</div>
       <div class="countdown"><i style="animation-duration:${RESPOND_MS}ms"></i></div>
+      ${t.can_accept ? "" : `<div class="cant" data-testid="cant-pay">You don't have the cards it asks for, so you can only decline.</div>`}
       <div class="trade-actions"><button data-t="decline" class="ghost" data-testid="threat-decline">Decline</button>
       <button data-t="accept" class="primary" data-testid="threat-accept" ${t.can_accept ? "" : "disabled"}>Accept</button></div></div>`;
   }
@@ -246,13 +249,19 @@ export class TradeUI {
     return `<div class="deal-promise" data-testid="offer-promise">${uiIcon("deal")} ${esc(cap(t.promise.text))}</div>${or}`;
   }
 
+  /** You have said something in chat since this offer appeared. */
+  private chatted(s: GameState) { return !!(s as GameState & { chat?: { kind: string; n: number }[] }).chat?.some((l) => l.kind === "human" && l.n === s.version); }
+
   /** Auto-decline an incoming offer after RESPOND_MS (one timer per game version). */
   private arm(s: GameState | null) {
-    const key = s && this.incomingOpen(s) ? `${s.id}:${s.version}` : "";
+    // a bot's question gets a longer timer; so does an incoming offer once you have chatted about it
+    const asked = !!s?.question;
+    const chatted = !!s && this.incomingOpen(s) && this.chatted(s);
+    const key = s && (asked || this.incomingOpen(s)) ? `${s.id}:${s.version}${chatted ? ":chat" : ""}` : "";
     if (key === this.timerKey) return;
     clearTimeout(this.timer);
     this.timerKey = key;
-    if (key) this.timer = window.setTimeout(() => { if (this.timerKey === key && !this.host.busy()) void this.host.send({ kind: "reject" }); }, RESPOND_MS);
+    if (key) this.timer = window.setTimeout(() => { if (this.timerKey === key && !this.host.busy()) void this.host.send({ kind: "reject" }); }, asked || chatted ? ANSWER_MS : RESPOND_MS);
   }
 
   /** Clicks from the trade window (dashboard) and from #trade-root (answers, incoming offers). */

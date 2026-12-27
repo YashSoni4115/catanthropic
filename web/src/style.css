@@ -66,7 +66,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 .badge.army { color: #ff8f7a; background: rgba(255, 90, 74, 0.1); border-color: rgba(255, 90, 74, 0.55); box-shadow: 0 0 10px rgba(255, 90, 74, 0.25); }
 .bank { font-size: 12px; margin-top: 6px; }
 .logsec { flex: 1; min-height: 140px; display: flex; flex-direction: column; }
-.log { flex: 1; overflow-y: auto; font-family: var(--font-mono); font-size: 13px; max-height: 38vh; }
+.log { flex: 1; overflow-y: auto; font-family: var(--font-mono); font-size: 13px; max-height: 38vh;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 16px); -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); } /* the half line scrolled off the top fades out instead of looking cut */
 .log li { padding: 2px 0 2px 8px; border-left: 2px solid var(--c, var(--cyan)); margin-bottom: 2px; white-space: pre-wrap; }
 #actionbar { grid-column: 1; grid-row: 2; z-index: 6; display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin: 0 16px 14px; }
 #actionbar:empty { display: none; }
@@ -96,7 +97,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 /* the edges of the cards behind: a dark gap, then an outline, up and to the right */
 .rcard.stack2 { --stack: 4px -4px 0 -1px #0b1626, 4px -4px 0 0 var(--edge); margin-right: 4px; }
 .rcard.stack3 { --stack: 4px -4px 0 -1px #0b1626, 4px -4px 0 0 var(--edge), 8px -8px 0 -1px #0b1626, 8px -8px 0 0 var(--edge); margin-right: 8px; }
-.rcard b { position: absolute; left: 0; right: 0; bottom: 5px; font: 700 13px/1 var(--font-body); font-variant-numeric: tabular-nums; color: #fff; }
+.rcard b { position: absolute; left: 0; right: 0; bottom: 5px; text-align: center; font: 700 13px/1 var(--font-body); font-variant-numeric: tabular-nums; color: #fff; }
 .rcard:not(:has(b)) { padding-bottom: 0; }
 .dash-hand .rcard { width: 60px; height: 86px; padding-bottom: 18px; border-radius: 8px; }
 .dash-hand .rcard .rico .ico { width: 36px; height: 36px; }
@@ -113,6 +114,13 @@ button.rcard:hover:not([disabled]) { transform: translateY(-4px); background: va
 .rcard[disabled] { opacity: 1; cursor: default; }
 .rcard.dev.playable { background: var(--rbg); box-shadow: var(--stack), 0 0 14px var(--rc); cursor: pointer; }
 .rcard.dev .ico { color: #fff; }
+/* where something is, by its hexes: "6 [brick]  3 [wheat]  Desert" (tooltips, log) */
+.wh { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; white-space: nowrap; vertical-align: middle; }
+.wh + .wh { margin-left: 8px; }
+.wh.hot { color: #ff6b7a; } .wh.port { color: #d9b8ff; }
+.wh .ri { top: 0; }
+.nextto { color: var(--muted); margin: 0 6px 0 2px; }
+#tooltip { white-space: nowrap; }
 /* resource icons inside a line of text (trade offers, banners), centred on the line */
 .ri { display: inline-flex; vertical-align: middle; position: relative; top: -0.08em; color: var(--rc); }
 .ri .ico, .tw-btn .ico, .tw-who .ico, .tw-bankico .ico { display: block; }
@@ -240,3 +248,33 @@ body.booting .modal-box h1 { animation: holo-glitch .5s steps(1, end) 1.25s back
 .fx-tag { position: absolute; transform: translate(-50%, -50%); font: 700 20px var(--font-body); pointer-events: none; text-shadow: 0 0 10px currentColor, 0 2px 6px #000; animation: tagRise 2.2s ease-out .45s both; }
 .fx-tag.loss { color: #ff3b4f; } .fx-tag.gain { color: #3dffa2; font-size: 26px; }
 @keyframes tagRise { 0% { opacity: 0; transform: translate(-50%, -30%) scale(.5); } 15% { opacity: 1; transform: translate(-50%, -50%) scale(1.3); } 80% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%, -120%) scale(1); } }
+
+/* small cues for builds, bought cards and the two awards (main.ts playMarks); not banners */
+.fx-chips { position: absolute; left: calc((100vw - 340px) / 2); top: 11%; transform: translateX(-50%); display: flex; flex-direction: column;
+  align-items: center; gap: 6px; pointer-events: none; }
+.fx-chip { display: inline-flex; align-items: center; gap: 7px; padding: 6px 14px 6px 10px; border-radius: 999px; white-space: nowrap;
+  font: 500 14px/1.2 var(--font-body); color: #e8f1ff; background: rgba(10,16,30,.9); border: 1px solid var(--pc, #25e6ff);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--pc, #25e6ff) 55%, transparent); animation: chipIn .28s cubic-bezier(.2,1.5,.4,1); transition: opacity .3s, transform .3s; }
+.fx-chip b { color: var(--pc, #25e6ff); font-weight: 700; }
+.fx-chip svg { color: var(--pc, #25e6ff); }
+.fx-chip.out { opacity: 0; transform: translateY(-10px); }
+.fx-chip.award { font-size: 16px; padding: 9px 18px 9px 12px; border-width: 2px; }
+.fx-chip.award.road { border-color: #ffd84d; box-shadow: 0 0 22px rgba(255,216,77,.55); }
+.fx-chip.award.army { border-color: #ff8f7a; box-shadow: 0 0 22px rgba(255,90,74,.55); }
+.fx-chip .vp2 { color: #3dffa2; font-weight: 700; }
+.fx-card.dev { background: #1b1035; border-color: #b04dff; color: #e6ccff; }
+.badge.gain { animation: badgePop 1.2s cubic-bezier(.2,1.6,.4,1) 2; }
+@keyframes chipIn { from { opacity: 0; transform: translateY(8px) scale(.85); } }
+@keyframes badgePop { 0% { transform: scale(1); } 35% { transform: scale(1.35); filter: brightness(1.8); } 100% { transform: scale(1); } }
+
+/* the victory point card says VP instead of a star; real points show in brackets next to the visible ones */
+.rcard .rico.vpword { font: 400 26px/1 var(--font-display); letter-spacing: .02em; color: #ffd84d; filter: drop-shadow(0 0 6px rgba(255,216,77,.6)); }
+.realvp { font-weight: 500; opacity: .85; }
+
+/* why Accept is greyed out: say it */
+.trade-box .cant { margin: 6px 0 2px; font-size: 13px; color: #ffb4a8; }
+/* the OS asks for less motion: the board's effects keep their information (chips, text) but stop moving */
+@media (prefers-reduced-motion: reduce) {
+  .fx-chip, .fx-banner, .fx-tag, .fx-dice, .fx-mono, .fx-mono *, .badge.gain, .fx-card { animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+  .fx-chip { transition: none; }
+}

@@ -1,13 +1,13 @@
 // Spec VA6b: threats that mean something. A bot's threat at its 7 opens a popup before its robber moves (Accept: the
 // robber goes elsewhere and the agreed trade goes through; Decline, or no answer in time: the robber goes on you and it
 // steals from you); a refused knight threat is carried out at once (the knight, then the robber on you). Test seeds from
-// VA6b's range (docs/baselines.md): 301938 seat 1 (a 7-time threat you can pay) and 301943 seat 2 (a knight threat),
+// VA6b's range (docs/baselines.md): 301931 seat 3 (a 7-time threat you can pay) and 301943 seat 2 (a knight threat),
 // found with this file's own scripted play. Every game here is created with deals on and VA6b's rules.
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 const L2 = ["L2", "L2", "L2"];
 const BOOT_MS = 30_000;
-const SEVEN = { seed: 301938, seat: 1 };
+const SEVEN = { seed: 301931, seat: 3 };
 const KNIGHT = { seed: 301943, seat: 2 };
 
 const errors = new WeakMap<Page, string[]>();
@@ -109,4 +109,23 @@ test("a refused knight threat is carried out at once", async ({ page, request })
     return k === 0 && /moved the robber .* and stole from You/.test(lines[k + 1].text); // nothing else of its first
   }, { timeout: 60_000 }).toBe(true);
   await page.screenshot({ path: "/tmp/catan_va6b_knight_done.png" });
+});
+
+test("a threat's steps do not roll the dice again (the roll is one action; the threat only adds log lines)", async ({ page, request }) => {
+  test.setTimeout(300_000);
+  const s = await play(request, SEVEN.seed, SEVEN.seat, (x) => !!x.threat);
+  const bot = s.threat.offerer as string;
+  await page.goto(`/?still&fast&voice_delay=0&respond_ms=600000#g=${s.id}`);
+  await expect(page.getByTestId("threat-offer")).toBeVisible({ timeout: BOOT_MS });
+  await page.evaluate(() => {
+    (window as any).__dice = 0;
+    new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => {
+      if ((n as HTMLElement).dataset?.testid === "fx-dice") (window as any).__dice++;
+    }))).observe(document.body, { childList: true, subtree: true });
+  });
+  await page.getByTestId("threat-decline").click();
+  await expect(page.getByTestId("threat-offer")).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(async () => (await after(page, s.version)).some((l: any) => l.color === bot && /moved the robber/.test(l.text)),
+    { timeout: 60_000 }).toBe(true);
+  expect(await page.evaluate(() => (window as any).__dice)).toBe(0);
 });

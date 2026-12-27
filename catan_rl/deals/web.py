@@ -21,7 +21,7 @@ from catanatron.models.enums import ActionPrompt, ActionType
 from catanatron.models.player import Color, Player
 
 from catan_rl.deals import agents as DA
-from catan_rl.deals import core, policy, talk
+from catan_rl.deals import core, policy, publichands, talk
 from catan_rl.deals import parse as deal_parse
 from catan_rl.deals.book import DealBook
 from catan_rl.deals.value import DealValuer
@@ -105,12 +105,21 @@ def public_promise(s, tr: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------- bots
+def _plausible(s):
+    """A threat may ask only for cards the target probably holds, by the public estimate (deals/publichands.py): the same for
+    every colour, never the target's real hand."""
+    ph = getattr(s, "_public", None)
+    if ph is None or s._book is None or s._book.rules != "va6b":
+        return None  # VA6's own rules move exactly as recorded (a gate): only VA6b threats use the estimate
+    return lambda target, get: ph.p_hold(target.value, get) >= publichands.HOLD_MIN
+
+
 def extortion(s, c: str) -> Optional[list]:
     """The extortion offer entry L2 bot ``c`` opens its trade window with, or None."""
     b = s._book
     if b is None or s.seat_kind[c] != "L2" or not b.can_extort(c):
         return None
-    ext = policy.extortion(b, s.env, Color(c), s._trader(c), _dval(s))
+    ext = policy.extortion(b, s.env, Color(c), s._trader(c), _dval(s), _plausible(s))
     if ext is None:
         return None
     return ["offer", list(ext["give"]), list(ext["get"]), ext["to"].value, dict(ext["promise"])]
@@ -144,7 +153,7 @@ def seven_step(s, c: str) -> Optional[list]:
         return ["seven_answer", bool(yes)]
     if st.current_prompt != ActionPrompt.MOVE_ROBBER or s.seat_kind.get(c) != "L2" or not b.seven_due(c):
         return None
-    thr = policy.seven_threat(b, s.env, Color(c), s._trader(c), _dval(s))
+    thr = policy.seven_threat(b, s.env, Color(c), s._trader(c), _dval(s), _plausible(s))
     b.seven_checked(c)
     return None if thr is None else ["seven", thr["to"].value, list(thr["give"]), list(thr["get"])]
 

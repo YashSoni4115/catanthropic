@@ -8,7 +8,8 @@
 .trade-box.steady { animation: none; }
 .trade-box h3 { margin: 0; font-size: 16px; letter-spacing: .04em; }
 /* colonist-style trade window: bank row and offer stack above your hand; bank / players / close column */
-.tw { display: flex; flex-direction: column; gap: 6px; }
+/* the window sits over the right end of the bar, beside the cards and the trade buttons, not out on the left */
+.tw { display: flex; flex-direction: column; gap: 6px; align-self: flex-end; width: min(100%, 540px); }
 .tw.enter { animation: tradeIn .22s cubic-bezier(.2, 1.4, .4, 1); }
 .tw-bankico { margin-left: auto; display: grid; place-items: center; opacity: .75; }
 .tw-offer { flex-direction: column; align-items: stretch; gap: 6px; }

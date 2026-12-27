@@ -27,12 +27,13 @@ export interface GameState {
   id: string; version: number; human: string; awaiting: "human" | "ai" | "over";
   current: string; prompt: string; turn: number; initial_phase: boolean; done: boolean; winner: string | null;
   trade: TradeOffer | null; can_offer: boolean;
+  question?: { bot: string; line: number }; // a bot asked about your offer: your chat answer decides
   // VA6b: a bot's threat at its 7, before its robber moves (its side: it gives `give`, asks `get`); you answer it
   threat?: { offerer: string; kind: string; give: Record<string, number>; get: Record<string, number>;
     can_accept: boolean; text: string; or: string } | null;
   board: Board; robber: number; buildings: { node: number; color: string; kind: string }[];
   roads: { edge: string; color: string }[]; bank: Record<string, number>; dev_deck: number;
-  players: PlayerRow[]; legal: Legal[]; last: { color: string; type: string; dice?: number[]; target?: number | string;
+  players: PlayerRow[]; legal: Legal[]; last: { n?: number; color: string; type: string; dice?: number[]; target?: number | string;
     gains?: Record<string, Record<string, number>>; steal?: { thief: string; victim: string; card: string | null };
     trade?: TradeDone; monopoly?: { res: string; total: number } } | null;
   log: LogLine[]; vp_to_win: number;

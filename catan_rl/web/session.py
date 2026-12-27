@@ -45,6 +45,7 @@ from catanatron.models.player import Color, Player, RandomPlayer
 from catanatron.state_functions import player_has_rolled
 
 from catan_rl.belief import events as ev
+from catan_rl.deals import publichands
 from catan_rl.deals import talk as deal_talk
 from catan_rl.deals import web as deal_web
 from catan_rl.env.actions import COLORS, DOMESTIC, to_index
@@ -184,6 +185,7 @@ class GameSession:
         self.env = CatanEnv(auto_forced=False, record_events=False)
         self.env.on_event = self._on_event
         self._pending: List[object] = []
+        self._public = publichands.PublicHands(order)  # a public estimate of every hand (deals/publichands.py): what a threat may ask for
         self.env.reset(seed, [None] * 4)
         assert [c.value for c in self.env.game.state.colors] == order, "seat order must depend on the seed only"
         self.test_devs = bool(test_devs) and seed in UX1_DEV_SEEDS  # Spec UX1: flagged at creation, on its seeds only
@@ -350,6 +352,7 @@ class GameSession:
         elif main and t not in DOMESTIC:
             self._window.setdefault(key, {"offers": 0, "tried": [], "closed": False})["closed"] = True
         self._log(actor, rec, self._pending)
+        self._public.observe(self._pending, {c.value: TR.card_count(st, c) for c in st.colors})  # every colour alike, public events only
         self._observe_voice(rec, pre)
         if not st.is_resolving_trade:
             self.trade = None
@@ -888,6 +891,7 @@ class GameSession:
                         gains[e.player] = g
             if t == ActionType.ROLL:
                 last["gains"] = gains
+        last["n"] = len(self.actions)  # which action this is: a bot's threat steps add log lines but leave `last` alone, so the page keys its effects on this
         self.last = last
         for s in lines:
             self.log.append({"n": len(self.actions), "color": actor, "text": s})
@@ -919,6 +923,9 @@ class GameSession:
                 row["hand"] = {RES_NAME[r]: n for r, n in p["hand"].items()}
                 row["dev_hand"] = dict(p["dev_cards"])
                 row["actual_vp"] = p["actual_victory_points"]
+            elif self.env.winner is not None:  # the game is over: everyone's real points (with any victory point cards) are shown
+                gs = self.env.game.state
+                row["actual_vp"] = int(gs.player_state[f"P{gs.color_to_index[Color(c)]}_ACTUAL_VICTORY_POINTS"])
             players.append(row)
         winner = self.env.winner
         trade = None

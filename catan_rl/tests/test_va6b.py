@@ -4,7 +4,7 @@ Seeds (docs/baselines.md, VA6b): test-only 301930-301944. VA6-rule digests 30193
 va6b_base_va6_moves.json, recorded on the base branch before any VA6b code); eval-harness games 301934-301936 (all 4
 rotations, L2 with VA6b rules vs 3 value_function+resp, and 301936 with four such seats); web games where a bot's
 threat reaches you, found with the Playwright script's own play (it declines everything): a 7-time threat you can pay
-on 301938 seat 1, a knight threat on 301943 seat 2, a block threat on 301941 seat 3; unit states from 301934. No test
+on 301931 seat 3, a knight threat on 301943 seat 2, a block threat on 301941 seat 3; unit states from 301934. No test
 loads a language model (L2's checkpoint plays throughout).
 """
 from __future__ import annotations
@@ -40,7 +40,7 @@ L2 = ["L2"] * 3
 DOMESTIC = {ActionType.OFFER_TRADE, ActionType.ACCEPT_TRADE, ActionType.REJECT_TRADE, ActionType.CONFIRM_TRADE,
             ActionType.CANCEL_TRADE}
 GAMES = [((VB, RESP, RESP, RESP), s, r) for s in (301934, 301935, 301936) for r in range(4)] + [((VB,) * 4, 301936, 0)]
-SEVEN_YOU, KNIGHT_YOU, BLOCK_YOU = (301938, 1), (301943, 2), (301941, 3)
+SEVEN_YOU, KNIGHT_YOU, BLOCK_YOU = (301931, 3), (301943, 2), (301941, 3)  # 301931/2: re-found when threats began asking only for cards you plausibly hold
 
 
 # ---------------------------------------------------------------------------- eval-harness games
@@ -311,7 +311,7 @@ def test_va6b_a_seven_never_threatens_a_player_it_cant_rob():
     from catan_rl.deals import agents as DA
     t = DA.DealTrader(me, __import__("catan_rl.rl.agent", fromlist=["x"]).load_net(CK), rules="va6b")
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(policy, "_pick", lambda env, me, trader, trades, cand: seen.append(cand) or None)
+        mp.setattr(policy, "_pick", lambda env, me, trader, trades, cand, plausible=None: seen.append(cand) or None)
         policy.seven_threat(book, env, me, t, t.dval)
     assert seen and not any(x in broke for x, *_ in seen[0])
     book.seven["asked"] = True  # one threat per 7
@@ -611,7 +611,7 @@ def _threat_due(s: GameSession, p) -> bool:
     c = s._current()
     if s.seat_kind.get(c) != "L2" or not (s._book and s._book.seven_due(c)):
         return False
-    thr = policy.seven_threat(s._book, s.env, Color(c), s._trader(c), DW._dval(s))
+    thr = policy.seven_threat(s._book, s.env, Color(c), s._trader(c), DW._dval(s), DW._plausible(s))
     return thr is not None and thr["to"].value == s.human
 
 
@@ -620,11 +620,12 @@ def test_va6b_web_threat_decisions_ignore_your_hidden_state():
     (and the other bots' bluff indices and breaker flags)."""
     s = pw_play(*SEVEN_YOU, _threat_due)
     b, off = s._book, Color(s._current())
-    want = policy.seven_threat(b, s.env, off, s._trader(off.value), DW._dval(s))
+    plaus = DW._plausible(s)  # the session's public estimate of hands (built from public events only)
+    want = policy.seven_threat(b, s.env, off, s._trader(off.value), DW._dval(s), plaus)
     rng = random.Random(301938)
     for _ in range(4):
         g2, b2, ch = _hidden_variant(s.env.game, b, off.value, rng)
-        got = policy.seven_threat(b2, SimpleNamespace(game=g2), off, s._trader(off.value), DW._dval(s))
+        got = policy.seven_threat(b2, SimpleNamespace(game=g2), off, s._trader(off.value), DW._dval(s), plaus)
         assert ch and (got["to"], got["give"], got["get"]) == (want["to"], want["give"], want["get"])
     s.step_ai()  # and the session makes exactly that threat
     assert s.actions[-1] == ["seven", s.human, list(want["give"]), list(want["get"])]
@@ -723,7 +724,7 @@ def test_va6b_leak_web_unpaid_call_out(at_your_seven):
 
 
 def test_va6b_web_game_identical_across_hash_seeds():
-    """The 301938 game to 520 entries twice: you decline every threat, and you accept the 7-time threat (it goes
+    """The 301931 game to 520 entries twice: you decline every threat, and you accept the 7-time threat (it goes
     through: the robber elsewhere, the trade, the promise). Each digest covers actions, chat, stats and deals."""
     code = ("import json,hashlib;from catan_rl.tests.test_va6b import pw_play,SEVEN_YOU;"
             "g=[pw_play(*SEVEN_YOU,lambda s,p:len(s.actions)>=520,yes=y) for y in (False,True)];"

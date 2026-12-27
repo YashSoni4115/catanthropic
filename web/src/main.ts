@@ -7,9 +7,11 @@ import { VoiceUI } from "./voice";
 import type { DealPromise } from "./deal";
 import { DevPick, pickOptions, type PickKind } from "./devpick";
 import { initMobile } from "./mobile";
+import { edgeWhere, nodeWhere, tileWhere } from "./where";
 
 const params = new URLSearchParams(location.search);
 const FAST = params.has("fast");
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches; // the OS asks for less motion: no flights, pops or flashes (the board still updates)
 const TEST_SEED = params.get("seed") ? Number(params.get("seed")) : undefined;
 // UI games face only our best model, L2 (checkpoints/ppo_FINAL.pt); ?opp= is a test hook for faster bots.
 const OPP = params.get("opp") || "L2";
@@ -41,6 +43,15 @@ const PIPS: number[][] = [[], [0,0,0,0,1,0,0,0,0], [1,0,0,0,0,0,0,0,1], [1,0,0,0
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+/** What went wrong, in words a player can act on (the server's own sentences when they are already readable). */
+function friendly(e: unknown): string {
+  if (!(e instanceof ApiError)) return "Can't reach the game server. Check your connection; your game is saved and will be here when it's back.";
+  if (e.message === "stale version") return "The game had already moved on, so the board was refreshed. Try again.";
+  if (e.status === 404) return "That game no longer exists on the server. Start a new game.";
+  if (e.status === 429) return "Slow down a little: one message per second.";
+  return e.message;
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface MenuItem { label: string; testid?: string; disabled?: boolean; onSelect: () => void }
@@ -55,7 +66,11 @@ class App {
   modalOpen: "setup" | "over" | null = null;
   setupDismissable = false;
   trade: TradeUI;
-  voice = new VoiceUI({ gameId: () => this.state?.id ?? null, prefillOffer: (d) => this.trade.prefill(d.give, d.get, d.to,
+  voice = new VoiceUI({ gameId: () => this.state?.id ?? null,
+    chatted: (s) => { // haggling: take the new state when your line settled a trade, or a trade popup is up
+      if (this.state && s.id === this.state.id && s.version >= this.state.version && (s.version > this.state.version || s.trade)) this.setState(s);
+    },
+    prefillOffer: (d) => this.trade.prefill(d.give, d.get, d.to,
     (d as { promise?: DealPromise | null }).promise ?? null) }); // VA6: a typed deal brings its promise
 
   constructor() {
@@ -81,6 +96,7 @@ class App {
       app: this,
       project: (key: string) => this.scene.project(key),
       markers: () => this.markerSpecs().map((m) => m.key),
+      where: (kind: "node" | "edge" | "tile", id: number | string) => this.where(kind, id),
     };
   }
 
@@ -113,11 +129,13 @@ class App {
     const prev = this.state;
     const newGame = prev?.id !== s.id;
     this.state = s;
+    if (newGame) this.spots.clear();
+    this.noteBuild(s);
     localStorage.setItem(LS_KEY, s.id);
     if (location.hash !== `#g=${s.id}`) history.replaceState(null, "", `${location.pathname}${location.search}#g=${s.id}`);
     if (newGame) this.lastDice = null;
     // `last` stays the same action while trade or threat steps bump the version, so play an action's effects only once
-    const fxKey = `${s.id}|${s.turn}|${s.log.at(-1)?.n}|${JSON.stringify(s.last)}`;
+    const fxKey = `${s.id}|${s.turn}|${s.last?.n ?? s.log.at(-1)?.n}|${JSON.stringify(s.last)}`; // last.n: a threat step adds log lines, not an action
     const fresh = fxKey !== this.fxKey;
     this.fxKey = fxKey;
     const effects = !newGame && !!prev && fresh && s.version > prev.version && !!s.last;
@@ -182,6 +200,7 @@ class App {
 
   playEffects(s: GameState, prev?: GameState) {
     const last = s.last!;
+    this.playMarks(s, prev, last);
     if (last.type === "ROLL" && last.dice) {
       this.fxUntil = Math.max(this.fxUntil, performance.now() + FX_ROLL);
       this.showDice(last.dice, last.color);
@@ -215,6 +234,63 @@ class App {
       const txt = `${esc(this.pname(st.thief))} stole ${st.card ? `${resTag(st.card, 26)} ${st.card}` : "a card"} from ${esc(this.pname(st.victim))}`;
       this.banner2(txt, st.victim === s.human ? "bad" : st.thief === s.human ? "good" : "", FX_STEAL);
     }
+  }
+
+  /** Small, quiet cues for the moves people miss: a chip near the top says who built or bought what, the player's row flashes in
+   *  their colour, a bought card flies from the deck, and a new Longest road or Largest army gets a longer gold or red chip and a
+   *  popping badge. Nothing here blocks the next bot move (no fxUntil). */
+  playMarks(s: GameState, prev: GameState | undefined, last: NonNullable<GameState["last"]>) {
+    const who = esc(this.pname(last.color));
+    const flash = (color: string, ms = 1400) => {
+      if (REDUCED) return;
+      const row = this.playerAnchor(color, null);
+      row?.animate([{ background: `${PLAYER_COLORS[color] || "#25e6ff"}66` }, { background: "transparent" }], { duration: FAST ? 40 : ms });
+    };
+    const KIND: Record<string, [string, string]> = {
+      BUILD_SETTLEMENT: ["build", "built a settlement"], BUILD_CITY: ["build", "upgraded to a city"], BUILD_ROAD: ["route", "built a road"],
+      BUY_DEVELOPMENT_CARD: ["devcard", "bought a development card"],
+    };
+    const k = KIND[last.type];
+    if (k) {
+      this.chip(`${uiIcon(k[0], 16)}<b>${who}</b> ${k[1]}`, last.color, "");
+      flash(last.color);
+      if (last.type === "BUY_DEVELOPMENT_CARD" && !REDUCED) {
+        const row = this.playerAnchor(last.color, null);
+        const deck = document.querySelector<HTMLElement>(".bk")?.parentElement ?? null;
+        this.flyCard(uiIcon("devcard", 22), deck, row, 0, "dev");
+        row?.querySelectorAll<HTMLElement>(".st")[1]?.animate([{ transform: "scale(1.5)", color: "#fff" }, { transform: "scale(1)" }], { duration: FAST ? 40 : 700, delay: FAST ? 0 : 600 });
+      }
+    }
+    if (!prev) return;
+    for (const p of s.players) {
+      const q = prev.players.find((x) => x.color === p.color);
+      if (!q) continue;
+      for (const [key, name, icon, cls, count] of [
+        ["longest_road", "Longest road", "route", "road", `${p.road_length}`], ["largest_army", "Largest army", "army", "army", `${p.knights} knights`],
+      ] as const) {
+        if (!p[key] || q[key]) continue;
+        const from = prev.players.find((x) => x[key] && x.color !== p.color);
+        this.chip(`${uiIcon(icon, 18)}<b>${esc(this.pname(p.color))}</b> ${from ? "takes" : "gets"} ${name} (${count})${from ? ` from ${esc(this.pname(from.color))}` : ""} <span class="vp2">+2 VP</span>`, p.color, `award ${cls}`, FAST ? 80 : 4200);
+        flash(p.color, 2400);
+        document.querySelector<HTMLElement>(`[data-testid=player-${p.color}] .badge.${cls}`)?.classList.add("gain");
+      }
+    }
+  }
+
+  /** A small notice stacked near the top of the board; the newest three stay. */
+  chip(html: string, color: string, cls: string, ms = FAST ? 60 : 2600) {
+    const root = this.fxRoot();
+    let box = root.querySelector<HTMLElement>(".fx-chips");
+    if (!box) { box = document.createElement("div"); box.className = "fx-chips"; root.appendChild(box); }
+    const el = document.createElement("div");
+    el.className = `fx-chip ${cls}`;
+    el.dataset.testid = "fx-chip";
+    el.style.setProperty("--pc", PLAYER_COLORS[color] || "#25e6ff");
+    el.innerHTML = html;
+    box.appendChild(el);
+    while (box.children.length > 3) box.firstElementChild?.remove();
+    window.setTimeout(() => el.classList.add("out"), Math.max(0, ms - 300));
+    window.setTimeout(() => el.remove(), ms);
   }
 
   /** Monopoly, made loud: the resource blazes in the middle, every victim's cards stream to the player who played it,
@@ -312,7 +388,7 @@ class App {
     card.innerHTML = icon;
     card.style.left = `${a.x}px`; card.style.top = `${a.y}px`;
     root.appendChild(card);
-    const dx = b.x - a.x, dy = b.y - a.y, dur = FAST ? 40 : big ? 1100 : 750;
+    const dx = b.x - a.x, dy = b.y - a.y, dur = FAST || REDUCED ? 40 : big ? 1100 : 750;
     const anim = card.animate([
       { transform: "translate(-50%,-50%) scale(0.3)", opacity: 0 },
       { transform: `translate(-50%,-50%) translate(0px,-40px) scale(${big ? 2.2 : 1.5})`, opacity: 1, offset: 0.3 },
@@ -348,7 +424,7 @@ class App {
   }
 
   async recover(e: unknown) {
-    this.toast(e instanceof ApiError ? e.message : "Network error");
+    this.toast(friendly(e));
     if (this.state) {
       try { this.setState(await api.get(this.state.id)); } catch { this.render(); }
     }
@@ -361,7 +437,7 @@ class App {
       while (this.aiLoop === token && this.state && this.state.awaiting === "ai") {
         const s0 = this.state;
         const forced = s0.current === s0.human;
-        const pace = s0.trade ? TRADE_DELAY : forced ? FORCED_DELAY : AI_DELAY;
+        const pace = s0.trade || s0.threat ? TRADE_DELAY : forced ? FORCED_DELAY : AI_DELAY;
         await sleep(Math.max(pace, this.fxUntil - performance.now()));
         if (this.aiLoop !== token || this.state !== s0) break;
         try {
@@ -379,7 +455,12 @@ class App {
         }
       }
     } finally {
-      if (this.aiLoop === token) this.aiLoop = 0;
+      if (this.aiLoop === token) {
+        this.aiLoop = 0;
+        // The state changed under us while we slept (a chat line, a poll): the setState that did it called runAI() while
+        // this loop was still running and got nothing. Nobody else will restart it, so do it here.
+        if (this.state && this.state.awaiting === "ai") queueMicrotask(() => void this.runAI());
+      }
     }
   }
 
@@ -395,9 +476,44 @@ class App {
       if (seen.has(key)) continue;
       seen.add(key);
       const n = this.legal().filter((b) => b.target && `${b.target.kind}:${b.target.id}` === key);
-      out.push({ key, kind: t.kind as MarkerSpec["kind"], id: t.id!, label: n.length > 1 ? `${a.label.split(",")[0]} (choose)` : a.label });
+      out.push({ key, kind: t.kind as MarkerSpec["kind"], id: t.id!, label: this.markerLabel(a, n.length > 1) });
     }
     return out;
+  }
+
+  /** The hexes around a board spot, as HTML ("" if the board doesn't say). */
+  where(kind: "node" | "edge" | "tile", id: number | string): string {
+    const b = this.state?.board;
+    if (!b) return "";
+    return kind === "node" ? nodeWhere(b, id) : kind === "edge" ? edgeWhere(b, id) : tileWhere(b, id);
+  }
+
+  /** What a glowing spot's tooltip says: by the hexes around it, never by id. HTML. */
+  markerLabel(a: Legal, choose: boolean): string {
+    const t = a.target!, w = this.where(t.kind as "node" | "edge" | "tile", t.id!);
+    if (!w) return esc(a.label);
+    if (t.kind === "tile") {
+      const steal = choose ? " (choose)" : t.victim ? `, steal from ${esc(this.pname(t.victim))}` : ", no steal";
+      return `Robber to ${w}${steal}`;
+    }
+    return `${t.kind === "edge" ? "Road" : a.group === "city" ? "City" : "Settlement"}: ${w}`;
+  }
+
+  /** Where each build in the log happened, by log line number (the server's line says only what was built). */
+  private spots = new Map<number, string>();
+  private noteBuild(s: GameState) {
+    const l = s.last;
+    if (!l || l.target === undefined || !/^BUILD_(ROAD|SETTLEMENT|CITY)$/.test(l.type)) return;
+    const line = [...s.log].reverse().find((x) => x.color === l.color && /built an? (road|settlement|city)$/.test(x.text));
+    if (!line || this.spots.has(line.n)) return;
+    const w = this.where(l.type === "BUILD_ROAD" ? "edge" : "node", l.target);
+    if (w) this.spots.set(line.n, w);
+  }
+
+  /** A log line as HTML: builds say what they sit next to, and a robber move names the hex instead of its id. */
+  logText(s: GameState, l: GameState["log"][number]): string {
+    const spot = this.spots.get(l.n);
+    return esc(l.text).replace(/\btile (\d+)/, (m, id) => tileWhere(s.board, id) || m) + (spot ? ` <span class="nextto">next to</span>${spot}` : "");
   }
 
   swallowPick = false;
@@ -536,7 +652,7 @@ class App {
   tooltip(label: string | null, x: number, y: number) {
     const tt = $("tooltip");
     if (!label) { tt.hidden = true; return; }
-    tt.textContent = label;
+    tt.innerHTML = label; // built from the board and escaped names (markerLabel)
     tt.hidden = false;
     tt.style.left = `${Math.min(x + 14, innerWidth - 220)}px`;
     tt.style.top = `${y + 14}px`;
@@ -616,7 +732,9 @@ class App {
     const s = this.state;
     this.modalOpen = "over";
     const won = s.winner === s.human;
-    const rows = s.players.map((p) => `<li style="color:${PLAYER_COLORS[p.color]}">${esc(this.pname(p.color))}: ${p.is_human ? p.actual_vp : p.vp} VP</li>`).join("");
+    // visible points, and the real total in brackets when victory point cards add to it
+    const rows = s.players.map((p) => `<li style="color:${PLAYER_COLORS[p.color]}">${esc(this.pname(p.color))}: ${p.vp} VP${
+      p.actual_vp !== undefined && p.actual_vp !== p.vp ? ` <span class="realvp" title="Real points, with victory point cards" data-testid="real-vp-${p.color}">(${p.actual_vp})</span>` : ""}</li>`).join("");
     $("modal-root").innerHTML = `<div class="modal" data-testid="gameover"><div class="modal-box">
       <h1>${s.winner ? (won ? "You win" : `${esc(this.pname(s.winner))} wins`) : "Turn limit reached"}</h1>
       <ul class="final">${rows}</ul>
@@ -757,7 +875,7 @@ class App {
         tradable ? `Offer 1 ${r} in a trade (you have ${n})` : `${n} ${r}`)).join("");
     const devs = Object.entries(me.dev_hand || {}).filter(([, n]) => n > 0).map(([k, n]) => {
       const d = DEV_PLAYS.find((x) => x.card === k), name = DEV_NAME[k] || k;
-      const face = `<span class="rico" aria-hidden="true">${devIcon(k)}</span><b>${n}</b>`;
+      const face = `<span class="rico${k === "VICTORY_POINT" ? " vpword" : ""}" aria-hidden="true">${k === "VICTORY_POINT" ? "VP" : devIcon(k)}</span><b>${n}</b>`;
       if (!d) return `<span class="rcard dev${stackClass(n)}" role="img" aria-label="${name} × ${n}" title="${name}">${face}</span>`;
       const ok = can && this.legal("play_dev").some((a) => a.type === d.type);
       const tip = ok ? `Play ${name} (you have ${n})` : `${name} × ${n}: can't be played right now`;
@@ -775,11 +893,12 @@ class App {
       const c = PLAYER_COLORS[p.color];
       const badges = (p.longest_road || p.largest_army ? `<span class="awards">${p.longest_road ? `<span class="badge road" title="Longest road (${p.road_length}): +2 VP" data-testid="badge-road">${uiIcon("route", 14)}Longest road</span>` : ""}${p.largest_army ? `<span class="badge army" title="Largest army (${p.knights} knights): +2 VP" data-testid="badge-army">${uiIcon("army", 14)}Largest army</span>` : ""}</span>` : "");
       return `<li class="${p.color === turnOwner(s) ? "active" : ""}" data-testid="player-${p.color}"><span class="dot" style="background:${c};box-shadow:0 0 8px ${c}"></span>
-        <span class="pn">${esc(this.pname(p.color))}</span><span class="vp" title="visible VP">${p.is_human ? `${p.actual_vp}` : p.vp} VP</span>
+        <span class="pn">${esc(this.pname(p.color))}</span><span class="vp" title="visible VP">${p.vp} VP${p.is_human && p.actual_vp !== undefined && p.actual_vp !== p.vp
+          ? ` <span class="realvp" title="Your real points, with your hidden victory point cards" data-testid="real-vp">(${p.actual_vp})</span>` : ""}</span>
         <span class="stats"><span class="st" title="Resource cards">${uiIcon("cards")}${p.cards}</span><span class="st" title="Development cards">${uiIcon("devcard")}${p.dev_cards}</span><span class="st" title="Knights played">${uiIcon("army")}${p.knights}</span><span class="st${p.longest_road ? " held" : ""}" title="Longest road: ${p.road_length} roads in a row">${uiIcon("route")}${p.road_length}</span></span>${badges}</li>`;
     }).join("");
     const bank = RES.map((r) => `<span class="bk">${resIcon(r, 16)}${shown.bank[r]}</span>`).join(" ") + ` · dev deck ${shown.dev_deck}`;
-    const log = shown.log.map((l) => `<li style="--c:${PLAYER_COLORS[l.color]}">${esc(l.text)}</li>`).join("");
+    const log = shown.log.map((l) => `<li style="--c:${PLAYER_COLORS[l.color]}">${this.logText(s, l)}</li>`).join("");
     $("panel").innerHTML = `<section><h2>Players <span class="muted">(first to ${s.vp_to_win} VP)</span></h2><ul class="players">${opps}</ul><div class="bank muted">Bank ${bank}</div></section>
       <section class="logsec"><h2>Log</h2><ol class="log" data-testid="log">${log}</ol></section>
       <button data-act="new" data-testid="btn-new" class="ghost new-game" ${this.busy ? "disabled" : ""}>New game</button>`;

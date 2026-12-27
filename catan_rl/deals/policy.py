@@ -97,7 +97,7 @@ def fair_dv(env, me: Color, trader) -> float:
     return float(d_self[t, int(np.argmax(s[t]))])
 
 
-def extortion(book, env, me: Color, trader, dval: DealValuer) -> Optional[Dict[str, Any]]:
+def extortion(book, env, me: Color, trader, dval: DealValuer, plausible=None) -> Optional[Dict[str, Any]]:
     """The extortion offer the L2 bot ``me`` makes now, or None: {to, give, get, promise, dv, base, c, L, kind}."""
     c = me.value
     if not book.can_extort(c):
@@ -127,12 +127,13 @@ def extortion(book, env, me: Color, trader, dval: DealValuer) -> Optional[Dict[s
             loss = dval.loss(game, typ, me, x, viewer=me, public=True)
             if loss >= TAU:
                 cand.append((x, typ, cr, loss, kind))
-    return _pick(env, me, trader, trades, cand)
+    return _pick(env, me, trader, trades, cand, plausible)
 
 
-def _pick(env, me: Color, trader, trades, cand) -> Optional[Dict[str, Any]]:
+def _pick(env, me: Color, trader, trades, cand, plausible=None) -> Optional[Dict[str, Any]]:
     """The best lopsided trade among the candidate (target, type, c, L, kind) threats: its dV_self must beat the fair
-    offer by ``DELTA``; ties by c x L, then seat order, then no_rob first, then trade order."""
+    offer by ``DELTA``; ties by c x L, then seat order, then no_rob first, then trade order. ``plausible(target, get)`` (web
+    games: the public estimate of the target's hand) drops an ask the target probably cannot pay; None keeps every trade."""
     if not cand:
         return None
     game = env.game
@@ -147,6 +148,8 @@ def _pick(env, me: Color, trader, trades, cand) -> Optional[Dict[str, Any]]:
         for t, (give, get) in enumerate(trades):
             dv = float(d_self[t, j])
             if not np.isfinite(dv) or dv < base + DELTA or R.near_win_refusal(st, x, get, give):
+                continue
+            if plausible is not None and not plausible(x, get):
                 continue
             key = (dv, cr * loss, -colors.index(x), -core.TYPES.index(typ), -t)
             if best is None or key > best[0]:
@@ -200,7 +203,7 @@ def leverage(book, game, me: Color, target: Color, typ: str) -> Optional[str]:
     return BLOCK if blocking_builds(book, game, me, target) else None
 
 
-def seven_threat(book, env, me: Color, trader, dval: DealValuer) -> Optional[Dict[str, Any]]:
+def seven_threat(book, env, me: Color, trader, dval: DealValuer, plausible=None) -> Optional[Dict[str, Any]]:
     """VA6b: the threat L2 bot ``me`` makes at its own 7 (its robber move, after any discards), or None: a lopsided
     trade with one player, or the robber goes on that player. Same targets, trades, rules and caps as ``extortion``,
     credibility 1, and only against a player the punishing robber move can reach."""
@@ -225,7 +228,7 @@ def seven_threat(book, env, me: Color, trader, dval: DealValuer) -> Optional[Dic
         loss = dval.loss(game, core.NO_ROB, me, x, viewer=me, public=True)
         if loss >= TAU:
             cand.append((x, core.NO_ROB, 1.0, loss, SEVEN))
-    return _pick(env, me, trader, trades, cand)
+    return _pick(env, me, trader, trades, cand, plausible)
 
 
 def can_pay(state, target: Color, deal: Dict[str, Any]) -> bool:

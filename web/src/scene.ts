@@ -700,7 +700,9 @@ export class HoloScene {
         const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
         for (const mm of mats) {
           if (Object.values(MAT).includes(mm)) continue;
-          (mm as THREE.SpriteMaterial).map?.dispose(); mm.dispose();
+          const map = (mm as THREE.SpriteMaterial).map;
+          if (map && !map.userData.keep) map.dispose();
+          mm.dispose();
         }
       });
     }
@@ -717,12 +719,7 @@ export class HoloScene {
       const o = new THREE.Mesh(geo, this.outlineMat);
       o.scale.setScalar(1.12);
       const parts = [m, o];
-      if (active) { // additive shell around the piece that breathes in the loop
-        const gl = new THREE.Mesh(geo, this.glowMat(color));
-        gl.scale.setScalar(1.5);
-        parts.push(gl);
-      }
-      for (const x of parts) { x.position.copy(pos); x.rotation.y = rotY; x.renderOrder = x === parts[2] ? 3 : 2; parent.add(x); }
+      for (const x of parts) { x.position.copy(pos); x.rotation.y = rotY; x.renderOrder = 2; parent.add(x); }
     };
     for (const r of s.roads) {
       const [a, b] = r.edge.split("-").map(Number);
@@ -735,9 +732,8 @@ export class HoloScene {
       const g = new THREE.Group();
       g.position.copy(p);
       // ground halo in the owner's colour
-      const lit = GLOW_CURRENT_PLAYER && bd.color === owner && !s.done;
-      const halo = new THREE.Mesh(cached(GEO, lit ? "haloLit" : "halo", () => new THREE.CircleGeometry(lit ? 0.42 : 0.26, 32)),
-        lit ? this.glowMat(bd.color, "halo") : cached(MAT, `halo:${bd.color}`, () => holoMat(PLAYER_COLORS[bd.color] || "#fff", 0.5, false)));
+      const halo = new THREE.Mesh(cached(GEO, "halo", () => new THREE.CircleGeometry(0.26, 32)),
+        cached(MAT, `halo:${bd.color}`, () => holoMat(PLAYER_COLORS[bd.color] || "#fff", 0.5, false)));
       halo.rotation.x = -Math.PI / 2; halo.position.y = 0.01;
       g.add(halo);
       if (bd.kind === "city") {
@@ -750,6 +746,8 @@ export class HoloScene {
       }
       this.pieceGroup.add(g);
     }
+    this.aura = GLOW_CURRENT_PLAYER && !s.done ? this.makeAura(s, owner) : null;
+    if (this.aura) this.pieceGroup.add(this.aura);
     const rp = this.tilePos.get(s.robber);
     if (rp) {
       this.robberTarget.set(rp.x + 0.38, TILE_Y, rp.z - 0.2);
@@ -764,9 +762,58 @@ export class HoloScene {
     const c = PLAYER_COLORS[color] || "#fff";
     return cached(MAT, `piece${active ? "Lit" : ""}:${color}`, () => new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: active ? 0.85 + 0.55 * glowK(color) : 0.85, metalness: 0.1, roughness: 0.35 }));
   }
-  /** Additive glow material for the current player's pieces ("halo" = the ground disc); pulsed in loop(). */
-  private glowMat(color: string, kind = "shell") {
-    return cached(MAT, `glow-${kind}:${color}`, () => holoMat(PLAYER_COLORS[color] || "#fff", (kind === "halo" ? 0.8 : 0.3) * glowK(color), false));
+  /** The turn glow: one soft light under all of the player's roads, houses and cities together, so a connected
+   *  network glows as a single shape. Drawn once into a top-down canvas (roads as thick lines, buildings as discs,
+   *  blurred), shown as a flat additive plane; the loop makes it breathe. */
+  private aura: THREE.Mesh | null = null;
+  private auraCache = new Map<string, { key: string; tex: THREE.CanvasTexture }>(); // one drawing per player
+  private makeAura(s: GameState, owner: string): THREE.Mesh | null {
+    const mine = { roads: s.roads.filter((r) => r.color === owner), houses: s.buildings.filter((b) => b.color === owner) };
+    if (!mine.roads.length && !mine.houses.length) return null;
+    const pts = [...this.nodePos.values()];
+    const x0 = Math.min(...pts.map((p) => p.x)), x1 = Math.max(...pts.map((p) => p.x)), z0 = Math.min(...pts.map((p) => p.z)), z1 = Math.max(...pts.map((p) => p.z));
+    const size = Math.max(x1 - x0, z1 - z0) + 2.4, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+    const N = 512, k = N / size, q = N / 1024; // a blurred glow needs no more; a big mipmapped texture is costly to draw every frame
+    // The drawing is the slow part (two big blurs). It only changes when this player's pieces do, so keep one per player.
+    const key = `${owner}|${mine.roads.map((r) => r.edge).sort().join(",")}|${mine.houses.map((h) => h.node + h.kind[0]).sort().join(",")}`;
+    const hit = this.auraCache.get(owner);
+    let tex = hit?.key === key ? hit.tex : null;
+    if (!tex) {
+      hit?.tex.dispose();
+      const px = (p: THREE.Vector3): [number, number] => [(p.x - cx) * k + N / 2, (p.z - cz) * k + N / 2];
+      const cv = document.createElement("canvas");
+      cv.width = cv.height = N;
+      const ctx = cv.getContext("2d")!;
+      const col = PLAYER_COLORS[owner] || "#fff";
+      ctx.lineCap = ctx.lineJoin = "round";
+      ctx.shadowColor = col;
+      const layer = (width: number, radius: number, blur: number, alpha: number) => {
+        ctx.globalAlpha = alpha; ctx.shadowBlur = blur * q; ctx.strokeStyle = ctx.fillStyle = col; ctx.lineWidth = width * k;
+        ctx.beginPath();
+        for (const r of mine.roads) { const [a, b] = r.edge.split("-").map(Number); const [ax, ay] = px(this.nodePos.get(a)!), [bx, by] = px(this.nodePos.get(b)!); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); }
+        ctx.stroke(); // every road in one stroke: where roads meet they are one shape, not two glows added up
+        ctx.beginPath();
+        for (const h of mine.houses) { const [hx, hy] = px(this.nodePos.get(h.node)!); const rr = radius * k * (h.kind === "city" ? 1.25 : 1); ctx.moveTo(hx + rr, hy); ctx.arc(hx, hy, rr, 0, Math.PI * 2); }
+        ctx.fill();
+      };
+      layer(0.46, 0.46, 64, 0.95); // wide soft light
+      layer(0.24, 0.3, 26, 1); // brighter core along the pieces
+      tex = new THREE.CanvasTexture(cv); // uploaded to the GPU once per piece set: a canvas upload every move made each move slow
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.generateMipmaps = false;
+      tex.minFilter = tex.magFilter = THREE.LinearFilter;
+      tex.userData.keep = true; // clearGroup must not dispose it with the rest of the pieces
+      this.auraCache.set(owner, { key, tex });
+    }
+    // One material per player, kept (clearGroup skips the MAT cache): disposing the only material that uses a shader makes
+    // three.js drop the program, and compiling it again on every move is what made each move slow.
+    const mat = cached(MAT, `aura:${owner}`, () => new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })) as THREE.MeshBasicMaterial;
+    mat.map = tex; mat.opacity = glowK(owner);
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size).rotateX(-Math.PI / 2), mat);
+    m.position.set(cx, PIECE_Y + 0.035, cz);
+    m.renderOrder = 1;
+    m.userData.glowK = glowK(owner);
+    return m;
   }
 
   /** Bright expanding rings on every tile that just produced (roll animation). */
@@ -889,7 +936,7 @@ export class HoloScene {
   }
 
   private fit() {
-    const R = this.camera.aspect < 1 ? 4.9 : 5.6; // board incl. ports; a tall screen can crop the margin
+    const R = this.camera.aspect < 0.8 ? 4.9 : 5.6; // board incl. ports; only a clearly tall screen (a phone) crops the margin: a near-square stage must show the whole board
     const vf = (this.camera.fov * Math.PI) / 180;
     const hf = 2 * Math.atan(Math.tan(vf / 2) * this.camera.aspect);
     this.fitDist = R / Math.sin(Math.min(vf, hf) / 2);
@@ -924,11 +971,9 @@ export class HoloScene {
     if (GLOW_CURRENT_PLAYER) { // the turn glow breathes
       const br = 0.5 + 0.5 * Math.sin(t * 3.2);
       for (const [k, m] of Object.entries(MAT)) {
-        const kk = glowK(k.split(":")[1] ?? "");
-        if (k.startsWith("glow-shell:")) (m as THREE.MeshBasicMaterial).opacity = kk * (0.2 + 0.25 * br);
-        else if (k.startsWith("glow-halo:")) (m as THREE.MeshBasicMaterial).opacity = kk * (0.55 + 0.35 * br);
-        else if (k.startsWith("pieceLit:")) (m as THREE.MeshStandardMaterial).emissiveIntensity = 0.85 + kk * (0.35 + 0.5 * br);
+        if (k.startsWith("pieceLit:")) (m as THREE.MeshStandardMaterial).emissiveIntensity = 0.85 + glowK(k.split(":")[1] ?? "") * 0.5;
       }
+      if (this.aura) (this.aura.material as THREE.MeshBasicMaterial).opacity = this.aura.userData.glowK * (0.55 + 0.45 * br);
     }
     for (const k of this.tokens) k.sprite.position.y = k.base + 0.05 * Math.sin(t * 1.4 + k.phase);
     for (const k of this.portLabels) k.sprite.position.y = k.base + 0.04 * Math.sin(t * 1.1 + k.phase);

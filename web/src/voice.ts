@@ -107,6 +107,8 @@ export interface VoiceHost {
   gameId(): string | null;
   /** VA5: open the trade window pre-filled with a typed offer (never sends it); false if it can't open now. */
   prefillOffer?(d: OfferDraft): boolean;
+  /** The state that came back with a chat line of yours. */
+  chatted?(s: VoiceState): void;
 }
 
 export class VoiceUI {
@@ -558,6 +560,7 @@ export class VoiceUI {
     if (r.body.id !== this.gid) return;
     this.merge(r.body.chat || [], true, false, p);
     if (r.body.offer_draft) this.draftReady(r.body.offer_draft);
+    this.host.chatted?.(r.body); // haggling: your line may have settled a trade
     if (r.body.chat_note) this.flash(r.body.chat_note); // VA5d: no bot could answer; no reply queues, so no typing row
   }
 
