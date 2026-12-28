@@ -32,7 +32,8 @@ def _no_tts(line) -> None:
     """VA8: the hook of a game whose TTS hook-up failed (it stays text-only)."""
 
 
-def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents=None, deal_rules=None, challenges=False) -> Flask:
+def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents=None, deal_rules=None, challenges=False,
+               manual_turns=False) -> Flask:
     """``deals``: the deals mode of new games that don't ask for one (None: ``CATAN_DEALS``, else off). ``tts``: the
     TTS service (Spec VA8; "default": the process's own, None while it was never started: text-only chat).
     ``accents``: the accent set of new games that don't ask for one (Spec VA8c; None: v1, the library's default).
@@ -49,6 +50,7 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents
     app.config["accents"] = accents
     app.config["deal_rules"] = deal_rules
     app.config["challenges"] = challenges
+    app.config["manual_turns"] = manual_turns
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024  # every request body here is a few hundred bytes
     app.after_request(lambda r: gzip_response(request, r))
 
@@ -160,6 +162,7 @@ def create_app(store_dir=None, dist_dir=None, deals=None, tts="default", accents
             if not _check_version(s, body):
                 return err(409, "stale version")
             s.challenges = app.config["challenges"]
+            s.manual_turns = app.config["manual_turns"]
             if s.awaiting() != "ai":
                 return err(409, "no AI move pending")
             for _ in range(n):
@@ -325,7 +328,8 @@ def main() -> None:
     # also the engines of its accent voices
     start_tts(after=replier, accents=a.accents)
     create_app(a.store, a.dist, deals=a.deals, accents=a.accents, deal_rules=a.deal_rules,
-               challenges=os.environ.get("CATAN_CHALLENGES", "on") != "off").run(
+               challenges=os.environ.get("CATAN_CHALLENGES", "on") != "off",
+               manual_turns=True).run(
         host=a.host, port=a.port, threaded=True, debug=False)
 
 

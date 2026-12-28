@@ -954,7 +954,12 @@ export class HoloScene {
     this.renderer.domElement.style.height = h + "px";
     this.composer.setSize(w, h);
     this.bloom.setSize(w, h);
-    this.camera.aspect = w / h;
+    // the board is framed above your hand and buttons (--reserve-bottom) but drawn all the way down, under them
+    const reserve = parseFloat(getComputedStyle(this.container).getPropertyValue("--reserve-bottom")) || 0;
+    const fh = Math.max(1, h - reserve);
+    this.camera.aspect = w / fh;
+    if (reserve) this.camera.setViewOffset(w, fh, 0, 0, w, h);
+    else this.camera.clearViewOffset();
     this.camera.updateProjectionMatrix();
     this.fit();
     this.clearHover();

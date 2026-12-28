@@ -13,6 +13,7 @@ export interface PlayerRow {
   color: string; kind: string; is_human: boolean; vp: number; cards: number; dev_cards: number;
   knights: number; road_length: number; longest_road: boolean; largest_army: boolean;
   roads_left: number; settlements_left: number; cities_left: number;
+  devs_used?: Record<string, number>;
   hand?: Record<string, number>; dev_hand?: Record<string, number>; actual_vp?: number;
 }
 export interface LogLine { n: number; color: string; text: string }

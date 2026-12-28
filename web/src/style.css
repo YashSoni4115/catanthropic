@@ -35,6 +35,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; vertical-align: middle; }
 #dice { display: flex; gap: 6px; align-items: center; }
+#dice:empty, #seats:empty { display: none; }
 .die { width: 34px; height: 34px; padding: 5px; display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); border: 1px solid var(--cyan); border-radius: 7px; background: rgba(37, 230, 255, 0.08); box-shadow: 0 0 12px rgba(37, 230, 255, 0.4); }
 .die i { width: 6px; height: 6px; border-radius: 50%; place-self: center; }
 .die i.on { background: #e9fbff; box-shadow: 0 0 6px var(--cyan); }
@@ -65,6 +66,12 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   background: rgba(255, 216, 77, 0.1); border: 1px solid rgba(255, 216, 77, 0.55); box-shadow: 0 0 10px rgba(255, 216, 77, 0.25); }
 .badge.army { color: #ff8f7a; background: rgba(255, 90, 74, 0.1); border-color: rgba(255, 90, 74, 0.55); box-shadow: 0 0 10px rgba(255, 90, 74, 0.25); }
 .bank { font-size: 12px; margin-top: 6px; }
+.bank .bk { display: inline-flex; align-items: center; gap: 3px; }
+.bank .ico { color: var(--text); opacity: .85; }
+.bank-cards { display: flex; justify-content: space-between; align-items: flex-end; padding-top: 8px; }
+.bank-cards .rcard { width: 40px; height: 60px; }
+.bank-cards .rcard .rico .ico { width: 24px; height: 24px; }
+.bank-cards .rcard.out { opacity: .35; }
 .logsec { flex: 1; min-height: 140px; display: flex; flex-direction: column; }
 .log { flex: 1; overflow-y: auto; font-family: var(--font-mono); font-size: 13px; max-height: 38vh;
   mask-image: linear-gradient(to bottom, transparent 0, #000 16px); -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px); } /* the half line scrolled off the top fades out instead of looking cut */
@@ -103,11 +110,10 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 .dash-hand .rcard .rico .ico { width: 36px; height: 36px; }
 .dash-hand .rcard b { font-size: 16px; bottom: 7px; }
 .rcard.res-wood { --rc: #3dffa2; } .rcard.res-brick { --rc: #ff5a4a; } .rcard.res-sheep { --rc: #a6ff6b; }
-.rcard.res-wheat { --rc: #ffd84d; } .rcard.res-ore { --rc: #9fd8ff; } .rcard.dev { --rc: #8b5cf6; font: 400 20px var(--font-display); }
+.rcard.res-wheat { --rc: #ffd84d; } .rcard.res-ore { --rc: #9fd8ff; } .rcard.devdeck { --rc: #8b5cf6; }
+.rcard.dev { --rc: #8b5cf6; font: 400 20px var(--font-display); }
 .rcard .rico { display: grid; color: var(--rc); filter: drop-shadow(0 0 4px color-mix(in srgb, var(--rc) 70%, transparent)); }
 .rcard .ico { display: block; }
-.bank .bk { display: inline-flex; align-items: center; gap: 3px; }
-.bank .ico { color: var(--text); opacity: .85; }
 .fx-card .ico { display: block; }
 button .ico { vertical-align: -4px; }
 button.rcard:hover:not([disabled]) { transform: translateY(-4px); background: var(--rbg); box-shadow: var(--stack), 0 0 18px var(--rc); }
@@ -173,10 +179,11 @@ select { font: inherit; color: var(--text); background: #08121f; border: 1px sol
 body.ai-turn #actionbar .dash-side button[data-act] { filter: grayscale(0.6); }
 /* ---------------------------------------------------------------- boot: HUD scans in on page open (main.ts bootIntro) */
 body.booting #panel { --bd: .25s; --bt: .7s; }
+body.booting #seats { --bd: .4s; --bt: .5s; }
 body.booting #hud-top { --bd: .5s; --bt: .45s; }
 body.booting #actionbar { --bd: .6s; --bt: .5s; }
 body.booting .modal-box { --bd: .85s; --bt: .6s; }
-body.booting :is(#panel, #hud-top, #actionbar, .modal-box) { animation: holo-in var(--bt) var(--ease-holo) var(--bd) backwards; }
+body.booting :is(#panel, #seats, #hud-top, #actionbar, .modal-box) { animation: holo-in var(--bt) var(--ease-holo) var(--bd) backwards; }
 body.booting :is(#panel, .modal-box) { position: relative; }
 /* scan line riding the reveal edge; same timing as holo-in so it tracks the clip */
 body.booting :is(#panel, .modal-box)::after {
@@ -278,3 +285,46 @@ body.booting .modal-box h1 { animation: holo-glitch .5s steps(1, end) 1.25s back
   .fx-chip, .fx-banner, .fx-tag, .fx-dice, .fx-mono, .fx-mono *, .badge.gain, .fx-card { animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
   .fx-chip { transition: none; }
 }
+
+/* ---------------------------------------------------------------- desktop layout (phones keep mobile.css's own) */
+@media not all and (max-width: 820px) { @media not all and (max-height: 500px) and (pointer: coarse) {
+:root { --seat-w: 214px; }
+/* one card per player, in the four corners of the board area; yours is bottom right */
+#seats { position: fixed; top: 0; bottom: 0; left: 0; right: 340px; z-index: 6; pointer-events: none; }
+#seats .seat { position: absolute; width: var(--seat-w); display: grid; grid-template-columns: auto 1fr auto; align-content: start; align-items: center; padding: 9px 11px;
+  font-size: 13px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; pointer-events: auto; }
+#seats .seat.tl { top: 12px; left: 12px; } #seats .seat.tr { top: 12px; right: 12px; } #seats .seat.bl { bottom: 12px; left: 12px; } #seats .seat.br { bottom: 12px; right: 12px; }
+#seats .seat .pn { font-family: var(--font-display); font-size: 14px; letter-spacing: .06em; color: var(--pc); }
+#seats .seat .vp { font-size: 16px; }
+#seats .seat.active { border-color: var(--pc); background: color-mix(in srgb, var(--pc) 16%, rgba(6, 14, 28, .86)); }
+/* the turn glow sits on its own layer, so the card's own shadow is left to the speaking glow (voice.css) */
+.seat.active::before { content: ""; position: absolute; inset: -1px; border-radius: 8px; border: 2px solid var(--pc); pointer-events: none;
+  box-shadow: 0 0 22px 3px var(--pc), inset 0 0 12px color-mix(in srgb, var(--pc) 45%, transparent); }
+#seats .stats { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 3px 8px; font-size: 13px; font-variant-numeric: tabular-nums; margin-top: 7px; }
+.players .st { display: inline-flex; align-items: center; gap: 5px; }
+.players .st small { color: var(--muted); font-size: 11px; }
+.players .st .ico { color: var(--cyan); opacity: .8; }
+.players .st.held { color: #ffd84d; } .players .st.held .ico { color: #ffd84d; opacity: 1; filter: drop-shadow(0 0 4px #ffd84d); }
+.players .vp { font-weight: 700; }
+.seat .used, .seat .left { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 5px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.seat em { font-style: normal; color: var(--muted); }
+.used-card { display: inline-flex; align-items: center; gap: 2px; color: #c9b3ff; }
+.die.blank { opacity: .35; box-shadow: none; }
+.seat-dice { grid-column: 1 / -1; display: flex; justify-content: center; gap: 8px; margin-top: 8px; }
+.die.blank { opacity: .35; box-shadow: none; }
+#seats .awards { grid-column: 1 / -1; flex-wrap: wrap; }
+.players .st small { white-space: nowrap; }
+#hud-top { left: calc(var(--seat-w) + 24px); right: calc(340px + var(--seat-w) + 24px); justify-content: center; }
+#actionbar { justify-content: center; margin: 0 calc(var(--seat-w) + 24px) 14px; }
+.dash-hand { justify-content: center; }
+/* the board sits above your hand and buttons, which are compact so that all four stay in one row */
+#stage { --reserve-bottom: 150px; }
+#actionbar .dash-hand { min-height: 0; }
+#actionbar .dash-side:not(.tw-col) { min-height: 0; flex-wrap: nowrap; }
+#actionbar .dash-side:not(.tw-col) button { min-width: 0; min-height: 56px; padding: 4px; gap: 3px; font-size: 12.5px; }
+#actionbar .dash-side:not(.tw-col) button .ico { width: 20px; height: 20px; }
+#actionbar .dash-side:not(.tw-col) .bar-label { flex: none; align-self: center; }
+/* the Roll button calls for the press */
+#actionbar .dash-side button[data-act="roll"]:not([disabled]) { border-color: var(--cyan); box-shadow: 0 0 20px var(--cyan); }
+} }
+@media (max-width: 1250px) { :root:root { --seat-w: 180px; } .players .st small { font-size: 10px; } }

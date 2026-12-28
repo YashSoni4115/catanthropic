@@ -45,6 +45,9 @@ body.voice-chat-hidden { --voice-chat-h: 38px; }
 }
 .voice-bubble::after { content: ""; position: absolute; right: -7px; top: 50%; margin-top: -6px; border: 6px solid transparent;
   border-left-color: var(--vc); border-right: 0; }
+/* a bot on the left of the screen speaks to its right */
+.voice-bubble.from-left { border-radius: 12px 12px 12px 2px; }
+.voice-bubble.from-left::after { right: auto; left: -7px; border: 6px solid transparent; border-right-color: var(--vc); border-left: 0; }
 @keyframes voiceIn { from { opacity: 0; transform: translateY(-50%) scale(.92); } }
 
 /* the glow: ONLY while a bot speaks (body[data-speaking] lists the speaking colours) */
@@ -54,7 +57,7 @@ body[data-speaking~="ORANGE"] [data-testid="player-ORANGE"] { --vc: var(--voice-
 body[data-speaking~="WHITE"] [data-testid="player-WHITE"] { --vc: var(--voice-white); }
 body[data-speaking~="RED"] [data-testid="player-RED"], body[data-speaking~="BLUE"] [data-testid="player-BLUE"],
 body[data-speaking~="ORANGE"] [data-testid="player-ORANGE"], body[data-speaking~="WHITE"] [data-testid="player-WHITE"] {
-  position: relative; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--vc);
+  box-shadow: inset 0 0 0 1px var(--vc);
 }
 /* the soft pulse animates only opacity on its own layer (cheap even with software rendering) */
 body[data-speaking~="RED"] [data-testid="player-RED"]::after, body[data-speaking~="BLUE"] [data-testid="player-BLUE"]::after,

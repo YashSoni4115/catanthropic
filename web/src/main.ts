@@ -6,7 +6,7 @@ import { resIcon, resTag, devIcon, uiIcon } from "./icons";
 import { VoiceUI } from "./voice";
 import type { DealPromise } from "./deal";
 import { DevPick, pickOptions, type PickKind } from "./devpick";
-import { initMobile } from "./mobile";
+import { initMobile, PHONE } from "./mobile";
 import { edgeWhere, nodeWhere, tileWhere } from "./where";
 
 const params = new URLSearchParams(location.search);
@@ -36,7 +36,8 @@ const DEV_PLAYS: { type: string; card: string; id: string; pick?: PickKind }[] =
   { type: "PLAY_YEAR_OF_PLENTY", card: "YEAR_OF_PLENTY", id: "yop", pick: "yop" },
   { type: "PLAY_MONOPOLY", card: "MONOPOLY", id: "mono", pick: "monopoly" },
 ];
-const KIND_NAME: Record<string, string> = { L2: "L2", value_function: "ValueFn", alpha_beta: "AlphaBeta", weighted_random: "WRandom", human: "You" };
+// screen corners, clockwise from yours (bottom right): the turn glow travels round the table
+const CORNERS = ["br", "bl", "tl", "tr"];
 const LS_KEY = "catanthropic.game";
 // 3x3 pip grids for die faces 1..6 (index 0 unused)
 const PIPS: number[][] = [[], [0,0,0,0,1,0,0,0,0], [1,0,0,0,0,0,0,0,1], [1,0,0,0,1,0,0,0,1], [1,0,1,0,0,0,1,0,1], [1,0,1,0,1,0,1,0,1], [1,0,1,1,0,1,1,0,1]];
@@ -61,7 +62,6 @@ class App {
   busy = false; // a request is in flight: every control is locked
   aiLoop = 0; // token of the running AI loop (0 = none)
   popAnchor: HTMLElement | null = null;
-  lastDice: number[] | null = null;
   scene: HoloScene;
   modalOpen: "setup" | "over" | null = null;
   setupDismissable = false;
@@ -91,6 +91,7 @@ class App {
     document.addEventListener("pointerdown", (e) => this.onOutside(e), true);
     document.addEventListener("keydown", (e) => this.onKey(e));
     window.addEventListener("resize", () => { this.closePopover(); this.tooltip(null, 0, 0); });
+    PHONE.addEventListener("change", () => this.render()); // the two layouts draw the players in different places
     window.addEventListener("blur", () => this.tooltip(null, 0, 0));
     (window as unknown as { __catan: unknown }).__catan = {
       app: this,
@@ -133,7 +134,6 @@ class App {
     this.noteBuild(s);
     localStorage.setItem(LS_KEY, s.id);
     if (location.hash !== `#g=${s.id}`) history.replaceState(null, "", `${location.pathname}${location.search}#g=${s.id}`);
-    if (newGame) this.lastDice = null;
     // `last` stays the same action while trade or threat steps bump the version, so play an action's effects only once
     const fxKey = `${s.id}|${s.turn}|${s.last?.n ?? s.log.at(-1)?.n}|${JSON.stringify(s.last)}`; // last.n: a threat step adds log lines, not an action
     const fresh = fxKey !== this.fxKey;
@@ -149,7 +149,6 @@ class App {
       this.holdTimer = window.setTimeout(() => this.release(), landed);
       this.fxUntil = performance.now() + landed; // the next bot move waits for it too
     }
-    if (s.last?.dice) this.lastDice = s.last.dice;
     this.closePopover();
     this.tooltip(null, 0, 0);
     this.scene.setBoard(s.id, s.board);
@@ -256,7 +255,7 @@ class App {
       flash(last.color);
       if (last.type === "BUY_DEVELOPMENT_CARD" && !REDUCED) {
         const row = this.playerAnchor(last.color, null);
-        const deck = document.querySelector<HTMLElement>(".bk")?.parentElement ?? null;
+        const deck = document.querySelector<HTMLElement>("[data-testid=bank-dev]");
         this.flyCard(uiIcon("devcard", 22), deck, row, 0, "dev");
         row?.querySelectorAll<HTMLElement>(".st")[1]?.animate([{ transform: "scale(1.5)", color: "#fff" }, { transform: "scale(1)" }], { duration: FAST ? 40 : 700, delay: FAST ? 0 : 600 });
       }
@@ -818,8 +817,7 @@ class App {
     const s = this.state;
     if (!s) return c;
     if (c === s.human) return "You";
-    const p = s.players.find((x) => x.color === c);
-    return `${c[0]}${c.slice(1).toLowerCase()} (${KIND_NAME[p?.kind || ""] || p?.kind})`;
+    return `${c[0]}${c.slice(1).toLowerCase()}`;
   }
 
   banner(): string {
@@ -839,6 +837,52 @@ class App {
     }
   }
 
+  /** The dice of the turn owner's roll this turn, read from the public log (so a reload shows them too). */
+  private turnRoll(log: GameState["log"]): number[] | null {
+    for (let i = log.length - 1; i >= 0; i--) {
+      if (/ ended the turn$/.test(log[i].text)) return null;
+      const m = log[i].text.match(/ rolled \d+ \((\d)\+(\d)\)$/);
+      if (m) return [Number(m[1]), Number(m[2])];
+    }
+    return null;
+  }
+
+  private diceHtml(roll: number[] | null) {
+    return [0, 1].map((i) => {
+      const d = roll?.[i];
+      return `<span class="die${d ? "" : " blank"}" role="img" aria-label="${d ? `Die showing ${d}` : "Die not rolled yet"}">${Array.from({ length: 9 }, (_, k) => `<i class="${d && PIPS[d][k] ? "on" : ""}"></i>`).join("")}</span>`;
+    }).join("");
+  }
+
+  /** One card per player in its own corner: points, hand sizes, development cards used, pieces left, awards. The player
+   *  whose turn it is glows and holds the dice. */
+  private playerCards(s: GameState, shown: GameState, phone: boolean): string {
+    const mine = Math.max(0, shown.players.findIndex((p) => p.is_human));
+    const roll = this.turnRoll(shown.log);
+    const st = (icon: string, n: number, name: string, title: string, cls = "") =>
+      `<span class="st${cls}" title="${title}">${uiIcon(icon)}${n}<small>${name}</small></span>`;
+    return shown.players.map((p, i) => {
+      const c = PLAYER_COLORS[p.color];
+      const active = !s.done && p.color === turnOwner(s);
+      const corner = CORNERS[(i - mine + shown.players.length) % shown.players.length];
+      const used = DEV_PLAYS.filter((d) => p.devs_used?.[d.card]).map((d) =>
+        `<span class="used-card" title="${DEV_NAME[d.card]} played: ${p.devs_used![d.card]}">${devIcon(d.card, 15)}${p.devs_used![d.card]}</span>`).join("");
+      const badges = (p.longest_road || p.largest_army ? `<span class="awards">${p.longest_road ? `<span class="badge road" title="Longest road (${p.road_length}): +2 VP" data-testid="badge-road">${uiIcon("route", 14)}Longest road</span>` : ""}${p.largest_army ? `<span class="badge army" title="Largest army (${p.knights} knights): +2 VP" data-testid="badge-army">${uiIcon("army", 14)}Largest army</span>` : ""}</span>` : "");
+      const vp = `<span class="vp" title="visible VP">${p.vp} VP${p.is_human && p.actual_vp !== undefined && p.actual_vp !== p.vp
+        ? ` <span class="realvp" title="Your real points, with your hidden victory point cards" data-testid="real-vp">(${p.actual_vp})</span>` : ""}</span>`;
+      const stat = (icon: string, n: number, title: string, cls = "") => `<span class="st${cls}" title="${title}">${uiIcon(icon)}${n}</span>`;
+      if (phone) return `<li class="${p.color === turnOwner(s) ? "active" : ""}" data-testid="player-${p.color}"><span class="dot" style="background:${c};box-shadow:0 0 8px ${c}"></span>
+        <span class="pn">${esc(this.pname(p.color))}</span>${vp}
+        <span class="stats">${stat("cards", p.cards, "Resource cards")}${stat("devcard", p.dev_cards, "Development cards")}${stat("army", p.knights, "Knights played")}${stat("route", p.road_length, `Longest road: ${p.road_length} roads in a row`, p.longest_road ? " held" : "")}</span>${badges}</li>`;
+      return `<li class="seat ${corner}${active ? " active" : ""}" style="--pc:${c}" data-testid="player-${p.color}"><span class="dot" style="background:${c};box-shadow:0 0 8px ${c}"></span>
+        <span class="pn">${esc(this.pname(p.color))}</span>${vp}
+        <span class="stats">${st("cards", p.cards, "cards", "Resource cards")}${st("devcard", p.dev_cards, "dev cards", "Development cards held")}${st("army", p.knights, "knights", "Knights played")}${st("route", p.road_length, "road", `Longest road: ${p.road_length} roads in a row`, p.longest_road ? " held" : "")}</span>
+        <span class="used" data-testid="used-${p.color}"><em>Devs used</em>${used || "none"}</span>
+        <span class="left" title="Pieces not yet built"><em>Left</em>${p.settlements_left} settle · ${p.cities_left} city · ${p.roads_left} road</span>${badges}
+        ${active && !s.initial_phase ? `<span class="seat-dice" data-testid="dice">${this.diceHtml(roll)}</span>` : ""}</li>`;
+    }).join("");
+  }
+
   render() {
     const s = this.state;
     const can = this.canAct();
@@ -846,11 +890,10 @@ class App {
     document.body.classList.toggle("busy", this.busy);
     this.scene.enabled = can;
     this.scene.setMarkers(this.markerSpecs());
-    if (!s) { $("turn-banner").textContent = "No game"; $("actionbar").innerHTML = ""; $("panel").innerHTML = ""; this.trade.render(null); return; }
+    if (!s) { $("turn-banner").textContent = "No game"; $("actionbar").innerHTML = ""; $("panel").innerHTML = ""; $("seats").innerHTML = ""; this.trade.render(null); return; }
     const cur = PLAYER_COLORS[turnOwner(s)] || "#fff";
     $("turn-banner").innerHTML = `<span class="dot" style="background:${cur};box-shadow:0 0 10px ${cur}"></span>${esc(this.banner())}`;
     const shown = this.held ?? s; // cards, counts, bank and log
-    if (!this.held) $("dice").innerHTML = this.lastDice ? this.lastDice.map((d) => `<span class="die" role="img" aria-label="Die showing ${d}">${PIPS[d].map((on) => `<i class="${on ? "on" : ""}"></i>`).join("")}</span>`).join("") : "";
 
     const b = (act: string, label: string, enabled: boolean, extra = "") =>
       `<button data-act="${act}" data-testid="btn-${act}" ${enabled && can ? "" : "disabled"} ${extra}>${label}</button>`;
@@ -889,18 +932,21 @@ class App {
       + (trading ? this.trade.column(s) : `<div class="dash-side">${bar}</div>`);
     if (focused) $("actionbar").querySelector<HTMLElement>(`[data-testid="${focused}"]`)?.focus({ preventScroll: true }); // keyboard users keep their place
 
-    const opps = shown.players.map((p) => {
-      const c = PLAYER_COLORS[p.color];
-      const badges = (p.longest_road || p.largest_army ? `<span class="awards">${p.longest_road ? `<span class="badge road" title="Longest road (${p.road_length}): +2 VP" data-testid="badge-road">${uiIcon("route", 14)}Longest road</span>` : ""}${p.largest_army ? `<span class="badge army" title="Largest army (${p.knights} knights): +2 VP" data-testid="badge-army">${uiIcon("army", 14)}Largest army</span>` : ""}</span>` : "");
-      return `<li class="${p.color === turnOwner(s) ? "active" : ""}" data-testid="player-${p.color}"><span class="dot" style="background:${c};box-shadow:0 0 8px ${c}"></span>
-        <span class="pn">${esc(this.pname(p.color))}</span><span class="vp" title="visible VP">${p.vp} VP${p.is_human && p.actual_vp !== undefined && p.actual_vp !== p.vp
-          ? ` <span class="realvp" title="Your real points, with your hidden victory point cards" data-testid="real-vp">(${p.actual_vp})</span>` : ""}</span>
-        <span class="stats"><span class="st" title="Resource cards">${uiIcon("cards")}${p.cards}</span><span class="st" title="Development cards">${uiIcon("devcard")}${p.dev_cards}</span><span class="st" title="Knights played">${uiIcon("army")}${p.knights}</span><span class="st${p.longest_road ? " held" : ""}" title="Longest road: ${p.road_length} roads in a row">${uiIcon("route")}${p.road_length}</span></span>${badges}</li>`;
-    }).join("");
-    const bank = RES.map((r) => `<span class="bk">${resIcon(r, 16)}${shown.bank[r]}</span>`).join(" ") + ` · dev deck ${shown.dev_deck}`;
+    const phone = PHONE.matches; // phones keep their own layout: players, bank and log in the panel, dice by the banner
+    const lastRoll = [...shown.log].reverse().map((l) => l.text.match(/ rolled \d+ \((\d)\+(\d)\)$/)).find(Boolean);
+    $("dice").innerHTML = phone && lastRoll ? this.diceHtml([Number(lastRoll[1]), Number(lastRoll[2])]) : "";
+    const players = this.playerCards(s, shown, phone);
+    $("seats").innerHTML = phone ? "" : players;
+    const bankCard = (cls: string, icon: string, n: number, label: string, id: string) =>
+      `<span class="rcard ${cls}${stackClass(n)}${n ? "" : " out"}" role="img" aria-label="${label}: ${n} left" title="${label}: ${n} left" data-testid="bank-${id}"><span class="rico" aria-hidden="true">${icon}</span><b>${n}</b></span>`;
+    const bank = RES.map((r) => bankCard(`res-${r}`, resIcon(r), shown.bank[r], r, r)).join("")
+      + bankCard("devdeck", uiIcon("devcard", 24), shown.dev_deck, "development cards", "dev");
     const log = shown.log.map((l) => `<li style="--c:${PLAYER_COLORS[l.color]}">${this.logText(s, l)}</li>`).join("");
-    $("panel").innerHTML = `<section><h2>Players <span class="muted">(first to ${s.vp_to_win} VP)</span></h2><ul class="players">${opps}</ul><div class="bank muted">Bank ${bank}</div></section>
-      <section class="logsec"><h2>Log</h2><ol class="log" data-testid="log">${log}</ol></section>
+    const top = phone
+      ? `<section><h2>Players <span class="muted">(first to ${s.vp_to_win} VP)</span></h2><ul class="players">${players}</ul><div class="bank muted">Bank ${RES.map((r) => `<span class="bk">${resIcon(r, 16)}${shown.bank[r]}</span>`).join(" ")} · dev deck ${shown.dev_deck}</div></section>`
+      : `<section><h2>Bank</h2><div class="bank-cards" data-testid="bank">${bank}</div></section>`;
+    $("panel").innerHTML = `${top}
+      <section class="logsec"><h2>Log${phone ? "" : ` <span class="muted">(first to ${s.vp_to_win} VP)</span>`}</h2><ol class="log" data-testid="log">${log}</ol></section>
       <button data-act="new" data-testid="btn-new" class="ghost new-game" ${this.busy ? "disabled" : ""}>New game</button>`;
     const lg = $("panel").querySelector(".log");
     if (lg) lg.scrollTop = lg.scrollHeight;

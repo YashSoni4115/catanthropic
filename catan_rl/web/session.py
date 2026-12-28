@@ -253,6 +253,7 @@ class GameSession:
 
     # haggling: a bot's open question about your offer. Not saved: a restarted server asks again.
     challenges = False  # the web server turns it on; library games and their tests never wait for an answer
+    manual_turns = False  # likewise: on the web you press Roll and End turn yourself, even when nothing else is possible
     question: Optional[Dict[str, Any]] = None
     _asked: Tuple = ()  # (turn, bot) pairs already questioned: one question a turn
     _promised: Tuple = ()  # (bot, marks seen) for every promise it took your word on
@@ -277,6 +278,9 @@ class GameSession:
             return "human"  # VA6: a deal aimed at you shows even when you can't pay (Accept disabled; you decline)
         if len(self.env.game.playable_actions) > 1:
             return "human"
+        if self.manual_turns and st.current_prompt == ActionPrompt.PLAY_TURN and self.env.game.playable_actions[
+                0].action_type in (ActionType.ROLL, ActionType.END_TURN):
+            return "human"  # your turn: you press Roll and End turn yourself
         if self._main_phase(cur) and TR.card_count(st, Color(cur)) > 0:
             return "human"  # only END_TURN is legal, but the human may still offer a trade
         return "ai"  # a forced (single-option) move
@@ -918,6 +922,7 @@ class GameSession:
                 "longest_road": bool(p["has_road"]), "largest_army": bool(p["has_army"]),
                 "roads_left": p["roads_available"], "settlements_left": p["settlements_available"],
                 "cities_left": p["cities_available"],
+                "devs_used": dict(p["played_dev"]),
             }
             if c == self.human:
                 row["hand"] = {RES_NAME[r]: n for r, n in p["hand"].items()}

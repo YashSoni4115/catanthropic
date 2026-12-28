@@ -716,10 +716,16 @@ export class VoiceUI {
         if (!box) { b.style.display = "none"; continue; }
         const r = box.getBoundingClientRect();
         b.style.display = "";
+        const onLeft = !PHONE.matches && r.left < innerWidth / 4;
+        b.classList.toggle("from-left", onLeft);
         if (PHONE.matches) { // the players are a strip along the top: the bubble hangs below its chip
           b.style.right = "auto";
           b.style.left = `${Math.max(8, Math.min(r.left, innerWidth - b.offsetWidth - 8))}px`;
           b.style.top = `${r.bottom + 48}px`;
+        } else if (onLeft) {
+          b.style.right = "auto";
+          b.style.left = `${r.right + 12}px`;
+          b.style.top = `${r.top + r.height / 2}px`;
         } else {
           b.style.left = "";
           b.style.right = `${Math.max(8, innerWidth - r.left + 12)}px`;

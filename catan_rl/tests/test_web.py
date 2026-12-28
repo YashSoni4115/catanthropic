@@ -131,6 +131,24 @@ def test_full_game_scripted_human(client):
     assert "rolled" in texts
 
 
+def test_manual_turns_wait_for_roll_and_end(tmp_path):
+    """The web server's setting: a turn with only Roll (or only End turn) waits for you; bots still move by themselves."""
+    client = create_app(tmp_path / "store", tmp_path / "nodist", manual_turns=True).test_client()
+    rng = random.Random(300604)
+    p = new(client, 300604, 1)
+    alone = set()
+    while not p["done"] and alone != {"roll", "end"}:
+        if p["awaiting"] == "ai":
+            if p["current"] == p["human"] and p["prompt"] == "PLAY_TURN" and not p["trade"]:
+                assert not [a for a in p["legal"] if a["group"] in ("roll", "end")]
+            p = client.post(f"/api/games/{p['id']}/step", json={"version": p["version"]}).get_json()
+            continue
+        if len(p["legal"]) == 1 and p["prompt"] == "PLAY_TURN":
+            alone.add(p["legal"][0]["group"])
+        p = human_move(client, p, rng).get_json()
+    assert alone == {"roll", "end"}
+
+
 def test_all_phases_reachable(client):
     """Across a few scripted games the human sees every action group the UI must handle."""
     seen = set()
